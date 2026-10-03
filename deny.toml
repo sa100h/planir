@@ -1,0 +1,26 @@
+# deny.toml — cargo deny (supply-chain enforcement).
+# Наполняется на P0-T2 (CI audit/deny). Здесь — базовый каркас.
+
+# LICENSES — только разрешённые лицензии
+[licenses]
+# MIT, Apache-2.0, ISC, BSD, Unlicense и т.п. разрешены.
+unallowed = []
+confidence-threshold = 0.8
+
+# VULN — проверки на уязвимости (audit)
+[v]
+# Указана в v8-p3 (audit).
+
+# ADVISORY — проверка безопасности зависимостей
+[a]
+
+# BANS — запрет на определённые зависимости/версии
+[bans]
+# Запрещаем crate'ы с известными проблемами безопасности
+deny = []
+
+# allow — явно разрешённые (например, для критической инфраструктуры)
+allow = []
+
+# FORBIDDEN — нельзя компилировать crate'ы с запрещёнными лицензиями
+forbidden = []
