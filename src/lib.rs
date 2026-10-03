@@ -1,0 +1,15 @@
+//! «Планир» — Rust-каркас backend'а для Telegram-планировщика задач.
+//!
+//! Это каркас (zero business logic): восемь функциональных модулей, куда на
+//! следующих этапах (P1–P9) будет добавлена логика. Здесь — только модули,
+//! зависимости и точки входа (`server`, `jobs`).
+
+// --- Функциональные модули (список зафиксирован в ТЗ §3, П0-Т1) ---
+pub mod auth;
+pub mod bot;
+pub mod calendar;
+pub mod http;
+pub mod jobs;
+pub mod tasks;
+pub mod telemetry;
+pub mod voice;
