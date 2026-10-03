@@ -1,0 +1,18 @@
+# — Rust build artefacts —
+/target
+**/target
+
+# — Secrets / local env — dev-only, never commit
+.env
+!.env.example
+
+# — Logs —
+*.log
+
+# — sqlx offline-prepare cache —
+/.sqlx
+
+# — Editor / OS —
+.idea
+.vscode
+.DS_Store
