@@ -16,3 +16,6 @@
 .idea
 .vscode
 .DS_Store
+
+# — Рабочие деревья сабагентов (kanban) —
+/.worktrees/
