@@ -89,3 +89,10 @@
 - Остальные лицензии — allow-список: MIT, Apache-2.0, Apache-2.0 WITH LLVM-exception, ISC, BSD-2-Clause, BSD-3-Clause, Unicode-3.0, Zlib, Unlicense, 0BSD, CDLA-Permissive-2.0, CC0-1.0, MPL-2.0, `confidence-threshold = 0.8`. **Замер**: с этим списком и исключением для `minicaldav` — `cargo deny check licenses` exit 0 («licenses ok»); без allow-списка — 376 отказов.
 - **`multiple-versions`** для P0 — `warn` + явный skip-list; ужесточение до `deny` — в P8, после прогона по всему графу. Граф проверки ограничиваем target'ом `x86_64-unknown-linux-gnu`: лишние target'ы (musl/darwin/windows) добавляют дубли, которых на CI нет.
 - **Базовый `deny.toml` из P0-T1 не парсится в cargo-deny 0.20** — лишние ключи `forbidden`, `unallowed`, секция `[v]`; джоба `deny` в CI упала бы на разборе конфига, не дойдя до проверок. Правит P0-T2b.
+
+## D13. cargo-audit: rsa 0.9.10 (RUSTSEC-2023-0071) — ignore с обоснованием
+
+- **Факт**: `cargo audit` (advisory-db от 07.10.2026) выдаёт `rsa 0.9.10` — RUSTSEC-2023-0071 «Marvin Attack» (timing-сайд-канал, CVSS 5.9, medium). В advisory-записи `patched = []`: **исправленной версии не существует** (rsa 0.9.10 — последняя stable на 12.09.2026; отслеживание RustCrypto/RSA#626 открыто).
+- **Достижимость**: в `Cargo.lock` rsa приходит только из `sqlx-mysql` (`sqlx → sqlx-mysql → rsa`), но фичи проекта — `postgres` + `runtime-tokio-rustls` (Cargo.toml): `cargo tree | grep rsa` → пусто, rsa в бинарное не собирается. Атака требует наблюдаемых извне RSA-операций — такого пути нет.
+- **Решение**: `ignore = ["RUSTSEC-2023-0071"]` в `.cargo/audit.toml` (рядом с RUSTSEC-2021-0141). Заменить sqlx нельзя — §4 ТЗ; `patched = []` лишает и апгрейд-пути. Пересмотр — в P8, если появится патч (следить за RustCrypto/RSA#626) или при смене БД-драйвера.
+- **Замечание**: D11 измерил «уязвимости 4 → 0» на advisory-db того дня; rsa-запись появилась в БД позже — дерево не менялось, это свежие данные advisory-db, а не регрессия D11.
