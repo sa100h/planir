@@ -33,6 +33,7 @@
 
 # ══ STAGE 1: chef — план зависимостей (кэш слоем) ══════════════
 FROM rust:1.85 AS chef
+RUN cargo install cargo-chef
 WORKDIR /app
 
 # Готовим рецепт из manifest/lock, не касаясь исходников.
