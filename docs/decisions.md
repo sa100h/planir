@@ -73,3 +73,19 @@
 ## D10. Статус открытых вопросов ТЗ §7
 
 Все вопросы §7 закрыты: п.1 → D1, п.2 → D6, п.3 → D8 (прод-контур отложен до P9), п.4 → D8, п.5 → D4, п.6 → D2.
+
+## D11. aws-sdk-s3: отказ от legacy-ветки rustls
+
+- **Замер** (копия рабочего дерева, cargo-deny 0.20.2): default-фичи `aws-sdk-s3 = "1"` тянут фичу `rustls` → `aws-smithy-runtime/tls-rustls` → `aws-smithy-http-client/legacy-rustls-ring` → `hyper 0.14` / `hyper-rustls 0.24` / `rustls 0.21.12` → `rustls-webpki 0.101.7` (RUSTSEC-2026-0104: panic при разборе CRL, достижим до проверки подписи).
+- **`cargo update` не лечит**: `aws-sdk-s3 1.152.0` и `aws-smithy-http-client 1.5.0` — последние версии на crates.io (30.09.2026 / 01.10.2026), в линии `rustls-webpki 0.101` патча нет (максимум 0.103.15 — другой semver). Полный `cargo update` подтянул 13 патч-версий и не тронул ни один крейт этой цепочки.
+- **Решение**: `aws-sdk-s3 = { version = "1", default-features = false, features = ["default-https-client", "http-1x", "rt-tokio", "sigv4a"] }`. Современный путь TLS — `rustls 0.23` + `aws-lc-rs` + `rustls-native-certs`, openssl не появляется. Новых зависимостей нет: меняются только объявленные фичи уже разрешённого §4 ТЗ крейта.
+- **Замер после правки**: из `Cargo.lock` ушли 6 крейтов (515 → 509: `rustls 0.21.12`, `rustls-webpki 0.101.7`, `hyper-rustls 0.24.2`, `tokio-rustls 0.24.1`, `h2 0.3.27`, `sct 0.7.1`); уязвимости 4 → 0 (ушли RUSTSEC-2026-0104/0098/0099/0258); дубли версий 33 → 21; `cargo check --workspace --all-targets` — зелёно, 45 с. Оставшийся `hyper 0.14` приходит только из dev-зависимости `httpmock`.
+- **Следствие**: `cmake` остаётся в дереве как build-зависимость `aws-lc-sys`, поэтому в `[bans]` запрета на `cmake` не ставим. Альтернатива (провайдер `rustls-ring` вместо aws-lc) не выбирается: aws-lc уже в дереве с P0-T1, менять нечего.
+
+## D12. Supply-chain политика CI (advisories и лицензии)
+
+- **`dotenv 0.15`** — прямая зависимость из §4 ТЗ («Конфиг: clap + dotenv»), признана unmaintained (RUSTSEC-2021-0141). В v1 — `ignore` с обоснованием: это не уязвимость, а отсутствие мейнтейнера; парсер `.env` не работает с недоверенными данными. Замена на `dotenvy` — кандидат в P8 (новая зависимость, решение владельца).
+- **`minicaldav 0.8.0`** (§4 ТЗ, добавлен на P0-T1-b) — лицензия **GPL-3.0-or-later**, политика лицензий обязана разрешить его точечным `[[licenses.exceptions]]`. Обоснование: личный нераспространяемый инструмент (D8), GPL-обязательства возникают при распространении бинарника; вопрос пересматривается в P9 при публикации.
+- Остальные лицензии — allow-список: MIT, Apache-2.0, Apache-2.0 WITH LLVM-exception, ISC, BSD-2-Clause, BSD-3-Clause, Unicode-3.0, Zlib, Unlicense, 0BSD, CDLA-Permissive-2.0, CC0-1.0, MPL-2.0, `confidence-threshold = 0.8`. **Замер**: с этим списком и исключением для `minicaldav` — `cargo deny check licenses` exit 0 («licenses ok»); без allow-списка — 376 отказов.
+- **`multiple-versions`** для P0 — `warn` + явный skip-list; ужесточение до `deny` — в P8, после прогона по всему графу. Граф проверки ограничиваем target'ом `x86_64-unknown-linux-gnu`: лишние target'ы (musl/darwin/windows) добавляют дубли, которых на CI нет.
+- **Базовый `deny.toml` из P0-T1 не парсится в cargo-deny 0.20** — лишние ключи `forbidden`, `unallowed`, секция `[v]`; джоба `deny` в CI упала бы на разборе конфига, не дойдя до проверок. Правит P0-T2b.
