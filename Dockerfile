@@ -8,12 +8,24 @@
 # база, на которой проверена сборка, выбор из §4/Д5).
 #
 # ─ STAGE 1: chef — план зависимостей (кэш слоем) ──────────────
-#   cargo-chef смотрит на Cargo.toml/Cargo.lock и строит план
-#   сборки так, чтобы слой зависимостей кэшивался, пока не меняются
-#   manifest/lock.
+#   cargo-chef парсит Cargo.toml/Cargo.lock и готовит "рецепт",
+#   после которого слой зависимостей кэшивается в Docker-слой,
+#   пока не меняются manifest/lock.
 #
 # ─ STAGE 2: builder — релизная сборка ─────────────────────────
-#   Отдельный stage, чтобы Rust-тулчейн не попала в runtime-образ.
+#   Отдельный stage, чтобы Rust-тулчейн не попал в runtime-образ.
+#
+# ─ STAGE 3: runtime — минимальный пользовательский образ ──────
+#   debian:bookworm-slim, unprivileged-пользователь.
+# ─────────────────────────────────────────────────────────────
+
+# ══ STAGE 1: chef — план зависимостей (кэш слоем) ══════════════
+#   cargo-chef парсит Cargo.toml/Cargo.lock и готовит "рецепт",
+#   после которого слой зависимостей кэшивается в Docker-слой,
+#   пока не меняются manifest/lock.
+#
+# ─ STAGE 2: builder — релизная сборка ─────────────────────────
+#   Отдельный stage, чтобы Rust-тулчейн не попал в runtime-образ.
 #
 # ─ STAGE 3: runtime — минимальный пользовательский образ ──────
 #   debian:bookworm-slim, unprivileged-пользователь.
@@ -23,21 +35,26 @@
 FROM rust:1.85 AS chef
 WORKDIR /app
 
-# Собираем план по manifest/lock, не касаясь исходников.
+# Готовим рецепт из manifest/lock, не касаясь исходников.
+# Никаких --offline: chef prepare только парсит, сеть не нужна.
 COPY Cargo.toml Cargo.lock ./
-RUN mkdir -p src && echo 'fn main() {}' > src/main.rs \
- && cargo build --release --offline \
- && cargo chef prepare --workspace-layout
+RUN mkdir -p src && echo 'fn main() {}' > src/main.rs  \
+    && cargo chef prepare --workspace-layout
 
 # ══ STAGE 2: builder — релизная сборка ════════════════════════
 FROM rust:1.85 AS builder
 WORKDIR /app
 
-# Источник — целиком (паттерн поверх manifest-only из chef).
+# Рецепт + manifest/lock из chef.
+COPY --from=chef /app/target/chef/recipe.json ./target/chef/recipe.json
+COPY Cargo.toml Cargo.lock ./
+
+# Реальные исходники (в chef их не было — там только manifest).
 COPY src ./src
-# План зависимостей + кэш сборки из stage chef.
-COPY --from=chef /app/target ./target
-RUN mkdir -p target/debug
+
+# Кэшируем зависимости отдельным слоем (первый запуск тянет сеть,
+# дальше — кэш по Cargo.lock).
+RUN cargo chef cook --release
 
 # Релизная сборка двух бинарников: server (webhook + Mini App API)
 # и jobs (фоновые workers). LTO включено по умолчанию (Д5).
@@ -48,7 +65,7 @@ RUN cargo build --release \
 # ══ STAGE 3: runtime — минимальный пользовательский образ ════
 FROM debian:bookworm-slim AS runtime
 
-# Пользователь без прав superuser.
+# Пользователь без прав root.
 RUN useradd --system --uid 1001 --home /nonexistent planner \
     && mkdir -p /app/data && chown planner:planner /app/data
 
