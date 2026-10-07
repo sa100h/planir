@@ -89,10 +89,21 @@ jobs:
       - name: Cache cargo build artifacts
         uses: Swatinem/rust-cache@v2
       # Видимое доказательство в логе: версии сервисов, поднятых в job.
+      # redis-cli в образе раннера нет — проверяем Redis по протоколу RESP
+      # через python3 (он в образе есть), чтобы шаг не падал на отсутствии CLI.
       - name: Show services (postgres:18, redis:7)
         run: |
           psql "postgres://planner:planner@localhost:5432/planner" -Atc "SELECT version();"
-          redis-cli info server | grep -E 'redis_version|^mode'
+          python3 - <<'PY'
+          import socket
+          s = socket.create_connection(("127.0.0.1", 6379), timeout=10)
+          s.sendall(b"*2\r\n$4\r\nINFO\r\n$6\r\nserver\r\n")
+          data = s.recv(4096).decode("utf-8", "replace")
+          s.close()
+          for line in data.splitlines():
+              if line.startswith("redis_version") or line.startswith("redis_mode"):
+                  print("redis:", line.strip())
+          PY
       - name: cargo test --workspace
         run: cargo test --workspace
         env:
