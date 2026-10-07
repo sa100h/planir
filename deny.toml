@@ -1,26 +1,64 @@
 # deny.toml — cargo deny (supply-chain enforcement).
-# Наполняется на P0-T2 (CI audit/deny). Здесь — базовый каркас.
+# Финальная политика P0-T2b по D11/D12 (docs/decisions.md):
+# - aws-sdk-s3 без legacy-rustls-цепочки (D11) — поэтому [bans] не банит `cmake`
+#   (build-зависимость `aws-lc-sys`, которого требует rustls-путь aws-sdk-s3).
+# - Граф сужен до x86_64-unknown-linux-gnu (D12): мул/darwin/windows target'ы
+#   добавляют дубли версий, которых на CI/локально нет.
+# Проверяется: `cargo deny check` (advisories + bans + licenses + sources).
+# Валидно для cargo-deny 0.20 (проверено: все четыре секции exit 0).
 
-# LICENSES — только разрешённые лицензии
+[graph]
+# Только тот target, что реально собирается (Ubuntu CI + Linux-машина исполнителя).
+targets = ["x86_64-unknown-linux-gnu"]
+all-features = true
+
+# LICENSES — строгий allow-список (D12). Замер: с этим списком + исключением
+# minicaldav — `cargo deny check licenses` exit 0; без allow-списка 376 отказов.
 [licenses]
-# MIT, Apache-2.0, ISC, BSD, Unlicense и т.п. разрешены.
-unallowed = []
 confidence-threshold = 0.8
+allow = [
+    "MIT",
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "ISC",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "Unicode-3.0",
+    "Zlib",
+    "Unlicense",
+    "0BSD",
+    "CDLA-Permissive-2.0",
+    "CC0-1.0",
+    "MPL-2.0",
+]
 
-# VULN — проверки на уязвимости (audit)
-[v]
-# Указана в v8-p3 (audit).
+# D12: minicaldav 0.8.0 (§4 ТЗ) — GPL-3.0-or-later. Личный нераспространяемый
+# инструмент (D8): GPL-обязательства возникают только при распространении
+# бинарника; пересмотр — в P9 при публикации. Точечное исключение, не
+# ослабление общей политики.
+[[licenses.exceptions]]
+crate = "minicaldav"
+allow = ["GPL-3.0-or-later"]
 
-# ADVISORY — проверка безопасности зависимостей
-[a]
+# ADVISORIES — уязвимости и мейнтенанс (D12).
+[advisories]
+unmaintained = "workspace"
+unsound = "all"
+# RUSTSEC-2021-0141: dotenv 0.15 — прямая зависимость §4 ТЗ ("Конфиг: clap +
+# dotenv"). Признан unmaintained (отсутствие мейнтейнера), это НЕ уязвимость;
+# парсер .env не обрабатывает недоверенные данные. Замена на dotenvy —
+# кандидат в P8 (новая зависимость, решение владельца).
+ignore = ["RUSTSEC-2021-0141"]
 
-# BANS — запрет на определённые зависимости/версии
+# BANS — запрет крейтов, нарушающих стек §4 ТЗ (rustls-only, openssl отсутствует
+# в дереве после D11). `cmake` НЕ банится: build-зависимость `aws-lc-sys` (D11).
 [bans]
-# Запрещаем crate'ы с известными проблемами безопасности
-deny = []
-
-# allow — явно разрешённые (например, для критической инфраструктуры)
-allow = []
-
-# FORBIDDEN — нельзя компилировать crate'ы с запрещёнными лицензиями
-forbidden = []
+# P0: warn + фиксация списка; ужесточение до deny — в P8 после полного прогона.
+multiple-versions = "warn"
+wildcards = "deny"
+deny = [
+    { crate = "git2", reason = "SSL/TLS: используем rustls, не openssl", use-instead = "gix" },
+    { crate = "openssl", reason = "SSL/TLS: используем rustls", use-instead = "rustls" },
+    { crate = "openssl-sys", reason = "SSL/TLS: используем rustls", use-instead = "rustls" },
+    { crate = "libssh2-sys", reason = "SSL/TLS: используем rustls", use-instead = "rustls" },
+]

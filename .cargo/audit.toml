@@ -1,0 +1,8 @@
+# .cargo/audit.toml — политика cargo-audit (rustsec/audit-check в CI).
+# cargo-audit читает ignore-список только отсюда (deny.toml ему не виден).
+#
+# RUSTSEC-2021-0141: dotenv 0.15 — прямая зависимость §4 ТЗ. Это advisory
+# об unmaintained-статусе, а не о уязвимости (см. D12 в docs/decisions.md);
+# .env не парсится из недоверенных источников.
+[advisories]
+ignore = ["RUSTSEC-2021-0141"]
