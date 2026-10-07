@@ -33,29 +33,29 @@
 
 # ══ STAGE 1: chef — план зависимостей (кэш слоем) ══════════════
 FROM rust:1.85 AS chef
-RUN cargo install cargo-chef
+RUN cargo install cargo-chef --version 0.1.67 --locked
 WORKDIR /app
 
 # Готовим рецепт из manifest/lock, не касаясь исходников.
 # Никаких --offline: chef prepare только парсит, сеть не нужна.
 COPY Cargo.toml Cargo.lock ./
 RUN mkdir -p src && echo 'fn main() {}' > src/main.rs  \
-    && cargo chef prepare --workspace-layout
+    && cargo chef prepare
 
 # ══ STAGE 2: builder — релизная сборка ════════════════════════
 FROM rust:1.85 AS builder
 WORKDIR /app
 
-# Рецепт + manifest/lock из chef.
-COPY --from=chef /app/target/chef/recipe.json ./target/chef/recipe.json
+# Рецепт из chef (путь /app/recipe.json) + manifest/lock.
+COPY --from=chef /app/recipe.json ./recipe.json
 COPY Cargo.toml Cargo.lock ./
 
 # Реальные исходники (в chef их не было — там только manifest).
 COPY src ./src
 
-# Кэшируем зависимости отдельным слоем (первый запуск тянет сеть,
-# дальше — кэш по Cargo.lock).
-RUN cargo chef cook --release
+# Кешируем зависимости отдельным слоем — чтобы при основном
+# `cargo build` (ниже) зависимости уже были в кэше Docker-слоя.
+RUN cargo chef cook --release --recipe-path /app/recipe.json
 
 # Релизная сборка двух бинарников: server (webhook + Mini App API)
 # и jobs (фоновые workers). LTO включено по умолчанию (Д5).
