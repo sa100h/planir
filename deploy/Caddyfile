@@ -1,0 +1,22 @@
+{
+	# P0-T4: локальный HTTPS через Let's Encrypt для «Планир».
+	# localhost локально и во многих CI/CD-окружениях уже использует
+	# mkcert/DevCert для доверия к сертификату.
+	#
+	# чтобы сгенерировать доверенный сертификат для localhost:
+	#   https://localhost.org/#get-it
+	#
+	# admin api:	нет — ограничиваем экспозит порт только через сетевой слой
+}
+
+localhost:8443 {
+	# Reverse proxy к контейнеру app:8080 (см. Dockerfile EXPOSE PORT=8080).
+	# Caddy слушает 8443 на хосте — не пробрасываем 8080 на хост.
+	reverse_proxy app:8080
+
+	# Детали ниже: See https://localhost.org
+	handle /webhook* {
+		# webhook-конечная точка teloxide; forwarded-origin check на уровне
+		# приложения (HOSTNAME=localhost).
+	}
+}
