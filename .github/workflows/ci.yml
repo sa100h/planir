@@ -116,11 +116,13 @@ jobs:
     permissions:
       contents: read
       issues: write
+      checks: write
     steps:
       - name: Checkout
         uses: actions/checkout@v4
       # cargo-audit читает ignore-список из .cargo/audit.toml (D12/D13).
-      # rustsec/audit-check требует вход `token` (создаёт issue при находках).
+      # rustsec/audit-check требует вход `token` и право checks:write —
+      # он публикует результат проверки как check-run.
       - name: cargo audit (rustsec/audit-check)
         uses: rustsec/audit-check@v2
         with:
