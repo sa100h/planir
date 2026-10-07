@@ -17,11 +17,17 @@ jobs:
   audit:
     name: audit
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      issues: write
     steps:
       - name: Checkout
         uses: actions/checkout@v4
       # cargo-audit читает ignore-список из .cargo/audit.toml (D12/D13).
       # Известные unmaintained-крейты (async-std, proc-macro-error2) — не
       # уязвимости; глушить уязвимости запрещено, только unmaintained.
+      # rustsec/audit-check требует вход `token` (создаёт issue при находках).
       - name: cargo audit (rustsec/audit-check)
         uses: rustsec/audit-check@v2
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
