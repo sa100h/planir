@@ -1,0 +1,178 @@
+name: CI
+
+# CI — единственный источник правды по сборке и тестам (docs/decisions.md D5).
+#
+# Запускается:
+#   - push на любую ветку (включая рабочие ветки задач — по карте P0-T2a);
+#   - pull_request;
+#   - кнопка «Run workflow» в веб-интерфейсе.
+#
+# Секреты: в этом файле их нет — только `${{ secrets.* }}`, если понадобится.
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+# Отменяем новые прогоны, если запуск в той же ветке выше в очереди.
+# Не секреты и не рабочий код — только управление очередью.
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+# Darwin (macOS) в CI специально не тестируем — см. docs/decisions.md D2.
+# Linux — единственная CI-среда.
+#
+# Тулчейн: единый во всех джобах — dtolnay/rust-toolchain@1.99.0
+# (версия 1.99.0 + rustfmt/clippy уже зафиксированы в rust-toolchain.toml).
+jobs:
+  fmt:
+    name: fmt
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Set up Rust toolchain (1.99.0)
+        uses: dtolnay/rust-toolchain@1.99.0
+        with:
+          components: rustfmt, clippy
+      - name: cargo fmt --check
+        run: cargo fmt --check
+
+  clippy:
+    name: clippy
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Set up Rust toolchain (1.99.0)
+        uses: dtolnay/rust-toolchain@1.99.0
+        with:
+          components: rustfmt, clippy
+      - name: Cache cargo build artifacts
+        uses: Swatinem/rust-cache@v2
+      - name: cargo clippy --all-targets -- -D warnings
+        run: cargo clippy --all-targets -- -D warnings
+
+  test:
+    name: test
+    runs-on: ubuntu-latest
+    needs: [fmt, clippy]
+    services:
+      postgres:
+        image: postgres:18
+        env:
+          POSTGRES_USER: planner
+          POSTGRES_PASSWORD: planner
+          POSTGRES_DB: planner
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+        ports:
+          - 5432:5432
+      redis:
+        image: redis:7
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+        ports:
+          - 6379:6379
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Set up Rust toolchain (1.99.0 + rustfmt + clippy, по rust-toolchain.toml)
+        uses: dtolnay/rust-toolchain@1.99.0
+      - name: Cache cargo build artifacts
+        uses: Swatinem/rust-cache@v2
+      # Видимое доказательство в логе: версии сервисов, поднятых в job.
+      # redis-cli в образе раннера нет — проверяем Redis по протоколу RESP
+      # через python3 (он в образе есть), чтобы шаг не падал на отсутствии CLI.
+      - name: Show services (postgres:18, redis:7)
+        run: |
+          psql "postgres://planner:planner@localhost:5432/planner" -Atc "SELECT version();"
+          python3 - <<'PY'
+          import socket
+          s = socket.create_connection(("127.0.0.1", 6379), timeout=10)
+          s.sendall(b"*2\r\n$4\r\nINFO\r\n$6\r\nserver\r\n")
+          data = s.recv(4096).decode("utf-8", "replace")
+          s.close()
+          for line in data.splitlines():
+              if line.startswith("redis_version") or line.startswith("redis_mode"):
+                  print("redis:", line.strip())
+          PY
+      - name: cargo test --workspace
+        run: cargo test --workspace
+        env:
+          DATABASE_URL: postgres://planner:planner@localhost:5432/planner
+          REDIS_URL: redis://localhost:6379
+
+  audit:
+    name: audit
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      issues: write
+      checks: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      # cargo-audit читает ignore-список из .cargo/audit.toml (D12/D13).
+      # rustsec/audit-check требует вход `token` и право checks:write —
+      # он публикует результат проверки как check-run.
+      - name: cargo audit (rustsec/audit-check)
+        uses: rustsec/audit-check@v2
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
+
+  deny:
+    name: deny
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      # Версия закреплена: политика deny.toml проверена именно на 0.20.2 (D12).
+      - name: cargo deny check (EmbarkStudios/cargo-deny-action)
+        uses: EmbarkStudios/cargo-deny-action@v2
+        with:
+          tool-version: '0.20.2'
+
+  build-release:
+    name: build-release
+    runs-on: ubuntu-latest
+    needs: [fmt, clippy, test, audit, deny]
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Set up Rust toolchain (1.99.0 + rustfmt + clippy, по rust-toolchain.toml)
+        uses: dtolnay/rust-toolchain@1.99.0
+      - name: Cache cargo build artifacts
+        uses: Swatinem/rust-cache@v2
+      # Тяжёлая релизная сборка с LTO живёт только в CI (D5) — отключать LTO нельзя.
+      - name: cargo build --release --locked (LTO — по умолчанию, решение D5)
+        run: cargo build --release --locked
+
+  docker:
+    name: docker
+    runs-on: ubuntu-latest
+    needs: [build-release]
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      # Dockerfile появится позже (P9-волна): проверка наличия — на уровне ШАГА.
+      # `hashFiles()` в `jobs.<id>.if` недопустим (доступен только в контекстах
+      # шага), из-за него GitHub отвергал весь workflow-файл.
+      - name: Проверить наличие Dockerfile
+        id: dockerfile
+        run: |
+          if [ -f Dockerfile ]; then
+            echo "exists=yes" >> "$GITHUB_OUTPUT"
+          else
+            echo "exists=no" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Build plansrv image (no push)
+        if: steps.dockerfile.outputs.exists == 'yes'
+        run: docker build -t plansrv:ci . --file Dockerfile --no-cache

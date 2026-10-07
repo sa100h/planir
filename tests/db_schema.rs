@@ -32,8 +32,13 @@ fn database_url() -> String {
     format!("postgres://{user}:{password}@127.0.0.1:5432/planner")
 }
 
-/// Сериализует `fresh_pool`: схема БД одна, поэтому миграция не должна идти
-/// параллельно в разных испытаниях.
+/// Сериализует сброс схемы и проверки: схема БД одна, поэтому «сброс + накат +
+/// утверждения» должны быть ОДНОЙ критической секцией.
+///
+/// Лок берёт само испытание и держит guard до конца тела: если брать лок внутри
+/// `fresh_pool`, guard отпускается на выходе из функции, и тогда утверждения
+/// одного испытания идут параллельно со сбросом схемы в другом — так и ловится
+/// `индекс public.audit_log_pkey отсутствует` (таблица уже пересоздана, индексы ещё нет).
 fn schema_lock() -> &'static Mutex<()> {
     static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
     LOCK.get_or_init(|| Mutex::new(()))
@@ -41,8 +46,9 @@ fn schema_lock() -> &'static Mutex<()> {
 
 /// Идепотентный сброс: удаляет объекты схемы и таблицы миграций sqlx, затем
 /// накатывает миграции заново. Повторный прогон теста не падает.
+///
+/// Вызывающий ОБЯЗАН держать `schema_lock()` на всё время работы со схемой.
 async fn fresh_pool() -> PgPool {
-    let _guard = schema_lock().lock().await;
     let url = database_url();
     let pool = PgPool::connect(&url)
         .await
@@ -108,6 +114,7 @@ async fn object_exists(pool: &PgPool, qualified_name: &str) -> bool {
 
 #[tokio::test]
 async fn all_tables_and_indexes_exist() {
+    let _guard = schema_lock().lock().await;
     let pool = fresh_pool().await;
 
     let tables = [
@@ -148,6 +155,7 @@ async fn all_tables_and_indexes_exist() {
 
 #[tokio::test]
 async fn check_constraints_reject_bad_data() {
+    let _guard = schema_lock().lock().await;
     let pool = fresh_pool().await;
 
     // bad status outside the enumerated domain.
@@ -197,6 +205,7 @@ async fn check_constraints_reject_bad_data() {
 /// уникальности (idempotency key).
 #[tokio::test]
 async fn uidemp_generator_is_unique() {
+    let _guard = schema_lock().lock().await;
     let pool = fresh_pool().await;
 
     let now = chrono::Utc::now();
