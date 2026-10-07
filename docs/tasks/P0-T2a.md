@@ -29,6 +29,14 @@ async fn all_tables_and_indexes_exist() {
 Тронуты три файла: `.github/workflows/ci.yml`, `.github/workflows/audit.yml`, `tests/db_schema.rs`
 (последний — файл P0-T3; правка нужна, чтобы CI был воспроизводимо зелёным, а не «зелёным по удаче»).
 
+## Итоговое состояние (после слияния в main)
+
+- `main` = `336de22`, прогон https://github.com/sa100h/planner/actions/runs/37682235756 — **все 8 джоб зелёные**
+  (`fmt`, `clippy`, `test`, `audit`, `deny`, `build-release`, `docker`, check-run «Security audit»).
+- Ветка `wt/t_112fb890` (`bbb1a75`): прогон `37679240585` **3 раза подряд success** (attempts 1, 2, 3) —
+  фикс гонки подтверждён повторяемостью, а не одним удачным прогоном.
+- Ветка `probe/ci-min` (диагностический контрольный опыт) удалена с origin.
+
 ## Что сделано
 
 `.github/workflows/ci.yml` и `.github/workflows/audit.yml` валидны и дают **полностью зелёный прогон**:
@@ -104,4 +112,5 @@ Cache restored successfully
 - `docs/decisions.md` карта не меняет (по границам). При желании D5 можно дополнить ремаркой про
   обязательные `token` и `checks: write` для `rustsec/audit-check` в приватном репозитории.
 - Джоба `docker` проверяет наличие `Dockerfile` и пропускается, пока его нет; сам образ — P0-T4.
-- Ветка `probe/ci-min` (диагностический контрольный опыт координатора) удаляется после слияния.
+- `t_17f03e26` (P0-T2 · ci-pipeline) остаётся в статусе `blocked`: он разбит на T2a/T2b, обе части
+  влиты в main. Закрыть или заархивировать карту — решение владельца.
