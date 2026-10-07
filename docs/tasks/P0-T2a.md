@@ -1,5 +1,34 @@
 # P0-T2a · CI: валидные workflows и зелёные джобы
 
+## Попутно вскрытая гонка в испытаниях (tests/db_schema.rs)
+
+Прогон `37678398627` (тот же код, что и зелёный `61b20f6`, отличие — только добавленный отчёт) упал:
+
+```
+test all_tables_and_indexes_exist ... FAILED
+thread 'all_tables_and_indexes_exist' panicked at tests/db_schema.rs:145:9:
+индекс public.audit_log_pkey отсутствует
+test result: FAILED. 2 passed; 1 failed
+```
+
+Это не флейк инфраструктуры, а **гонка в самих испытаниях**. Причина в `tests/db_schema.rs`:
+`fresh_pool()` брал `schema_lock()` локальной переменной (`let _guard = ...`) — guard освобождался
+на выходе из функции, то есть сериализовался только «сброс + накат миграций», а **сами утверждения
+шли параллельно** с чужим сбросом схемы. Отсюда и симптом: таблица `audit_log` уже пересоздана,
+а её `pkey` в этот момент ещё не существует.
+
+Правка: лок берёт само испытание и держит guard до конца тела,
+`fresh_pool()` больше не берёт лок (иначе был бы дедлок на нереентерабельном `tokio::sync::Mutex`):
+
+```rust
+async fn all_tables_and_indexes_exist() {
+    let _guard = schema_lock().lock().await;   // ← держим всю критическую секцию
+    let pool = fresh_pool().await;
+```
+
+Тронуты три файла: `.github/workflows/ci.yml`, `.github/workflows/audit.yml`, `tests/db_schema.rs`
+(последний — файл P0-T3; правка нужна, чтобы CI был воспроизводимо зелёным, а не «зелёным по удаче»).
+
 ## Что сделано
 
 `.github/workflows/ci.yml` и `.github/workflows/audit.yml` валидны и дают **полностью зелёный прогон**:
@@ -7,7 +36,7 @@
 Статусы джоб: `fmt` ✅, `clippy` ✅, `test` ✅, `audit` ✅, `deny` ✅, `build-release` ✅, `docker` ✅ (без `Dockerfile`),
 плюс check-run «Security audit» ✅ (его публикует `rustsec/audit-check`).
 
-Изменены только два файла: `.github/workflows/ci.yml`, `.github/workflows/audit.yml`.
+Изменены файлы: `.github/workflows/ci.yml`, `.github/workflows/audit.yml`, `tests/db_schema.rs` (см. раздел о гонке ниже).
 
 ## Ход работы (честно: карту довёл координатор)
 
