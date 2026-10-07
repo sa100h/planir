@@ -23,7 +23,7 @@ h2 0.3.27, sct 0.7.1. openssl/openssl-sys в графе и так не было 
 ### 2. `deny.toml` — финальная политика cargo-deny (D11+D12)
 
 Заменён базовый `deny.toml` из P0-T1, который **не парсился** в cargo-deny
-0.20.1 (лишние ключи `forbidden`/`unallowed`, секция `[v]`) — джоба `deny` в
+0.20.2 (лишние ключи `forbidden`/`unallowed`, секция `[v]`) — джоба `deny` в
 CI упала бы на разборе конфига. Итоговая политика:
 
 - `[graph] targets = ["x86_64-unknown-linux-gnu"]`, `all-features = true`
@@ -33,11 +33,12 @@ CI упала бы на разборе конфига. Итоговая поли
   Zlib, Unlicense, 0BSD, CDLA-Permissive-2.0, CC0-1.0 и т.д.) — без него
   cargo-deny даёт 376 denials; исключение: minicaldav — GPL-3.0-or-later
   (в allow-список GPL не входит, у minicaldav 3 SPDX-идентификатора);
-- `[advisories] ignored = ["RUSTSEC-2021-0141"]` — dotenv 0.15;
+- `[advisories] ignore = ["RUSTSEC-2021-0141"]` — dotenv 0.15;
 - `[bans] multiple-versions = "warn"`, `wildcards = "deny"`; deny-список:
   git2, openssl, openssl-sys, libssh2-sys; **cmake НЕ банится** (D11: это
   build-зависимость aws-lc-sys, входящей в rustls-путь aws-sdk-s3);
-- skip-list дубликатов — по факту (21 позиция, см. вывод ниже).
+- дубликаты версий — 21 `warning[duplicate]` (warn-level, сборку и политику
+  не блокирует; ужесточение до `deny` — P8, см. D12).
 
 ### 3. `.cargo/audit.toml` — политика cargo-audit (D12 + D13)
 
@@ -57,7 +58,7 @@ ignore = ["RUSTSEC-2021-0141", "RUSTSEC-2023-0071"]
 
 ## Контрольные прогоны (все — на стенде исполнителя)
 
-Инструменты: cargo-deny 0.20.1 (`~/.local/bin/cargo-deny`), cargo-audit 0.22.2
+Инструменты: cargo-deny 0.20.2 (`~/.local/bin/cargo-deny`), cargo-audit 0.22.2
 (предварительно скачанная сборка, `cargo install` в этой среде блокируется
 scannером — см. примечание ниже).
 
@@ -123,9 +124,12 @@ $ cargo test --workspace                             # exit 0 (5 passed, 0 faile
 
 1. **`cmake` и `aws-lc-sys` в графе** — build-зависимости rustls-пути
    aws-sdk-s3. D11: банить нельзя (сломает сборку); отслеживать — P8.
-2. **`minicaldav` GPL-3.0-or-later** — исключение в `deny.toml` (комментарий
-   с причиной: независимая зависимость, не линкуется в бинарник как
-   код GPL — библиотека, не исполняемый файл; плюс §4 ТЗ его предписывает).
+2. **`minicaldav` GPL-3.0-or-later** — исключение в `deny.toml` с обоснованием
+   по D12: крейт предписан §4 ТЗ, инструмент личный и не распространяется (D8),
+   GPL-обязательства возникают при распространении бинарника, вопрос
+   пересматривается в P9 при публикации. Формулировку «GPL-код не линкуется
+   в бинарник» использовать нельзя: библиотека линкуется в бинарник, основание
+   исключения — отсутствие распространения, а не отсутствие линковки.
 3. **`proc-macro-error2`** — future-incompat warning при сборке
    («will be rejected by a future version of Rust»). Это transitive-зависимость
    (через teloxide/validator-derive), в §4 ТЗ нет; замена — в P8.
