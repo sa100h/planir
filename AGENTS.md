@@ -15,6 +15,14 @@
 - **Секреты в коде не логируются.** Ни `DATABASE_URL`, ни токены, ни `initData`, ни транскрипты.
 - **Один исполнитель — одна ветка.** Работа ведётся в ветке задачи; в `main` не пушить, слияние делает координатор.
 
+## Канбан-карты и рабочие площадки
+
+- **Карты проекта заводятся только в worktree.** Борд `planner` привязан к проекту `planner` (`hermes project show planner`, primary `/home/dev/projects/planner`): карта, созданная без `--workspace`, автоматически получает worktree `<repo>/.worktrees/<ID>` и детерминированную ветку `planner/<ID>-<слаг-заголовка>` (проверено 2026-10-08: `workspace_kind=worktree`, `workspace_path=/home/dev/projects/planner/.worktrees/t_31076697`, `branch_name=planner/t_31076697-…`). Явный `--workspace scratch` выключает привязку — так не делать.
+- **Основной чекаут `~/projects/planner` — территория координатора.** Воркер в нём не редактирует файлы, не переключает ветку и не запускает сборку. Работа — только в `./.worktrees/<ID>`.
+- **Коммит и пуш каждые ~30 итераций** (`git push -u origin HEAD`). При падении по бюджету итераций незапушенная ветка исчезает вместе с worktree: ветка без коммитов на remote = задачи не было.
+- **Перед выдачей карты проверить, что модель грузится** (нода macstudio одна, окно 32 ГБ): `python3 ~/.hermes/skills/autonomous-ai-agents/hermes-kanban-orchestration/scripts/probe-local-endpoint.py planner-dev <model>`. Ответ `507 Cannot load …` означает, что окно занято другой моделью и весь бюджет карты уйдёт в ретраи.
+- **Бюджет итераций — ключ `agent.max_turns` в профиле исполнителя** (`hermes -p planner-dev config get agent.max_turns`). 150 (дефолт `hermes setup`) мало для карты уровня P1-T2: два запуска умерли на `max_iterations_reached(150/150)`, не сделав коммита.
+
 ## Проверки перед сдачей
 
 ```bash
