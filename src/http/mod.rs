@@ -4,6 +4,8 @@
 //! каркас: liveness/readiness, лимит тела, request-id, трейсинг.
 
 pub mod middleware;
+pub mod routing;
+pub mod users;
 
 use axum::extract::State;
 use axum::routing::get;
