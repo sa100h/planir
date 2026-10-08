@@ -1,22 +1,16 @@
 {
-	# P0-T4: локальный HTTPS через Let's Encrypt для «Планир».
-	# localhost локально и во многих CI/CD-окружениях уже использует
-	# mkcert/DevCert для доверия к сертификату.
+	# Локальный HTTPS для стенда «Планир».
+	# Caddy выпускает сертификат для `localhost` своим внутренним CA
+	# (первый запуск: `podman exec deploy_caddy_1 caddy trust` покажет, как
+	# положить корневой сертификат в системный store, если нужно доверие).
 	#
-	# чтобы сгенерировать доверенный сертификат для localhost:
-	#   https://localhost.org/#get-it
-	#
-	# admin api:	нет — ограничиваем экспозит порт только через сетевой слой
+	# Поднимается ОПЦИОНАЛЬНО, отдельным профилем (в минимальный стенд не входит):
+	#   podman-compose --profile https up -d
+	admin off
 }
 
+# Порт 8443 на хосте (127.0.0.1) → контейнер app:8080.
+# Наружу порт приложения не публикуется: в стенде доступ только через Caddy.
 localhost:8443 {
-	# Reverse proxy к контейнеру app:8080 (см. Dockerfile EXPOSE PORT=8080).
-	# Caddy слушает 8443 на хосте — не пробрасываем 8080 на хост.
 	reverse_proxy app:8080
-
-	# Детали ниже: See https://localhost.org
-	handle /webhook* {
-		# webhook-конечная точка teloxide; forwarded-origin check на уровне
-		# приложения (HOSTNAME=localhost).
-	}
 }

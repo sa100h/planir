@@ -110,6 +110,23 @@ services:
       - planner-net
     restart: "no"
 
+  # ── Caddy — локальный HTTPS (опциональный профиль `https`) ─────
+  #   В минимальный стенд (`podman-compose up -d`) не входит.
+  #   Запуск: `podman-compose --profile https up -d`
+  caddy:
+    image: docker.io/caddy:2.8-alpine
+    profiles: ["https"]
+    depends_on:
+      - app
+    ports:
+      # Только loopback-порт хоста; 8080 приложения наружу не публикуем.
+      - "127.0.0.1:8443:8443"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+    networks:
+      - planner-net
+    restart: unless-stopped
+
 volumes:
   pgdata:
 
