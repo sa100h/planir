@@ -7,6 +7,7 @@
 // --- Инфраструктура приложения (P0-T5) ---
 pub mod config;
 pub mod error;
+pub mod ratelimit;
 pub mod state;
 
 // --- Функциональные модули (список зафиксирован в ТЗ §3, П0-Т1) ---
