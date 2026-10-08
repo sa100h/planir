@@ -1,0 +1,135 @@
+# P0-T4: локальный стэнд для «Планир» (podman-compose).
+# Версии сервисов закреплены для соответствия CI (postgres:18) и ТЗ
+# (Redis ≥ 6.2, MinIO). Docker-версия для CI — .github/workflows/ci.yml.
+
+services:
+  # ── Application ────────────────────────────────────────────────
+  app:
+    build:
+      context: ..
+      dockerfile: Dockerfile
+    image: plansrv:local
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgres://planner:planner@db:5432/planner
+      REDIS_URL: redis://redis:6379
+      # S3 — MinIO object storage; bucket plannir-audio создаётся ниже.
+      S3_ENDPOINT_URL: http://minio:9000
+      S3_REGION: us-east-1
+      S3_BUCKET: plannir-audio
+      # Локально-токовые значения (dev); реальные — в .env.example
+      # / systemd credentials. Секреты в этом файле не хранятся.
+      TELEGRAM_BOT_TOKEN: "0:localdevtoken"
+      # Mini App API порт (см. Dockerfile PORT).
+      PORT: "8080"
+      HOSTNAME: localhost
+    networks:
+      - planner-net
+    # Локально `server` — stage-skel (P0-T1/T5) и завершается сразу после
+    # старта, поэтому `unless-stopped` дал бы вечный цикл перезапусков.
+    # Вернуть `unless-stopped` вместе с реальным http-каркасом (P0-T5/P1).
+    restart: "no"
+
+  # ── PostgreSQL 18 — как в CI ───────────────────────────────────
+  db:
+    image: postgres:18
+    environment:
+      POSTGRES_USER: planner
+      POSTGRES_PASSWORD: planner
+      POSTGRES_DB: planner
+    volumes:
+      - pgdata:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U planner -d planner"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+    networks:
+      - planner-net
+    restart: unless-stopped
+
+  # ── Redis 7 — как в CI ─────────────────────────────────────────
+  redis:
+    image: redis:7
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 5s
+    networks:
+      - planner-net
+    restart: unless-stopped
+
+  # ── MinIO — object storage ────────────────────────────────────
+  minio:
+    image: minio/minio:latest
+    command: server /data --console-address ":9001"
+    environment:
+      MINIO_ROOT_USER: planner
+      MINIO_ROOT_PASSWORD: planner123456
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:9001/minio/health/live"]
+      interval: 15s
+      timeout: 10s
+      retries: 5
+      start_period: 10s
+    networks:
+      - planner-net
+    restart: unless-stopped
+
+  # ── MinIO init: bucket plannir-audio (PRIVATE) ────────────────
+  #   MinIO-контейнеры не включают mc по умолчанию; поэтому
+  #   отдельный контейнер из образа minio/mc запускается один раз
+  #   (restart: no) и создаёт bucket. По умолчанию bucket PRIVATE —
+  #   никакой anonymous-доступ не выставляется (см. не-публичность).
+  minio-setup:
+    image: minio/mc:latest
+    depends_on:
+      minio:
+        condition: service_healthy
+    command: >
+      sh -c "
+        until nc -z minio 9000; do sleep 1; done;
+        mc alias set local http://minio:9000 planner planner123456;
+        mc mb --ignore-existing local/plannir-audio;
+        mc anonymous set none local/plannir-audio
+      "
+    healthcheck:
+      test: ["CMD-SHELL", "exit 0"]
+      interval: 5s
+      timeout: 10s
+      retries: 3
+      start_period: 1s
+    networks:
+      - planner-net
+    restart: "no"
+
+  # ── Caddy — локальный HTTPS (опциональный профиль `https`) ─────
+  #   В минимальный стенд (`podman-compose up -d`) не входит.
+  #   Запуск: `podman-compose --profile https up -d`
+  caddy:
+    image: docker.io/caddy:2.8-alpine
+    profiles: ["https"]
+    depends_on:
+      - app
+    ports:
+      # Только loopback-порт хоста; 8080 приложения наружу не публикуем.
+      - "127.0.0.1:8443:8443"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+    networks:
+      - planner-net
+    restart: unless-stopped
+
+volumes:
+  pgdata:
+
+networks:
+  planner-net:
+    driver: bridge

@@ -1,0 +1,24 @@
+# — Rust build artefacts —
+target
+**/target
+.sqlx
+
+# — Secrets / local env — никогда в образе
+.env
+*.log
+
+# — CI / infra / meta — не нужны при сборке
+.github
+deploy
+*.md
+LICENSE*
+docs
+
+# — Agent / dev — не part образа
+.idea
+.vscode
+.agENTS.md
+
+# — VCS / kanban — не part образа
+.git
+.worktrees
