@@ -9,12 +9,20 @@
 
 ## Данные и порты
 
-- **Порт БД на хосте не пробрасываем.** Контейнеры общаются между собой
+- **Порты по умолчанию не публикуются.** Контейнеры общаются между собой
   через сеть `planner-net`; к локальному `127.0.0.1:5432` контейнер `db`
-  обращаться не будет.
-- **Порт приложения** (`PORT=8080` в контейнере) пробрасываем на **неосновной**
-  порт хоста — например `55432` или другой, не занятый. Не используй `8080`
-  на хосте, если там что-то уже работает.
+  обращаться не будет (важно: локальный PostgreSQL на хосте уже занял 5432 —
+  публикация порта БД упала бы с `address already in use`).
+- **Проверки выполняются изнутри контейнеров** (`podman exec ...`), а не с хоста —
+  это следствие того, что порты не проброшены.
+- **HTTPS наружу** — только через опциональный профиль `https` (сервис `caddy`,
+  `127.0.0.1:8443`): порт приложения `8080` на хост не публикуется.
+
+## Профиль HTTPS (опционально)
+
+```bash
+podman-compose --profile https up -d     # добавляет caddy: 127.0.0.1:8443 -> app:8080
+```
 
 ## Запуск
 
@@ -38,18 +46,23 @@ podman-compose down -v
 - `app` — поднят, прошёл depends_on проверки.
 
 Созданный bucket `plannir-audio` **PRIVATE** (никакого anonymous-доступа).
-Проверить из контейнера:
+
+Проверка изнутри сети стенда (одноразовый контейнер с клиентом `mc`):
 
 ```bash
-podman exec app sh -c 'curl -s http://minio:9000'  # 301/redirect на bucket
+podman run --rm --network planner-net docker.io/minio/mc:latest \
+  sh -c 'mc alias set local http://minio:9000 planner planner123456 && \
+         mc ls local && \
+         mc anonymous get local/plannir-audio'   # ожидаем "none" (доступа нет)
 ```
 
-Список bucket'ов (контейнер `minio-setup` уже завершился):
-
-```bash
-podman run --rm --network planner-net minio/mc:latest alias set local http://minio:9000 planner planner123456
-podman run --rm --network planner-net minio/mc:latest ls local
-```
+> ⚠️ **Ограничение среды (проверено):** образы `minio/minio` и `minio/mc`
+> в этой сети отдаются реестром с `requested access to the resource is denied`
+> (и `docker.io`, и `quay.io`), тогда как `postgres:18`, `redis:7`,
+> `chrislusf/seaweedfs`, `caddy` тянутся нормально. Поэтому сервисы `minio`
+> и `minio-setup` в `compose.yaml` оставлены как production-конфигурация
+> (на GitHub-раннерах и в проде MinIO доступен), но локально их запуск
+> **не подтверждён** — см. `docs/tasks/P0-T4.md`, раздел «Незакрытые пункты».
 
 ## Экология секретов
 
