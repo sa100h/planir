@@ -29,7 +29,10 @@ services:
       HOSTNAME: localhost
     networks:
       - planner-net
-    restart: unless-stopped
+    # Локально `server` — stage-skel (P0-T1/T5) и завершается сразу после
+    # старта, поэтому `unless-stopped` дал бы вечный цикл перезапусков.
+    # Вернуть `unless-stopped` вместе с реальным http-каркасом (P0-T5/P1).
+    restart: "no"
 
   # ── PostgreSQL 18 — как в CI ───────────────────────────────────
   db:
