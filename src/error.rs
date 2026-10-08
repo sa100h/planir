@@ -4,8 +4,10 @@
 //! без внутренних деталей и трейсбеков. Подробности (текст ошибки БД, драйвера)
 //! уходят только в лог через `tracing`.
 
+use std::time::Duration;
+
 use axum::Json;
-use axum::http::StatusCode;
+use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use serde_json::json;
 
@@ -21,6 +23,12 @@ pub enum AppError {
     /// Нет валидной аутентификации.
     #[error("не авторизован")]
     Unauthorized,
+    /// Превышена квота запросов (P1-T3).
+    #[error("слишком много запросов")]
+    TooManyRequests {
+        /// Когда освободится ближайший слот окна.
+        retry_after: Duration,
+    },
     /// Зависимость недоступна — сервис не готов.
     #[error("сервис не готов: {0}")]
     NotReady(&'static str),
@@ -42,6 +50,7 @@ impl AppError {
             Self::BadRequest(_) => StatusCode::UNPROCESSABLE_ENTITY,
             Self::NotFound => StatusCode::NOT_FOUND,
             Self::Unauthorized => StatusCode::UNAUTHORIZED,
+            Self::TooManyRequests { .. } => StatusCode::TOO_MANY_REQUESTS,
             Self::NotReady(_) => StatusCode::SERVICE_UNAVAILABLE,
             Self::Database(_) | Self::Cache(_) | Self::Internal => {
                 StatusCode::INTERNAL_SERVER_ERROR
@@ -55,6 +64,7 @@ impl AppError {
             Self::BadRequest(_) => "bad_request",
             Self::NotFound => "not_found",
             Self::Unauthorized => "unauthorized",
+            Self::TooManyRequests { .. } => "too_many_requests",
             Self::NotReady(_) => "not_ready",
             Self::Database(_) => "database_error",
             Self::Cache(_) => "cache_error",
@@ -68,6 +78,7 @@ impl AppError {
             Self::BadRequest(_) => "запрос отклонён валидацией",
             Self::NotFound => "объект не найден",
             Self::Unauthorized => "требуется аутентификация",
+            Self::TooManyRequests { .. } => "превышен лимит запросов",
             Self::NotReady(_) => "сервис временно не готов",
             Self::Database(_) | Self::Cache(_) | Self::Internal => "внутренняя ошибка сервиса",
         }
@@ -78,11 +89,28 @@ impl AppError {
         match self {
             Self::Database(err) => tracing::error!(error = %err, "ошибка базы данных"),
             Self::Cache(err) => tracing::error!(error = %err, "ошибка кеша"),
+            Self::TooManyRequests { retry_after } => tracing::warn!(
+                retry_after_secs = retry_after_secs(*retry_after),
+                "превышен лимит запросов"
+            ),
             Self::NotReady(reason) => tracing::warn!(reason, "сервис не готов"),
             Self::Internal => tracing::error!("внутренняя ошибка без деталей"),
             other => tracing::warn!(error = %other, "запрос отклонён"),
         }
     }
+
+    /// `Retry-After` для ответа с превышенной квотой.
+    fn retry_after_header(&self) -> Option<HeaderValue> {
+        let Self::TooManyRequests { retry_after } = self else {
+            return None;
+        };
+        HeaderValue::from_str(&retry_after_secs(*retry_after).to_string()).ok()
+    }
+}
+
+/// `Retry-After` в секундах: округление вверх, минимум одна секунда.
+fn retry_after_secs(retry_after: Duration) -> u64 {
+    retry_after.as_millis().div_ceil(1000).max(1) as u64
 }
 
 impl IntoResponse for AppError {
@@ -94,7 +122,11 @@ impl IntoResponse for AppError {
                 "message": self.public_message(),
             }
         }));
-        (self.status(), body).into_response()
+        let mut response = (self.status(), body).into_response();
+        if let Some(value) = self.retry_after_header() {
+            response.headers_mut().insert(header::RETRY_AFTER, value);
+        }
+        response
     }
 }
 
@@ -123,5 +155,30 @@ mod tests {
         let err = AppError::BadRequest("date".to_owned());
         assert_eq!(err.status(), StatusCode::UNPROCESSABLE_ENTITY);
         assert_eq!(err.code(), "bad_request");
+    }
+
+    #[test]
+    fn too_many_requests_maps_to_429_with_retry_after() {
+        let response = AppError::TooManyRequests {
+            retry_after: Duration::from_millis(1_500),
+        }
+        .into_response();
+
+        assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS);
+        assert_eq!(
+            response
+                .headers()
+                .get(header::RETRY_AFTER)
+                .and_then(|value| value.to_str().ok()),
+            Some("2"),
+            "Retry-After округляется вверх до целых секунд"
+        );
+    }
+
+    #[test]
+    fn other_errors_have_no_retry_after() {
+        let response = AppError::Unauthorized.into_response();
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+        assert!(response.headers().get(header::RETRY_AFTER).is_none());
     }
 }
