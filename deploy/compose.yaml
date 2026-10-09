@@ -24,6 +24,13 @@ services:
       # Локально-токовые значения (dev); реальные — в .env.example
       # / systemd credentials. Секреты в этом файле не хранятся.
       TELEGRAM_BOT_TOKEN: "0:localdevtoken"
+      # Webhook (P3-T1): без этих двух значений маршрут приёма апдейтов не
+      # монтируется вовсе (404). Значения — заглушки для локального стеда.
+      WEBHOOK_PATH_TOKEN: "0123456789ab"
+      WEBHOOK_SECRET_TOKEN: "localdev-webhook-secret"
+      # Публичный адрес нужен только для регистрации webhook-а в Telegram
+      # (локально — туннель; в проде — домен с валидным сертификатом).
+      WEBHOOK_PUBLIC_URL: "http://localhost:8080"
       # Mini App API порт (см. Dockerfile PORT).
       PORT: "8080"
       HOSTNAME: localhost
