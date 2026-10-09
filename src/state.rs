@@ -13,8 +13,10 @@ use std::time::Duration;
 use redis::aio::MultiplexedConnection;
 use sqlx::PgPool;
 
+use crate::bot::webhook::{LoggingUpdateHandler, UpdateHandler};
 use crate::config::Config;
 use crate::error::AppError;
+use crate::shutdown::Shutdown;
 
 /// Таймаут проверок готовности (PG/Redis) для `/readyz`.
 pub const READINESS_TIMEOUT: Duration = Duration::from_secs(2);
@@ -29,16 +31,32 @@ struct Inner {
     config: Config,
     pool: PgPool,
     redis: redis::Client,
+    shutdown: Shutdown,
+    updates: Arc<dyn UpdateHandler>,
 }
 
 impl AppState {
-    /// Собрать состояние.
+    /// Собрать состояние с обработчиком апдейтов по умолчанию.
+    ///
+    /// Команды бота подключаются на P3-T2 через [`AppState::with_updates`].
     pub fn new(config: Config, pool: PgPool, redis: redis::Client) -> Self {
+        Self::with_updates(config, pool, redis, Arc::new(LoggingUpdateHandler))
+    }
+
+    /// Собрать состояние с заданным обработчиком апдейтов (webhook, P3-T1).
+    pub fn with_updates(
+        config: Config,
+        pool: PgPool,
+        redis: redis::Client,
+        updates: Arc<dyn UpdateHandler>,
+    ) -> Self {
         Self {
             inner: Arc::new(Inner {
                 config,
                 pool,
                 redis,
+                shutdown: Shutdown::new(),
+                updates,
             }),
         }
     }
@@ -51,6 +69,21 @@ impl AppState {
     /// Пул PostgreSQL.
     pub fn pool(&self) -> &PgPool {
         &self.inner.pool
+    }
+
+    /// Клиент Redis (соединение берётся по требованию).
+    pub fn redis_client(&self) -> &redis::Client {
+        &self.inner.redis
+    }
+
+    /// Сигнал остановки и счётчик дренажа (P3-T1).
+    pub fn shutdown(&self) -> &Shutdown {
+        &self.inner.shutdown
+    }
+
+    /// Обработчик принятых апдейтов Telegram (P3-T1).
+    pub fn updates(&self) -> &Arc<dyn UpdateHandler> {
+        &self.inner.updates
     }
 
     /// Соединение с Redis: создаётся по требованию, с таймаутом.
