@@ -98,6 +98,31 @@ pub async fn get_user(pool: &PgPool, tg_user_id: i64) -> Result<Option<UserProfi
     row.as_ref().map(UserProfile::from_row).transpose()
 }
 
+/// Выдать согласие на обработку данных (кнопка «Согласен» в боте, P3-T2).
+///
+/// Повторный вызов не сдвигает дату: согласие выдаётся один раз
+/// (`COALESCE(consent_at, now())`), а `/start` после него показывает ту же дату —
+/// иначе «согласие от сегодня» переписывало бы историю при каждом нажатии.
+///
+/// # Ошибки
+/// `AppError::Database` — сбой запроса; `AppError::NotFound` — записи нет
+/// (вызывающий обязан сначала выполнить [`ensure_user`]).
+pub async fn grant_consent(pool: &PgPool, tg_user_id: i64) -> Result<UserProfile, AppError> {
+    let row = sqlx::query(
+        "UPDATE users SET consent_at = COALESCE(consent_at, now()), updated_at = now() \
+         WHERE tg_user_id = $1 \
+         RETURNING id, tg_user_id, first_name, consent_at, reminder_offset_min, notify_enabled",
+    )
+    .bind(tg_user_id)
+    .fetch_optional(pool)
+    .await?;
+
+    match row {
+        Some(row) => UserProfile::from_row(&row),
+        None => Err(AppError::NotFound),
+    }
+}
+
 /// Частично обновить настройки: `None` — поле не трогаем (`COALESCE`).
 ///
 /// # Ошибки

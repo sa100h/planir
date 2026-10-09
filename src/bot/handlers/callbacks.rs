@@ -1,0 +1,218 @@
+//! Кодек `callback_data` инлайн-кнопок бота (P3-T2).
+//!
+//! Telegram отдаёт `callback_data` строкой, которую **пишет клиент**: её можно
+//! подделать или испортить (кнопка из старого сообщения, чужой `task_id`).
+//! Поэтому здесь только разбор строки в перечисление с жёсткой проверкой
+//! формы — решение о правах принимается отдельно, по БД (`repo::get` с
+//! `user_id` из апдейта), а не по содержимому callback-данных.
+//!
+//! Формат (жёстко, без «попробуем угадать»):
+//!
+//! | Данные | Смысл |
+//! |---|---|
+//! | `c:ok` | согласие на обработку данных |
+//! | `tk:l` | «к списку задач» |
+//! | `tk:i:<uuid>` | подробности задачи |
+//! | `tk:s:<uuid>:<status>` | смена статуса |
+//! | `tk:d:<uuid>` | удаление задачи |
+//! | `st:n:on` / `st:n:off` | напоминания вкл/выкл |
+//! | `st:o:<минуты>` | смещение напоминания |
+//!
+//! Ограничение Telegram — 64 байта на `callback_data`; самое длинное значение
+//! (`tk:s:<uuid>:canceled`) — 52 байта, что проверяется испытанием.
+
+use std::str::FromStr as _;
+
+use uuid::Uuid;
+
+use super::Command;
+use crate::tasks::TaskStatus;
+use crate::users::{MAX_REMINDER_OFFSET_MIN, MIN_REMINDER_OFFSET_MIN};
+
+/// Согласие на обработку персональных данных (кнопка «Согласовываю», ТЗ §7).
+pub const CONSENT_ACCEPT: &str = "c:ok";
+
+/// К списку задач (возврат из подробностей).
+pub const TASK_LIST: &str = "tk:l";
+
+/// Предел Telegram на длину `callback_data`.
+pub const MAX_CALLBACK_DATA: usize = 64;
+
+/// Действие, закодированное в `callback_data`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CallbackAction {
+    /// Согласие на обработку данных.
+    ConsentAccept,
+    /// Та же команда, что и текстом (`/tasks`, `/settings`, …): кнопки меню.
+    Command(Command),
+    /// Показать список задач заново.
+    TaskList,
+    /// Подробности задачи.
+    TaskDetails { task_id: Uuid },
+    /// Сменить статус задачи.
+    TaskStatus { task_id: Uuid, status: TaskStatus },
+    /// Удалить задачу.
+    TaskDelete { task_id: Uuid },
+    /// Включить/выключить напоминания.
+    SettingsNotify { enabled: bool },
+    /// Смещение напоминания, минуты.
+    SettingsOffset { minutes: i32 },
+}
+
+impl CallbackAction {
+    /// Данные для кнопки. Длина гарантированно укладывается в
+    /// [`MAX_CALLBACK_DATA`] (проверено испытанием для всех вариантов).
+    pub fn encode(self) -> String {
+        match self {
+            Self::ConsentAccept => CONSENT_ACCEPT.to_owned(),
+            Self::Command(command) => format!("cmd:{}", command.name()),
+            Self::TaskList => TASK_LIST.to_owned(),
+            Self::TaskDetails { task_id } => format!("tk:i:{task_id}"),
+            Self::TaskStatus { task_id, status } => {
+                format!("tk:s:{task_id}:{}", status.as_str())
+            }
+            Self::TaskDelete { task_id } => format!("tk:d:{task_id}"),
+            Self::SettingsNotify { enabled } => {
+                if enabled {
+                    "st:n:on".to_owned()
+                } else {
+                    "st:n:off".to_owned()
+                }
+            }
+            Self::SettingsOffset { minutes } => format!("st:o:{minutes}"),
+        }
+    }
+}
+
+/// Разобрать `callback_data`. `None` — кнопка чужая, испорченная или из другой
+/// версии бота: обработчик обязан отказать, ничего не меняя.
+///
+/// Разбор идёт по точному набору частей (slice-шаблоны): лишние или недостающие
+/// части — отказ. Так «почти подходящее» значение не превращается в действие.
+pub fn parse(data: &str) -> Option<CallbackAction> {
+    if data.len() > MAX_CALLBACK_DATA {
+        return None;
+    }
+    let parts: Vec<&str> = data.split(':').collect();
+    match parts.as_slice() {
+        ["c", "ok"] => Some(CallbackAction::ConsentAccept),
+        ["cmd", name] => Command::by_name(name).map(CallbackAction::Command),
+        ["tk", "l"] => Some(CallbackAction::TaskList),
+        ["tk", "i", id] => Some(CallbackAction::TaskDetails {
+            task_id: Uuid::parse_str(id).ok()?,
+        }),
+        ["tk", "d", id] => Some(CallbackAction::TaskDelete {
+            task_id: Uuid::parse_str(id).ok()?,
+        }),
+        ["tk", "s", id, status] => Some(CallbackAction::TaskStatus {
+            task_id: Uuid::parse_str(id).ok()?,
+            status: TaskStatus::from_str(status).ok()?,
+        }),
+        ["st", "n", "on"] => Some(CallbackAction::SettingsNotify { enabled: true }),
+        ["st", "n", "off"] => Some(CallbackAction::SettingsNotify { enabled: false }),
+        ["st", "o", minutes] => {
+            let minutes: i32 = minutes.parse().ok()?;
+            (MIN_REMINDER_OFFSET_MIN..=MAX_REMINDER_OFFSET_MIN)
+                .contains(&minutes)
+                .then_some(CallbackAction::SettingsOffset { minutes })
+        }
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::users::{MAX_REMINDER_OFFSET_MIN, MIN_REMINDER_OFFSET_MIN};
+
+    fn sample_id() -> Uuid {
+        Uuid::parse_str("6f1a1c9e-3b1e-4a5a-9c7d-2b0f4e6a8c11").expect("uuid")
+    }
+
+    #[test]
+    fn settings_offset_is_bounded_by_the_domain_range() {
+        for minutes in [MIN_REMINDER_OFFSET_MIN, 0, 30, MAX_REMINDER_OFFSET_MIN] {
+            let data = CallbackAction::SettingsOffset { minutes }.encode();
+            assert_eq!(
+                parse(&data),
+                Some(CallbackAction::SettingsOffset { minutes }),
+                "«{data}» внутри допустимого диапазона"
+            );
+        }
+
+        for minutes in [MIN_REMINDER_OFFSET_MIN - 1, MAX_REMINDER_OFFSET_MIN + 1] {
+            let data = format!("st:o:{minutes}");
+            assert_eq!(parse(&data), None, "«{data}» вне диапазона — отказ");
+        }
+    }
+
+    #[test]
+    fn encode_and_parse_round_trip() {
+        let variants = [
+            CallbackAction::ConsentAccept,
+            CallbackAction::TaskList,
+            CallbackAction::TaskDetails {
+                task_id: sample_id(),
+            },
+            CallbackAction::TaskDelete {
+                task_id: sample_id(),
+            },
+            CallbackAction::SettingsNotify { enabled: true },
+            CallbackAction::SettingsNotify { enabled: false },
+            CallbackAction::SettingsOffset { minutes: 30 },
+            CallbackAction::SettingsOffset {
+                minutes: MAX_REMINDER_OFFSET_MIN,
+            },
+        ];
+        for action in variants {
+            let data = action.encode();
+            assert!(
+                data.len() <= MAX_CALLBACK_DATA,
+                "«{data}» длиннее предела Telegram: {} байт",
+                data.len()
+            );
+            assert_eq!(parse(&data), Some(action), "круговой разбор «{data}»");
+        }
+
+        // Статусы — отдельно: один вариант на каждое значение перечисления.
+        for status in TaskStatus::ALL {
+            let action = CallbackAction::TaskStatus {
+                task_id: sample_id(),
+                status,
+            };
+            let data = action.encode();
+            assert!(
+                data.len() <= MAX_CALLBACK_DATA,
+                "«{data}» длиннее предела Telegram: {} байт",
+                data.len()
+            );
+            assert_eq!(parse(&data), Some(action));
+        }
+    }
+
+    #[test]
+    fn malformed_data_is_rejected() {
+        let id = sample_id();
+        let broken = [
+            String::new(),
+            "c".to_owned(),
+            "c:no".to_owned(),
+            "c:ok:лишнее".to_owned(),
+            "grant".to_owned(),
+            "tk".to_owned(),
+            "tk:i".to_owned(),
+            "tk:i:не-uuid".to_owned(),
+            format!("tk:s:{id}:летающий"),
+            format!("tk:s:{id}"),
+            format!("tk:s:{id}:done:лишнее"),
+            "st:n:maybe".to_owned(),
+            "st:o:много".to_owned(),
+            "st:o:999999".to_owned(),
+            "ст:o:30".to_owned(),
+            "x".repeat(MAX_CALLBACK_DATA + 1),
+        ];
+        for data in broken {
+            assert_eq!(parse(&data), None, "«{data}» обязан быть отвергнут");
+        }
+    }
+}
