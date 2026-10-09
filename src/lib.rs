@@ -19,4 +19,5 @@ pub mod http;
 pub mod jobs;
 pub mod tasks;
 pub mod telemetry;
+pub mod users;
 pub mod voice;

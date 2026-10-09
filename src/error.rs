@@ -41,6 +41,10 @@ pub enum AppError {
     /// Внутренняя ошибка без публичных деталей.
     #[error("внутренняя ошибка")]
     Internal,
+    /// Доступ запрещён: пользователь не давал согласие (403). Тело —
+    /// ссылка на политику конфиденциальности (см. §3, AC «403 без согласия»).
+    #[error("доступ запрещён")]
+    Forbidden(String),
 }
 
 impl AppError {
@@ -55,6 +59,7 @@ impl AppError {
             Self::Database(_) | Self::Cache(_) | Self::Internal => {
                 StatusCode::INTERNAL_SERVER_ERROR
             }
+            Self::Forbidden(_) => StatusCode::FORBIDDEN,
         }
     }
 
@@ -69,6 +74,7 @@ impl AppError {
             Self::Database(_) => "database_error",
             Self::Cache(_) => "cache_error",
             Self::Internal => "internal_error",
+            Self::Forbidden(_) => "forbidden",
         }
     }
 
@@ -80,6 +86,7 @@ impl AppError {
             Self::Unauthorized => "требуется аутентификация",
             Self::TooManyRequests { .. } => "превышен лимит запросов",
             Self::NotReady(_) => "сервис временно не готов",
+            Self::Forbidden(_) => "требуется согласие на обработку данных",
             Self::Database(_) | Self::Cache(_) | Self::Internal => "внутренняя ошибка сервиса",
         }
     }
@@ -96,6 +103,17 @@ impl AppError {
             Self::NotReady(reason) => tracing::warn!(reason, "сервис не готов"),
             Self::Internal => tracing::error!("внутренняя ошибка без деталей"),
             other => tracing::warn!(error = %other, "запрос отклонён"),
+        }
+    }
+
+    /// Ссылка на политику конфиденциальности в 403-ответе.
+    ///
+    /// Публичные 403 содержат ссылку на политику (AC «403 без согласия»,
+    /// шаг 3 карточки). Для всех остальных вариантов — `None`.
+    pub fn consent_url(&self) -> Option<&'static str> {
+        match self {
+            Self::Forbidden(_) => Some("/privacy-policy"),
+            _ => None,
         }
     }
 
@@ -116,12 +134,16 @@ fn retry_after_secs(retry_after: Duration) -> u64 {
 impl IntoResponse for AppError {
     fn into_response(self) -> Response {
         self.log();
-        let body = Json(json!({
+        let mut object = json!({
             "error": {
                 "code": self.code(),
                 "message": self.public_message(),
             }
-        }));
+        });
+        if let Some(url) = self.consent_url() {
+            object["error"]["consentUrl"] = json!(url);
+        }
+        let body = Json(object);
         let mut response = (self.status(), body).into_response();
         if let Some(value) = self.retry_after_header() {
             response.headers_mut().insert(header::RETRY_AFTER, value);
