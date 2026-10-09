@@ -170,8 +170,16 @@ mod tests {
 
     #[test]
     fn offset_bounds_cover_seven_days() {
-        assert_eq!(MIN_REMINDER_OFFSET_MIN, 0);
-        assert_eq!(MAX_REMINDER_OFFSET_MIN, 7 * 24 * 60);
-        assert!(DEFAULT_REMINDER_OFFSET_MIN <= MAX_REMINDER_OFFSET_MIN);
+        let (min, max, default) = (
+            MIN_REMINDER_OFFSET_MIN,
+            MAX_REMINDER_OFFSET_MIN,
+            DEFAULT_REMINDER_OFFSET_MIN,
+        );
+        assert_eq!(min, 0);
+        assert_eq!(max, 7 * 24 * 60, "верхняя граница — 7 дней в минутах");
+        assert!(
+            default >= min && default <= max,
+            "дефолт {default} вне диапазона {min}..={max}"
+        );
     }
 }
