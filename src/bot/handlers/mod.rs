@@ -1,0 +1,473 @@
+//! Обработчики команд и инлайн-действий бота (P3-T2).
+//!
+//! Апдейт, принятый webhook-ом (P3-T1), попадает в [`Dispatcher`]: здесь он
+//! превращается в вызовы Bot API и изменения в БД. Обработчикам нужны только
+//! `pool`, клиент Bot API и ссылки из конфигурации — состояние живёт в БД, а не
+//! в памяти процесса, поэтому перезапуск бота ничего не теряет.
+//!
+//! Правила, общие для всех команд:
+//!
+//! * **Согласие гейтит данные.** `/start` его выдаёт, `/tasks`, `/settings` и
+//!   `/calendar` без согласия не отвечают данными, а просят согласие (ТЗ §3).
+//!   `/help` и `/voice` доступны всегда — они ничего не читают.
+//! * **Callback-данные не доверенны.** Строка из кнопки разбирается жёстко
+//!   ([`callbacks`]), а право на задачу проверяется по БД
+//!   (`repo::get` с `user_id` из апдейта), не по содержимому кнопки (ТЗ §12).
+//! * **Отказ — тоже ответ.** На каждое нажатие уходит `answerCallbackQuery`,
+//!   иначе у пользователя навсегда остаются «часики» на кнопке.
+
+pub mod calendar;
+pub mod callbacks;
+pub mod help;
+pub mod settings;
+pub mod start;
+pub mod tasks;
+
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::Arc;
+
+use sqlx::PgPool;
+use teloxide::types::{
+    CallbackQuery, MaybeInaccessibleMessage, MediaKind, Message, MessageKind, Update, UpdateKind,
+};
+
+use crate::bot::api::BotApi;
+use crate::bot::webhook::UpdateHandler;
+use crate::config::Config;
+use crate::error::AppError;
+use crate::users::{UserProfile, repo as users_repo};
+
+pub use callbacks::{CallbackAction, MAX_CALLBACK_DATA};
+
+/// Сколько задач показывает `/tasks` (ТЗ §7: пять ближайших).
+pub const TASKS_IN_LIST: i64 = 5;
+
+/// Внешние ссылки, которые бот показывает в сообщениях (из конфигурации).
+#[derive(Debug, Clone, Default)]
+pub struct Links {
+    /// Политика обработки данных — та же, что у HTTP-слоя (`/privacy-policy`).
+    pub policy: Option<String>,
+    /// Mini App: полный список задач и всё, чего нет в командах v1.
+    pub mini_app: Option<String>,
+}
+
+impl Links {
+    /// Ссылки из конфигурации. Mini App задаётся `MINI_APP_URL`; политика
+    /// считается живущей на том же хосте (P1-T1 отдаёт её по
+    /// `/privacy-policy`).
+    pub fn from_config(config: &Config) -> Self {
+        let base = config
+            .mini_app_url
+            .as_deref()
+            .map(str::trim)
+            .filter(|url| !url.is_empty())
+            .map(|url| url.trim_end_matches('/').to_owned());
+
+        Self {
+            policy: base.as_ref().map(|base| format!("{base}/privacy-policy")),
+            mini_app: base,
+        }
+    }
+}
+
+/// Команда бота (ТЗ §7).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Command {
+    /// Начало работы и согласие.
+    Start,
+    /// Список команд.
+    Help,
+    /// Напоминания и их смещение.
+    Settings,
+    /// Ближайшие задачи.
+    Tasks,
+    /// Состояние подключения календаря.
+    Calendar,
+    /// Подсказка про голосовые сообщения (разбор — P4).
+    Voice,
+}
+
+/// Что пришло в тексте сообщения.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Incoming<'a> {
+    /// Известная команда.
+    Command(Command),
+    /// Неизвестная команда: отвечаем подсказкой, ничего не меняем.
+    UnknownCommand(&'a str),
+    /// Обычный текст: в v1 не обрабатывается (разбор сообщений — P4).
+    Text,
+}
+
+impl Command {
+    /// Имя команды без слеша — для `callback_data` кнопок меню.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Start => "start",
+            Self::Help => "help",
+            Self::Settings => "settings",
+            Self::Tasks => "tasks",
+            Self::Calendar => "calendar",
+            Self::Voice => "voice",
+        }
+    }
+
+    /// Команда по имени из `callback_data` (регистр не важен).
+    pub fn by_name(name: &str) -> Option<Self> {
+        match name {
+            "start" => Some(Self::Start),
+            "help" => Some(Self::Help),
+            "settings" => Some(Self::Settings),
+            "tasks" => Some(Self::Tasks),
+            "calendar" => Some(Self::Calendar),
+            "voice" => Some(Self::Voice),
+            _ => None,
+        }
+    }
+}
+
+/// Разобрать текст сообщения. `/tasks@planner_bot` (групповой чат) разбирается
+/// как `/tasks`; регистр не важен; аргументы после команды игнорируются.
+pub fn classify(text: &str) -> Incoming<'_> {
+    let Some(first) = text.split_whitespace().next() else {
+        return Incoming::Text;
+    };
+    let Some(name) = first.strip_prefix('/') else {
+        return Incoming::Text;
+    };
+    let name = name.split('@').next().unwrap_or_default();
+    if name.is_empty() {
+        return Incoming::Text;
+    }
+    match name.to_ascii_lowercase().as_str() {
+        "start" => Incoming::Command(Command::Start),
+        "help" => Incoming::Command(Command::Help),
+        "settings" => Incoming::Command(Command::Settings),
+        "tasks" => Incoming::Command(Command::Tasks),
+        "calendar" => Incoming::Command(Command::Calendar),
+        "voice" => Incoming::Command(Command::Voice),
+        _ => Incoming::UnknownCommand(first),
+    }
+}
+
+/// Диспетчер апдейтов: команды, ответы и инлайн-кнопки.
+pub struct Dispatcher {
+    pool: PgPool,
+    api: Arc<BotApi>,
+    links: Links,
+}
+
+impl Dispatcher {
+    /// Диспетчер поверх пула БД и клиента Bot API.
+    pub fn new(pool: PgPool, api: BotApi, config: &Config) -> Self {
+        Self {
+            pool,
+            api: Arc::new(api),
+            links: Links::from_config(config),
+        }
+    }
+
+    /// Клиент Bot API (нужен HTTP-слою и испытаниям).
+    pub fn api(&self) -> &BotApi {
+        &self.api
+    }
+
+    /// Ссылки из конфигурации.
+    pub fn links(&self) -> &Links {
+        &self.links
+    }
+
+    /// Профиль пользователя; запись заводится при первом обращении.
+    ///
+    /// # Ошибки
+    /// `AppError::Database` — сбой БД.
+    pub(crate) async fn profile(&self, tg_user_id: i64) -> Result<UserProfile, AppError> {
+        users_repo::ensure_user(&self.pool, tg_user_id).await
+    }
+
+    /// Профиль для команды, читающей данные: без согласия отвечает требованием
+    /// согласия и возвращает `None` (ТЗ §3).
+    pub(crate) async fn require_consent(
+        &self,
+        chat_id: i64,
+        tg_user_id: i64,
+    ) -> Result<Option<UserProfile>, AppError> {
+        let profile = self.profile(tg_user_id).await?;
+        if profile.consent_at.is_some() {
+            return Ok(Some(profile));
+        }
+        self.ask_consent(chat_id).await?;
+        Ok(None)
+    }
+
+    /// Где находится сообщение с нажатой кнопкой: `(чат, message_id)`.
+    /// `None` — сообщение недоступно (старое), править нечего, отвечаем новым.
+    pub(crate) fn position(query: &CallbackQuery) -> Option<(i64, i32)> {
+        match query.message.as_ref()? {
+            MaybeInaccessibleMessage::Regular(message) => Some((message.chat.id.0, message.id.0)),
+            MaybeInaccessibleMessage::Inaccessible(_) => None,
+        }
+    }
+
+    /// Разбор нажатия кнопки: сначала отказ/согласие, затем действия с данными.
+    async fn on_callback(&self, query: &CallbackQuery) -> Result<(), AppError> {
+        let callback_id = query.id.0.clone();
+        let tg_user_id = query.from.id.0 as i64;
+        let position = Dispatcher::position(query);
+        let chat_id = position.map(|(chat_id, _)| chat_id).unwrap_or(tg_user_id);
+
+        let Some(action) = query.data.as_deref().and_then(callbacks::parse) else {
+            tracing::warn!(
+                tg_user_id,
+                "бот: callback не распознан — кнопка испорчена или из старой версии"
+            );
+            return self
+                .api
+                .answer_callback_query(&callback_id, Some(help::BAD_BUTTON), true)
+                .await;
+        };
+
+        let profile = self.profile(tg_user_id).await?;
+        self.dispatch_callback(&callback_id, chat_id, position, action, profile)
+            .await
+    }
+
+    /// Действие по разобранным callback-данным.
+    pub(crate) async fn dispatch_callback(
+        &self,
+        callback_id: &str,
+        chat_id: i64,
+        position: Option<(i64, i32)>,
+        action: CallbackAction,
+        profile: UserProfile,
+    ) -> Result<(), AppError> {
+        if let CallbackAction::ConsentAccept = action {
+            return self.accept_consent(callback_id, chat_id, profile).await;
+        }
+
+        if profile.consent_at.is_none() {
+            self.api
+                .answer_callback_query(callback_id, Some(help::NEED_CONSENT), true)
+                .await?;
+            return self.ask_consent(chat_id).await;
+        }
+
+        match action {
+            // Обработано выше — до проверки согласия.
+            CallbackAction::ConsentAccept => Ok(()),
+            CallbackAction::Command(command) => {
+                // Кнопка меню: подтверждаем нажатие и выполняем ту же команду,
+                // что и текстом.
+                self.api
+                    .answer_callback_query(callback_id, None, false)
+                    .await?;
+                self.run_command(chat_id, profile.tg_user_id, command).await
+            }
+            CallbackAction::TaskList => {
+                self.tasks_show(callback_id, chat_id, position, &profile)
+                    .await
+            }
+            CallbackAction::TaskDetails { task_id } => {
+                self.task_details(callback_id, chat_id, position, &profile, task_id)
+                    .await
+            }
+            CallbackAction::TaskStatus { task_id, status } => {
+                self.task_set_status(callback_id, chat_id, position, &profile, task_id, status)
+                    .await
+            }
+            CallbackAction::TaskDelete { task_id } => {
+                self.task_delete(callback_id, chat_id, position, &profile, task_id)
+                    .await
+            }
+            CallbackAction::SettingsNotify { enabled } => {
+                self.settings_set_notify(callback_id, chat_id, position, &profile, enabled)
+                    .await
+            }
+            CallbackAction::SettingsOffset { minutes } => {
+                self.settings_set_offset(callback_id, chat_id, position, &profile, minutes)
+                    .await
+            }
+        }
+    }
+
+    /// Обработать текстовое сообщение (команду или обычный текст).
+    async fn on_message(&self, message: &Message) -> Result<(), AppError> {
+        let chat_id = message.chat.id.0;
+        // В каналах и у анонимных администраторов отправителя нет: отвечать некому.
+        let Some(from) = message.from.as_ref() else {
+            tracing::debug!("бот: сообщение без отправителя — пропуск");
+            return Ok(());
+        };
+        let tg_user_id = from.id.0 as i64;
+
+        let text = match &message.kind {
+            MessageKind::Common(common) => match &common.media_kind {
+                MediaKind::Text(text) => text.text.as_str(),
+                MediaKind::Voice(_) => return self.cmd_voice(chat_id).await,
+                _ => "",
+            },
+            _ => "",
+        };
+        if text.is_empty() {
+            return self
+                .api
+                .send_message(chat_id, help::NOT_A_COMMAND, None)
+                .await;
+        }
+
+        match classify(text) {
+            Incoming::Command(command) => self.run_command(chat_id, tg_user_id, command).await,
+            Incoming::UnknownCommand(name) => {
+                tracing::debug!(command = name, tg_user_id, "бот: неизвестная команда");
+                self.api
+                    .send_message(chat_id, &help::unknown_command(name), None)
+                    .await
+            }
+            Incoming::Text => {
+                self.api
+                    .send_message(chat_id, help::NOT_A_COMMAND, None)
+                    .await
+            }
+        }
+    }
+
+    /// Выполнить команду.
+    async fn run_command(
+        &self,
+        chat_id: i64,
+        tg_user_id: i64,
+        command: Command,
+    ) -> Result<(), AppError> {
+        match command {
+            Command::Start => self.cmd_start(chat_id, tg_user_id).await,
+            Command::Help => self.cmd_help(chat_id).await,
+            Command::Voice => self.cmd_voice(chat_id).await,
+            Command::Tasks => match self.require_consent(chat_id, tg_user_id).await? {
+                Some(profile) => self.cmd_tasks(chat_id, &profile).await,
+                None => Ok(()),
+            },
+            Command::Settings => match self.require_consent(chat_id, tg_user_id).await? {
+                Some(profile) => self.cmd_settings(chat_id, &profile).await,
+                None => Ok(()),
+            },
+            Command::Calendar => match self.require_consent(chat_id, tg_user_id).await? {
+                Some(profile) => self.cmd_calendar(chat_id, &profile).await,
+                None => Ok(()),
+            },
+        }
+    }
+}
+
+impl UpdateHandler for Dispatcher {
+    fn handle(&self, update: Update) -> Pin<Box<dyn Future<Output = ()> + Send + '_>> {
+        Box::pin(async move {
+            let outcome = match &update.kind {
+                UpdateKind::Message(message) => self.on_message(message).await,
+                UpdateKind::CallbackQuery(query) => self.on_callback(query).await,
+                UpdateKind::Error(err) => {
+                    // Апдейт не разобрался teloxide: логируем и продолжаем жить.
+                    tracing::warn!(error = %err, "бот: апдейт не разобран");
+                    Ok(())
+                }
+                other => {
+                    tracing::debug!(
+                        kind = kind_name(other),
+                        "бот: тип апдейта не обрабатывается в v1"
+                    );
+                    Ok(())
+                }
+            };
+
+            if let Err(err) = outcome {
+                // Падать нельзя: webhook уже ответил 200, отказ пользователю
+                // уходит сообщением, а подробности — в лог.
+                tracing::warn!(
+                    error = %err,
+                    update_id = update.id.0,
+                    "бот: апдейт обработан с ошибкой"
+                );
+            }
+        })
+    }
+}
+
+/// Имя варианта апдейта — для логов (в `Debug` может быть PII переписки).
+///
+/// Перечисление помечено `#[non_exhaustive]`, поэтому незнакомые варианты
+/// сводятся к `other`: логи не должны ломаться при обновлении teloxide.
+fn kind_name(kind: &UpdateKind) -> &'static str {
+    match kind {
+        UpdateKind::Message(_) | UpdateKind::BusinessMessage(_) => "message",
+        UpdateKind::EditedMessage(_) | UpdateKind::EditedBusinessMessage(_) => "edited_message",
+        UpdateKind::ChannelPost(_) | UpdateKind::EditedChannelPost(_) => "channel_post",
+        UpdateKind::CallbackQuery(_) => "callback_query",
+        UpdateKind::InlineQuery(_) => "inline_query",
+        UpdateKind::ChatMember(_) | UpdateKind::MyChatMember(_) => "chat_member",
+        UpdateKind::Error(_) => "error",
+        _ => "other",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use clap::Parser as _;
+
+    use super::*;
+
+    #[test]
+    fn classify_understands_commands_and_bot_suffix() {
+        assert_eq!(classify("/start"), Incoming::Command(Command::Start));
+        assert_eq!(classify("/HELP"), Incoming::Command(Command::Help));
+        assert_eq!(
+            classify("/tasks@planner_bot"),
+            Incoming::Command(Command::Tasks)
+        );
+        assert_eq!(
+            classify("/tasks 5 подробно"),
+            Incoming::Command(Command::Tasks),
+            "аргументы команды не мешают разбору"
+        );
+        assert_eq!(
+            classify("  /calendar  "),
+            Incoming::Command(Command::Calendar)
+        );
+    }
+
+    #[test]
+    fn classify_separates_unknown_commands_from_plain_text() {
+        assert_eq!(classify("/неттакой"), Incoming::UnknownCommand("/неттакой"));
+        assert_eq!(classify("привет"), Incoming::Text);
+        assert_eq!(classify(""), Incoming::Text);
+        assert_eq!(classify("/"), Incoming::Text);
+        assert_eq!(classify("2/3 задачи готовы"), Incoming::Text);
+    }
+
+    #[test]
+    fn links_are_built_from_mini_app_url() {
+        let config = Config::parse_from([
+            "plannir",
+            "--database-url",
+            "postgres://localhost/planner",
+            "--mini-app-url",
+            "https://planner.example.com/",
+        ]);
+        let links = Links::from_config(&config);
+        assert_eq!(
+            links.mini_app.as_deref(),
+            Some("https://planner.example.com"),
+            "хвостовой слеш убирается"
+        );
+        assert_eq!(
+            links.policy.as_deref(),
+            Some("https://planner.example.com/privacy-policy")
+        );
+
+        let config =
+            Config::parse_from(["plannir", "--database-url", "postgres://localhost/planner"]);
+        let links = Links::from_config(&config);
+        assert!(
+            links.mini_app.is_none() && links.policy.is_none(),
+            "без MINI_APP_URL ссылок нет — сообщения не содержат битых адресов"
+        );
+    }
+}
