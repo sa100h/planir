@@ -55,6 +55,16 @@ pub enum AppError {
     /// ссылка на политику конфиденциальности (см. §3, AC «403 без согласия»).
     #[error("доступ запрещён")]
     Forbidden(String),
+    /// 403 **без** ссылки на политику: запрос отклонён по другой причине
+    /// (webhook с неверным `secret_token`, P3-T1). Отдельный вариант нужен,
+    /// чтобы `consentUrl` не появлялся там, где согласие ни при чём.
+    #[error("запрос отклонён: {0}")]
+    Rejected(String),
+    /// Тело запроса не читается или не разбирается (400). Отличается от
+    /// `Validation` (422, поля формы) и от `BadRequest`: это про сам запрос,
+    /// а не про его содержимое (webhook, P3-T1).
+    #[error("некорректное тело запроса: {0}")]
+    Malformed(String),
 }
 
 impl AppError {
@@ -72,6 +82,8 @@ impl AppError {
                 StatusCode::INTERNAL_SERVER_ERROR
             }
             Self::Forbidden(_) => StatusCode::FORBIDDEN,
+            Self::Rejected(_) => StatusCode::FORBIDDEN,
+            Self::Malformed(_) => StatusCode::BAD_REQUEST,
         }
     }
 
@@ -89,6 +101,8 @@ impl AppError {
             Self::Cache(_) => "cache_error",
             Self::Internal => "internal_error",
             Self::Forbidden(_) => "forbidden",
+            Self::Rejected(_) => "forbidden",
+            Self::Malformed(_) => "malformed_body",
         }
     }
 
@@ -103,6 +117,8 @@ impl AppError {
             Self::TooManyRequests { .. } => "превышен лимит запросов",
             Self::NotReady(_) => "сервис временно не готов",
             Self::Forbidden(_) => "требуется согласие на обработку данных",
+            Self::Rejected(_) => "доступ запрещён",
+            Self::Malformed(_) => "некорректное тело запроса",
             Self::Database(_) | Self::Cache(_) | Self::Internal => "внутренняя ошибка сервиса",
         }
     }
@@ -121,6 +137,8 @@ impl AppError {
                 );
             }
             Self::Conflict(reason) => tracing::warn!(reason, "конфликт состояния"),
+            Self::Rejected(reason) => tracing::warn!(reason, "запрос отклонён"),
+            Self::Malformed(reason) => tracing::warn!(reason, "тело запроса не принято"),
             Self::TooManyRequests { retry_after } => tracing::warn!(
                 retry_after_secs = retry_after_secs(*retry_after),
                 "превышен лимит запросов"
@@ -229,6 +247,23 @@ mod tests {
             !err.public_message().contains("doing"),
             "внутреннее состояние наружу не уходит"
         );
+    }
+
+    #[test]
+    fn rejected_is_403_without_policy_link() {
+        let response =
+            AppError::Rejected("неверный secret_token webhook".to_owned()).into_response();
+        assert_eq!(response.status(), StatusCode::FORBIDDEN);
+        assert_eq!(AppError::Rejected("x".to_owned()).code(), "forbidden");
+        assert!(
+            AppError::Rejected("x".to_owned()).consent_url().is_none(),
+            "ссылка на политику — только у 403 без согласия"
+        );
+        assert_eq!(
+            AppError::Malformed("тело не разбирается".to_owned()).status(),
+            StatusCode::BAD_REQUEST
+        );
+        assert_eq!(AppError::Malformed("x".to_owned()).code(), "malformed_body");
     }
 
     #[test]

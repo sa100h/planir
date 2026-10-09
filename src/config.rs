@@ -90,6 +90,24 @@ pub struct Config {
     /// Формат логов: `json` (прод) или `pretty` (dev).
     #[arg(long, env = "LOG_FORMAT", default_value = "json")]
     pub log_format: LogFormat,
+
+    /// Скрытый сегмент пути приёма апдейтов: 12 строчных hex-символов
+    /// (`/webhook/<hex12>`, ТЗ §7). Задаётся вместе с секретом.
+    #[arg(long, env = "WEBHOOK_PATH_TOKEN", hide_env_values = true)]
+    pub webhook_path_token: Option<String>,
+
+    /// Секрет webhook-а: Telegram присылает его в заголовке
+    /// `X-Telegram-Bot-Api-Secret-Token` (ТЗ §7: 256 символов `A-Z0-9_-`).
+    #[arg(long, env = "WEBHOOK_SECRET_TOKEN", hide_env_values = true)]
+    pub webhook_secret_token: Option<Secret>,
+
+    /// Публичный адрес сервиса (HTTPS, без пути) — для `setWebhook` при старте.
+    #[arg(long, env = "WEBHOOK_PUBLIC_URL")]
+    pub webhook_public_url: Option<String>,
+
+    /// Зарегистрировать webhook в Telegram при старте (`setWebhook`) и работать.
+    #[arg(long, env = "REGISTER_WEBHOOK", action = clap::ArgAction::SetTrue)]
+    pub register_webhook: bool,
 }
 
 impl Config {
@@ -178,5 +196,62 @@ mod tests {
         assert_eq!(config.bind_addr.port(), 8080);
         assert_eq!(config.redis_url.expose(), "redis://127.0.0.1:6379");
         assert_eq!(config.log_format, LogFormat::Json);
+    }
+
+    #[test]
+    fn webhook_settings_are_read_from_args() {
+        let config = config_from(&[
+            "plannir",
+            "--database-url",
+            "postgres://localhost/db",
+            "--webhook-path-token",
+            "0123456789ab",
+            "--webhook-secret-token",
+            "fixture-webhook-secret",
+            "--webhook-public-url",
+            "https://planner.example.com",
+            "--register-webhook",
+        ]);
+        assert_eq!(config.webhook_path_token.as_deref(), Some("0123456789ab"));
+        assert_eq!(
+            config.webhook_secret_token.as_ref().map(Secret::expose),
+            Some("fixture-webhook-secret")
+        );
+        assert_eq!(
+            config.webhook_public_url.as_deref(),
+            Some("https://planner.example.com")
+        );
+        assert!(config.register_webhook, "флаг включён явно");
+        assert!(
+            !format!("{config:?}").contains("fixture-webhook-secret"),
+            "секрет webhook-а не печатается в Debug"
+        );
+    }
+
+    /// Как и в `defaults_apply_in_clean_environment`: в CI переменные окружения
+    /// приоритетнее литералов, поэтому умолчания проверяем только в чистой среде.
+    #[test]
+    fn webhook_defaults_to_disabled() {
+        let shadowed = [
+            "WEBHOOK_PATH_TOKEN",
+            "WEBHOOK_SECRET_TOKEN",
+            "WEBHOOK_PUBLIC_URL",
+            "REGISTER_WEBHOOK",
+        ]
+        .iter()
+        .any(|name| std::env::var_os(name).is_some());
+        if shadowed {
+            eprintln!("[пропуск] в окружении заданы переменные webhook-а");
+            return;
+        }
+
+        let config = config_from(&["plannir", "--database-url", "postgres://localhost/db"]);
+        assert!(config.webhook_path_token.is_none());
+        assert!(config.webhook_secret_token.is_none());
+        assert!(config.webhook_public_url.is_none());
+        assert!(
+            !config.register_webhook,
+            "по умолчанию webhook не регистрируется"
+        );
     }
 }
