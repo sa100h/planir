@@ -1,16 +1,27 @@
-//! Точка входа HTTP-сервиса (P0-T5).
+//! Точка входа HTTP-сервиса (P0-T5, P3-T1).
 //!
-//! Поднимает axum-сервер (health-эндпоинты, лимит тела, request-id, трейсинг),
-//! пул PostgreSQL, клиент Redis и корректно завершается по SIGINT/SIGTERM.
+//! Поднимает axum-сервер (health-эндпоинты, лимит тела, request-id, трейсинг,
+//! webhook-маршрут — P3-T1), пул PostgreSQL, клиент Redis и корректно
+//! завершается по SIGINT/SIGTERM:
 //!
-//! P0-T5: бизнес-логики нет — webhook teloxide, route-ы Mini App и установка
-//! webhook добавляются на этапах P1/P3/P4.
+//! 1. сигнал → [`plannir::shutdown::Shutdown::trigger`] (новые апдейты и
+//!    соединения не принимаются);
+//! 2. `axum` доводит текущие запросы;
+//! 3. [`plannir::shutdown::Shutdown::wait_idle`] ждёт задачи, запущенные
+//!    обработчиками принятых апдейтов (ТЗ §7: «после shutdown — update_id в
+//!    Redis»; незавершённый дренаж виден в логе).
+//!
+//! С `--register-webhook` сервис при старте вызывает `setWebhook` и печатает
+//! `getWebhookInfo` (нужны `TELEGRAM_BOT_TOKEN`, `WEBHOOK_PATH_TOKEN`,
+//! `WEBHOOK_SECRET_TOKEN`, `WEBHOOK_PUBLIC_URL`).
 
 use std::error::Error;
 
+use plannir::bot::webhook::{WebhookApi, WebhookSettings, is_clean};
 use plannir::config::Config;
 use plannir::db::{self, PoolConfig};
 use plannir::http;
+use plannir::shutdown::{self, DRAIN_TIMEOUT};
 use plannir::state::AppState;
 use plannir::telemetry;
 
@@ -19,6 +30,16 @@ async fn main() -> Result<(), Box<dyn Error>> {
     let config = Config::load();
     telemetry::init(config.log_format)?;
 
+    // Конфигурация webhook-а проверяется до старта: неверный скрытый путь не
+    // должен превращаться в молчаливо недоступный маршрут.
+    let webhook = WebhookSettings::from_config(&config)?;
+    if let Some(settings) = &webhook {
+        tracing::info!(path = settings.path(), "webhook настроен");
+    }
+    if config.register_webhook {
+        register_webhook(&config, webhook.as_ref()).await?;
+    }
+
     let pool = db::create_pool(config.database_url.expose(), &PoolConfig::default()).await?;
     let redis = redis::Client::open(config.redis_url.expose())?;
     let state = AppState::new(config.clone(), pool, redis);
@@ -26,38 +47,57 @@ async fn main() -> Result<(), Box<dyn Error>> {
     let listener = tokio::net::TcpListener::bind(config.bind_addr).await?;
     tracing::info!(addr = %listener.local_addr()?, "HTTP-сервис запущен");
 
+    let stop = state.shutdown().clone();
+    shutdown::watch_os_signals(stop.clone());
+    let mut token = stop.token();
+
     axum::serve(listener, http::router(state))
-        .with_graceful_shutdown(shutdown_signal())
+        .with_graceful_shutdown(async move { token.cancelled().await })
         .await?;
+
+    // Принятые апдейты обрабатываются вне ответа Telegram: ждём их отдельно.
+    if stop.in_flight() > 0 {
+        tracing::info!(
+            in_flight = stop.in_flight(),
+            "ждём завершения принятых апдейтов"
+        );
+    }
+    if stop.wait_idle(DRAIN_TIMEOUT).await {
+        tracing::info!("дренаж завершён: незавершённой работы нет");
+    } else {
+        tracing::warn!(
+            in_flight = stop.in_flight(),
+            "дренаж не успел: незавершённая работа осталась"
+        );
+    }
 
     tracing::info!("HTTP-сервис остановлен");
     Ok(())
 }
 
-/// Дождаться SIGINT (`Ctrl+C`) или SIGTERM.
-async fn shutdown_signal() {
-    let interrupt = async {
-        if tokio::signal::ctrl_c().await.is_ok() {
-            tracing::info!("получен SIGINT — завершаемся");
-        }
-    };
+/// Зарегистрировать webhook в Telegram (`setWebhook`) и показать состояние.
+async fn register_webhook(
+    config: &Config,
+    webhook: Option<&WebhookSettings>,
+) -> Result<(), Box<dyn Error>> {
+    let settings =
+        webhook.ok_or("--register-webhook требует WEBHOOK_PATH_TOKEN и WEBHOOK_SECRET_TOKEN")?;
+    let url = settings
+        .webhook_url()
+        .ok_or("--register-webhook требует WEBHOOK_PUBLIC_URL")?;
+    let token = config
+        .telegram_bot_token
+        .clone()
+        .ok_or("--register-webhook требует TELEGRAM_BOT_TOKEN")?;
 
-    #[cfg(unix)]
-    let terminate = async {
-        match tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
-            Ok(mut signal) => {
-                signal.recv().await;
-                tracing::info!("получен SIGTERM — завершаемся");
-            }
-            Err(err) => tracing::error!(error = %err, "не удалось подписаться на SIGTERM"),
-        }
-    };
+    let api = WebhookApi::new(token);
+    api.set_webhook(&url, settings.secret(), false).await?;
 
-    #[cfg(not(unix))]
-    let terminate = std::future::pending::<()>();
-
-    tokio::select! {
-        _ = interrupt => {}
-        _ = terminate => {}
-    }
+    let info = api.get_webhook_info().await?;
+    tracing::info!(
+        pending_update_count = info.pending_update_count,
+        clean = is_clean(&info, &url),
+        "webhook зарегистрирован"
+    );
+    Ok(())
 }
