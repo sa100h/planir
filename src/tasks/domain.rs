@@ -77,6 +77,15 @@ pub enum TaskStatus {
 }
 
 impl TaskStatus {
+    /// Все значения перечисления (для перебора в испытаниях и клавиатурах бота).
+    pub const ALL: [Self; 5] = [
+        Self::Backlog,
+        Self::Todo,
+        Self::Doing,
+        Self::Done,
+        Self::Canceled,
+    ];
+
     /// Строка для БД и JSON (значения CHECK-а в схеме).
     pub fn as_str(self) -> &'static str {
         match self {
@@ -85,6 +94,19 @@ impl TaskStatus {
             Self::Doing => "doing",
             Self::Done => "done",
             Self::Canceled => "canceled",
+        }
+    }
+
+    /// Следующий статус по цепочке `backlog → todo → doing → done`.
+    ///
+    /// Кнопка бота «что дальше» (P3-T2): у `done` и `canceled` шага вперёд нет —
+    /// предлагать нечего, пользователь меняет статус из Mini App.
+    pub fn next(self) -> Option<Self> {
+        match self {
+            Self::Backlog => Some(Self::Todo),
+            Self::Todo => Some(Self::Doing),
+            Self::Doing => Some(Self::Done),
+            Self::Done | Self::Canceled => None,
         }
     }
 

@@ -31,9 +31,6 @@ use std::time::Duration;
 
 use axum::http::HeaderValue;
 use redis::aio::MultiplexedConnection;
-use serde::Deserialize;
-use serde::de::DeserializeOwned;
-use serde_json::{Value, json};
 use subtle::ConstantTimeEq as _;
 use teloxide::types::{Update, WebhookInfo};
 
@@ -60,9 +57,6 @@ pub const ALLOWED_UPDATES: [&str; 4] = [
     "callback_query",
     "my_chat_member",
 ];
-
-/// Базовый адрес Bot API.
-pub const DEFAULT_API_BASE: &str = "https://api.telegram.org";
 
 /// Ошибка конфигурации webhook-а.
 #[derive(Debug, thiserror::Error)]
@@ -221,131 +215,10 @@ impl WebhookSettings {
     }
 }
 
-/// Ответ Bot API: `{"ok": true, "result": …}` либо `{"ok": false, "description": …}`.
-#[derive(Debug, Deserialize)]
-struct ApiResponse<T> {
-    ok: bool,
-    result: Option<T>,
-    description: Option<String>,
-}
-
-/// Клиент методов Bot API, нужных webhook-у: `setWebhook`, `getWebhookInfo`.
-pub struct WebhookApi {
-    http: reqwest::Client,
-    base: String,
-    token: Secret,
-}
-
-impl WebhookApi {
-    /// Клиент к продакшен-Bot API.
-    pub fn new(token: Secret) -> Self {
-        Self::with_base(token, DEFAULT_API_BASE)
-    }
-
-    /// Клиент к произвольному адресу (испытания — mock-сервер).
-    pub fn with_base(token: Secret, base: impl Into<String>) -> Self {
-        Self {
-            http: reqwest::Client::new(),
-            base: base.into().trim_end_matches('/').to_owned(),
-            token,
-        }
-    }
-
-    /// `setWebhook`: путь приёма, `secret_token`, лимит соединений и набор типов.
-    ///
-    /// # Ошибки
-    /// `AppError::Internal` — Bot API недоступен или отказал; детали (без URL с
-    /// токеном) уходят в лог.
-    pub async fn set_webhook(
-        &self,
-        url: &str,
-        secret: &Secret,
-        drop_pending_updates: bool,
-    ) -> Result<(), AppError> {
-        let payload = json!({
-            "url": url,
-            "secret_token": secret.expose(),
-            "max_connections": MAX_CONNECTIONS,
-            "allowed_updates": ALLOWED_UPDATES,
-            "drop_pending_updates": drop_pending_updates,
-        });
-        let _: bool = self.call("setWebhook", Some(payload)).await?;
-        Ok(())
-    }
-
-    /// `getWebhookInfo`: состояние webhook-а на стороне Telegram.
-    ///
-    /// Используется для exit-критерия этапа («`getWebhookInfo` чист»): см.
-    /// [`is_clean`].
-    pub async fn get_webhook_info(&self) -> Result<WebhookInfo, AppError> {
-        self.call("getWebhookInfo", None).await
-    }
-
-    /// Вызвать метод Bot API. URL с токеном в логи не попадает.
-    async fn call<T: DeserializeOwned>(
-        &self,
-        method: &str,
-        payload: Option<Value>,
-    ) -> Result<T, AppError> {
-        let url = format!("{}/bot{}/{}", self.base, self.token.expose(), method);
-        let request = match payload {
-            Some(payload) => self.http.post(url).json(&payload),
-            None => self.http.get(url),
-        };
-
-        let response = request.send().await.map_err(|err| {
-            // `reqwest::Error` печатает URL вместе с токеном — логируем только
-            // классификацию ошибки и код ответа.
-            tracing::error!(
-                method,
-                kind = transport_kind(&err),
-                status = err.status().map(|status| status.as_u16()),
-                "bot api: запрос не выполнен"
-            );
-            AppError::Internal
-        })?;
-
-        let status = response.status();
-        if !status.is_success() {
-            tracing::error!(method, status = status.as_u16(), "bot api: ответ с ошибкой");
-            return Err(AppError::Internal);
-        }
-
-        let parsed: ApiResponse<T> = response.json().await.map_err(|_| {
-            tracing::error!(method, "bot api: ответ не разбирается");
-            AppError::Internal
-        })?;
-
-        if !parsed.ok {
-            tracing::error!(
-                method,
-                description = parsed.description.as_deref().unwrap_or("без описания"),
-                "bot api: метод вернул ok=false"
-            );
-            return Err(AppError::Internal);
-        }
-
-        parsed.result.ok_or_else(|| {
-            tracing::error!(method, "bot api: в ответе нет result");
-            AppError::Internal
-        })
-    }
-}
-
-/// Классификация ошибки транспорта без URL (в котором лежит токен бота).
-fn transport_kind(err: &reqwest::Error) -> &'static str {
-    if err.is_timeout() {
-        "таймаут"
-    } else if err.is_connect() {
-        "нет соединения"
-    } else if err.is_decode() {
-        "ответ не разбирается"
-    } else if err.is_redirect() {
-        "перенаправление"
-    } else {
-        "ошибка транспорта"
-    }
-}
+/// Клиент методов Bot API — транспорт вынесен в [`crate::bot::api`]: P3-T2
+/// добавил к `setWebhook`/`getWebhookInfo` отправку сообщений и ответы на
+/// нажатия кнопок. Имя сохранено ради читаемости webhook-кода.
+pub use crate::bot::api::BotApi as WebhookApi;
 
 /// «Чистый» webhook для exit-критерия P3: адрес совпадает с ожидаемым, очередь
 /// на стороне Telegram пуста и последней ошибки доставки нет.
@@ -521,33 +394,6 @@ mod tests {
         assert!(
             !settings.accepts(Some(&HeaderValue::from_static("fixture-secret "))),
             "пробел в конце — другой секрет"
-        );
-    }
-
-    #[tokio::test]
-    async fn transport_error_is_classified_without_leaking_url() {
-        // Порт 1 закрыт: соединение не устанавливается. Берём настоящую ошибку
-        // транспорта и проверяем, что классификация короткая и не несёт ни
-        // адреса, ни токена бота (ТЗ §12: в логах секретов нет).
-        let err = reqwest::Client::new()
-            .post("http://127.0.0.1:1/bot-FIXTURE-TOKEN/setWebhook")
-            .send()
-            .await
-            .expect_err("соединение с закрытым портом обязано провалиться");
-
-        let kind = transport_kind(&err);
-        assert!(!kind.contains("FIXTURE"), "классификация не несёт токен");
-        assert!(!kind.contains("http"), "классификация не несёт адрес");
-        assert!(
-            matches!(
-                kind,
-                "таймаут"
-                    | "нет соединения"
-                    | "ответ не разбирается"
-                    | "перенаправление"
-                    | "ошибка транспорта"
-            ),
-            "неизвестная ветка классификации: {kind}"
         );
     }
 
