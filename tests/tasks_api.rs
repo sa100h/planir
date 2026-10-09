@@ -1,0 +1,1096 @@
+//! P2-T2 · испытания REST задач на живом PostgreSQL.
+//!
+//! Поднимают настоящий роутер приложения (`plannir::http::router`) на эфемерном
+//! порту и ходят в него HTTP-клиентом с валидным Telegram `initData` —
+//! проверяется весь путь: extractor `AuthUser` (P1-T1) → маршруты `tasks.rs`
+//! (P2-T2) → SQLx → PostgreSQL.
+//!
+//! PostgreSQL нужен живой. Если стенда нет — каждое испытание печатает причину и
+//! пропускается: `cargo test` без стенда не должен падать (AGENTS.md;
+//! `#[ignore]` в репозитории запрещён).
+//!
+//! ```text
+//! $ DATABASE_URL='postgres:///planner?host=/var/run/postgresql&user=planner' \
+//!   REDIS_URL='redis://127.0.0.1:6379' cargo test --test tasks_api
+//! ```
+//!
+//! В CI сервисы поднимает сама джоба `test` (`.github/workflows/ci.yml`).
+//!
+//! Каждое испытание работает со своими `tg_user_id` (отрицательные — пространство
+//! свободное от настоящих Telegram id), поэтому прогоны параллельны.
+
+use std::error::Error;
+use std::net::SocketAddr;
+use std::time::Duration;
+
+use axum::http::StatusCode;
+use chrono::{DateTime, Duration as ChronoDuration, SecondsFormat, Utc};
+use clap::Parser as _;
+use plannir::auth::INIT_DATA_HEADER;
+use plannir::auth::initdata::sign_fields;
+use plannir::config::Config;
+use plannir::state::AppState;
+use reqwest::Method;
+use serde_json::{Value, json};
+use sqlx::postgres::{PgPool, PgPoolOptions};
+use tokio::net::TcpListener;
+use uuid::Uuid;
+
+/// Токен бота — фикстура-заглушка (в репозитории секретов нет, §12 ТЗ).
+const TOKEN: &str = "123456:TEST-FIXTURE-TOKEN";
+
+/// Redis задачам не нужен: клиент создаётся, соединение не берётся. Если Redis
+/// поднят (как в CI), используем его — тогда путь через состояние проверен
+/// целиком.
+fn redis_url() -> String {
+    std::env::var("REDIS_URL").unwrap_or_else(|_| "redis://127.0.0.1:1".to_owned())
+}
+
+/// Строка подключения из `DATABASE_URL`, с фоллбеком на локальный `planner`.
+fn database_url() -> String {
+    if let Ok(url) = std::env::var("DATABASE_URL") {
+        return url;
+    }
+    let user = std::env::var("PG_USER").unwrap_or_else(|_| "planner".to_string());
+    let password = std::env::var("PG_PASSWORD").unwrap_or_default();
+    format!("postgres://{user}:{password}@127.0.0.1:5432/planner")
+}
+
+/// Percent-кодирование значения так, как это делает Telegram (см. P1-T1).
+fn enc(value: &str) -> String {
+    let mut out = String::new();
+    for byte in value.as_bytes() {
+        match byte {
+            b'A'..=b'Z'
+            | b'a'..=b'z'
+            | b'0'..=b'9'
+            | b'-'
+            | b'_'
+            | b'.'
+            | b'!'
+            | b'~'
+            | b'*'
+            | b'\''
+            | b'('
+            | b')' => out.push(*byte as char),
+            other => out.push_str(&format!("%{other:02X}")),
+        }
+    }
+    out
+}
+
+/// Стенд испытания: адрес живого сервера, пул и HTTP-клиент.
+struct Harness {
+    addr: SocketAddr,
+    pool: PgPool,
+    client: reqwest::Client,
+}
+
+/// Поднять приложение на живом PostgreSQL; `None` — стенда нет, испытание пропускается.
+async fn live_app() -> Result<Option<Harness>, Box<dyn Error>> {
+    let url = database_url();
+    let pool = match PgPoolOptions::new()
+        .max_connections(4)
+        .acquire_timeout(Duration::from_secs(3))
+        .connect(&url)
+        .await
+    {
+        Ok(pool) => pool,
+        Err(err) => {
+            eprintln!("[пропуск] PostgreSQL недоступен: {err}");
+            eprintln!(
+                "[пропуск] поднять стенд: podman-compose -f deploy/compose.yaml up -d; \
+                 строку подключения задать через DATABASE_URL"
+            );
+            return Ok(None);
+        }
+    };
+
+    // Миграции идемпотентны: применяются только отсутствующие.
+    plannir::db::run_migrations(&pool).await?;
+
+    let redis = redis_url();
+    let config = Config::parse_from([
+        "plannir",
+        "--database-url",
+        &url,
+        "--redis-url",
+        &redis,
+        "--telegram-bot-token",
+        TOKEN,
+    ]);
+    let state = AppState::new(config, pool.clone(), redis::Client::open(redis)?);
+
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let addr = listener.local_addr()?;
+    let app = plannir::http::router(state);
+    tokio::spawn(async move {
+        if let Err(err) = axum::serve(listener, app).await {
+            eprintln!("сервер остановлен: {err}");
+        }
+    });
+
+    Ok(Some(Harness {
+        addr,
+        pool,
+        client: reqwest::Client::new(),
+    }))
+}
+
+/// Уникальный `tg_user_id` испытания (отрицательный — настоящие id положительны).
+fn unique_uid() -> i64 {
+    let random = Uuid::new_v4().as_u128() % 1_000_000_000;
+    -((random as i64) + 1)
+}
+
+/// Метка времени через `hours` часов от «сейчас» в ISO-8601 (вход API §6.1).
+///
+/// Формат — с суффиксом `Z` и микросекундной точностью: `+00:00` в
+/// query-строке распадается в пробел (его пришлось бы кодировать), а
+/// наносекунды PostgreSQL всё равно обрезает до микросекунд.
+fn in_hours(hours: i64) -> String {
+    (Utc::now() + ChronoDuration::hours(hours)).to_rfc3339_opts(SecondsFormat::Micros, true)
+}
+
+/// Метка времени из ответа API.
+fn ts_of(value: &Value, field: &str) -> DateTime<Utc> {
+    value[field]
+        .as_str()
+        .unwrap_or_default()
+        .parse()
+        .unwrap_or_else(|err| panic!("{field} не ISO-8601: {value} ({err})"))
+}
+
+/// Обрезать до микросекунд — точность хранения `timestamptz`.
+fn micro(ts: DateTime<Utc>) -> DateTime<Utc> {
+    DateTime::from_timestamp_micros(ts.timestamp_micros()).unwrap_or(ts)
+}
+
+/// Разобрать поле `id` из ответа.
+fn id_of(task: &Value) -> Uuid {
+    let raw = task["id"].as_str().unwrap_or_default();
+    Uuid::parse_str(raw).unwrap_or_else(|err| panic!("в ответе нет UUID задачи: {task} ({err})"))
+}
+
+impl Harness {
+    fn url(&self, path: &str) -> String {
+        format!("http://{}{path}", self.addr)
+    }
+
+    /// Валидный `initData` для `uid` со свежим `auth_date` (TTL подписи — 1 час).
+    fn init_data(&self, uid: i64) -> Result<String, Box<dyn Error>> {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)?
+            .as_secs();
+        let user = format!(
+            r#"{{"id":{uid},"first_name":"Ильдар","username":"ildar","language_code":"ru"}}"#
+        );
+        let auth_date = now.to_string();
+        let hash = sign_fields(
+            &[("auth_date", auth_date.as_str()), ("user", user.as_str())],
+            TOKEN,
+        )?;
+        Ok(format!(
+            "auth_date={}&user={}&hash={hash}",
+            enc(&auth_date),
+            enc(&user)
+        ))
+    }
+
+    /// Запрос с валидным `initData`; `body` — JSON для POST/PUT/PATCH.
+    async fn call(
+        &self,
+        method: Method,
+        path: &str,
+        uid: i64,
+        body: Option<Value>,
+    ) -> Result<reqwest::Response, Box<dyn Error>> {
+        let mut request = self
+            .client
+            .request(method, self.url(path))
+            .header(INIT_DATA_HEADER, self.init_data(uid)?);
+        if let Some(body) = body {
+            request = request.json(&body);
+        }
+        Ok(request.send().await?)
+    }
+
+    /// Запрос без заголовка аутентификации.
+    async fn call_anonymous(
+        &self,
+        method: Method,
+        path: &str,
+    ) -> Result<reqwest::Response, Box<dyn Error>> {
+        let is_write = method != Method::GET && method != Method::DELETE;
+        let mut request = self.client.request(method, self.url(path));
+        if is_write {
+            request = request.json(&json!({}));
+        }
+        Ok(request.send().await?)
+    }
+
+    /// Строка `users` с выданным (или не выданным) согласием.
+    async fn user_row(&self, uid: i64, consent: bool) -> Result<Uuid, Box<dyn Error>> {
+        let id: Uuid = sqlx::query_scalar(
+            "INSERT INTO users (tg_user_id, consent_at) VALUES ($1, CASE WHEN $2 THEN now() END) \
+             ON CONFLICT (tg_user_id) DO UPDATE SET \
+             consent_at = COALESCE(users.consent_at, CASE WHEN $2 THEN now() END) \
+             RETURNING id",
+        )
+        .bind(uid)
+        .bind(consent)
+        .fetch_one(&self.pool)
+        .await?;
+        Ok(id)
+    }
+
+    /// Пользователь с согласием (обычное состояние Mini App после `/start`).
+    async fn consented_user(&self, uid: i64) -> Result<Uuid, Box<dyn Error>> {
+        self.user_row(uid, true).await
+    }
+
+    /// Создать задачу через API; `extra` дополняет тело запроса.
+    async fn create(&self, uid: i64, title: &str, extra: Value) -> Result<Value, Box<dyn Error>> {
+        let mut body = json!({ "title": title });
+        if let Value::Object(extra) = extra {
+            for (key, value) in extra {
+                body[key] = value;
+            }
+        }
+        let response = self
+            .call(Method::POST, "/api/v1/tasks", uid, Some(body))
+            .await?;
+        assert_eq!(
+            response.status(),
+            StatusCode::CREATED,
+            "создание задачи обязано отдавать 201: {}",
+            response.text().await?
+        );
+        Ok(response.json().await?)
+    }
+
+    /// Страница списка задач (`query` — уже готовая строка параметров).
+    async fn page(&self, uid: i64, query: &str) -> Result<Value, Box<dyn Error>> {
+        let response = self
+            .call(Method::GET, &format!("/api/v1/tasks?{query}"), uid, None)
+            .await?;
+        assert_eq!(
+            response.status(),
+            StatusCode::OK,
+            "список обязан отдавать 200: {}",
+            response.text().await?
+        );
+        Ok(response.json().await?)
+    }
+
+    /// Сколько задач у пользователя (по UUID строки `users`).
+    async fn task_count(&self, user_id: Uuid) -> Result<i64, Box<dyn Error>> {
+        Ok(
+            sqlx::query_scalar("SELECT count(*) FROM tasks WHERE user_id = $1")
+                .bind(user_id)
+                .fetch_one(&self.pool)
+                .await?,
+        )
+    }
+
+    /// Заголовок и статус задачи прямо из БД.
+    async fn task_from_db(
+        &self,
+        task_id: Uuid,
+    ) -> Result<Option<(String, String)>, Box<dyn Error>> {
+        Ok(
+            sqlx::query_as::<_, (String, String)>("SELECT title, status FROM tasks WHERE id = $1")
+                .bind(task_id)
+                .fetch_optional(&self.pool)
+                .await?,
+        )
+    }
+}
+
+/// Развернуть тело ошибки в `(code, fields)`.
+fn error_of(body: &Value) -> (&str, Value) {
+    (
+        body["error"]["code"].as_str().unwrap_or_default(),
+        body["error"]["fields"].clone(),
+    )
+}
+
+/// Проверить, что ответ — 401/403 с ожидаемым кодом.
+async fn assert_denied(
+    response: reqwest::Response,
+    expected: StatusCode,
+    code: &str,
+) -> Result<(), Box<dyn Error>> {
+    assert_eq!(
+        response.status(),
+        expected,
+        "ожидался {expected} ({code}), получено {}",
+        response.status()
+    );
+    let body: Value = response.json().await?;
+    assert_eq!(body["error"]["code"], code, "тело отказа: {body}");
+    Ok(())
+}
+
+#[tokio::test]
+async fn tasks_without_init_data_are_401() -> Result<(), Box<dyn Error>> {
+    let Some(app) = live_app().await? else {
+        return Ok(());
+    };
+    let id = Uuid::new_v4();
+
+    let calls = [
+        (Method::GET, "/api/v1/tasks".to_owned()),
+        (Method::POST, "/api/v1/tasks".to_owned()),
+        (Method::GET, format!("/api/v1/tasks/{id}")),
+        (Method::PUT, format!("/api/v1/tasks/{id}")),
+        (Method::PATCH, format!("/api/v1/tasks/{id}/status")),
+        (Method::DELETE, format!("/api/v1/tasks/{id}")),
+    ];
+    for (method, path) in calls {
+        let response = app.call_anonymous(method.clone(), &path).await?;
+        assert_denied(response, StatusCode::UNAUTHORIZED, "unauthorized").await?;
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn tasks_without_consent_are_403_with_policy_link() -> Result<(), Box<dyn Error>> {
+    let Some(app) = live_app().await? else {
+        return Ok(());
+    };
+    let uid = unique_uid();
+    app.user_row(uid, false).await?;
+    let id = Uuid::new_v4();
+
+    let list = app.call(Method::GET, "/api/v1/tasks", uid, None).await?;
+    assert_eq!(list.status(), StatusCode::FORBIDDEN);
+    let body: Value = list.json().await?;
+    let (code, _) = error_of(&body);
+    assert_eq!(code, "forbidden");
+    assert_eq!(
+        body["error"]["consentUrl"], "/privacy-policy",
+        "403 обязан содержать ссылку на политику: {body}"
+    );
+
+    for (method, path, body) in [
+        (
+            Method::POST,
+            "/api/v1/tasks".to_owned(),
+            Some(json!({ "title": "Проверка согласия" })),
+        ),
+        (Method::GET, format!("/api/v1/tasks/{id}"), None),
+        (
+            Method::PUT,
+            format!("/api/v1/tasks/{id}"),
+            Some(json!({ "title": "Проверка согласия" })),
+        ),
+        (
+            Method::PATCH,
+            format!("/api/v1/tasks/{id}/status"),
+            Some(json!({ "status": "todo" })),
+        ),
+        (Method::DELETE, format!("/api/v1/tasks/{id}"), None),
+    ] {
+        let response = app.call(method, &path, uid, body).await?;
+        assert_denied(response, StatusCode::FORBIDDEN, "forbidden").await?;
+    }
+
+    // Ни одной задачи не создано: отказ пришёл до бизнес-логики.
+    let user_id = app.user_row(uid, false).await?;
+    assert_eq!(app.task_count(user_id).await?, 0);
+    Ok(())
+}
+
+#[tokio::test]
+async fn create_returns_defaults_and_computed_reminder() -> Result<(), Box<dyn Error>> {
+    let Some(app) = live_app().await? else {
+        return Ok(());
+    };
+    let uid = unique_uid();
+    let user_id = app.consented_user(uid).await?;
+
+    // Без срока — дефолты §6.1, напоминания нет.
+    let task = app.create(uid, "Позвонить маме", json!({})).await?;
+    assert_eq!(task["userId"], user_id.to_string());
+    assert_eq!(task["status"], "backlog");
+    assert_eq!(task["priority"], 1);
+    assert_eq!(task["tags"], json!([]));
+    assert!(task["dueAt"].is_null() && task["remindAt"].is_null());
+    assert!(task["createdAt"].is_string() && task["updatedAt"].is_string());
+
+    // Со сроком напоминание считается от смещения профиля (дефолт 60 минут).
+    let due = in_hours(24);
+    let task = app
+        .create(uid, "Оплатить счёт", json!({ "dueAt": due }))
+        .await?;
+    let due_at = ts_of(&task, "dueAt");
+    let remind_at = ts_of(&task, "remindAt");
+    assert_eq!(
+        remind_at,
+        due_at - ChronoDuration::minutes(60),
+        "напоминание по умолчанию — срок минус смещение профиля"
+    );
+
+    // После смены смещения новые задачи считаются от нового значения.
+    let response = app
+        .call(
+            Method::PUT,
+            "/api/v1/me",
+            uid,
+            Some(json!({ "reminderOffsetMin": 180 })),
+        )
+        .await?;
+    assert_eq!(response.status(), StatusCode::OK);
+    let task = app
+        .create(uid, "Позвонить в банк", json!({ "dueAt": in_hours(5) }))
+        .await?;
+    assert_eq!(
+        ts_of(&task, "remindAt"),
+        ts_of(&task, "dueAt") - ChronoDuration::minutes(180)
+    );
+
+    // Явное напоминание важнее расчётного.
+    let explicit = in_hours(4);
+    let task = app
+        .create(
+            uid,
+            "Явное напоминание",
+            json!({ "dueAt": in_hours(10), "remindAt": explicit }),
+        )
+        .await?;
+    assert_eq!(
+        micro(ts_of(&task, "remindAt")),
+        micro(
+            explicit
+                .parse()
+                .unwrap_or_else(|err| panic!("{explicit}: {err}"))
+        ),
+        "явное напоминание не должно пересчитываться"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn create_validation_returns_field_details() -> Result<(), Box<dyn Error>> {
+    let Some(app) = live_app().await? else {
+        return Ok(());
+    };
+    let uid = unique_uid();
+    app.consented_user(uid).await?;
+
+    let long_tags: Vec<String> = (0..21).map(|index| format!("тег-{index}")).collect();
+    let response = app
+        .call(
+            Method::POST,
+            "/api/v1/tasks",
+            uid,
+            Some(json!({
+                "title": "ок",
+                "priority": 9,
+                "tags": long_tags,
+                "dueAt": in_hours(-48),
+            })),
+        )
+        .await?;
+    assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    let body: Value = response.json().await?;
+    let (code, fields) = error_of(&body);
+    assert_eq!(code, "validation_failed");
+    for field in ["title", "priority", "tags", "dueAt"] {
+        assert!(
+            fields.get(field).is_some(),
+            "нет причины для поля {field}: {body}"
+        );
+    }
+
+    // Слишком далёкий срок — отдельная проверка окна.
+    let response = app
+        .call(
+            Method::POST,
+            "/api/v1/tasks",
+            uid,
+            Some(json!({ "title": "Далёкий срок", "dueAt": in_hours(24 * 366 * 11) })),
+        )
+        .await?;
+    assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    let body: Value = response.json().await?;
+    assert!(body["error"]["fields"]["dueAt"].is_string(), "{body}");
+
+    // Граница: ровно 3 символа — допустимо.
+    let task = app.create(uid, "abc", json!({})).await?;
+    assert_eq!(task["title"], "abc");
+    Ok(())
+}
+
+#[tokio::test]
+async fn list_filters_select_expected_tasks() -> Result<(), Box<dyn Error>> {
+    let Some(app) = live_app().await? else {
+        return Ok(());
+    };
+    let uid = unique_uid();
+    app.consented_user(uid).await?;
+
+    let work = app
+        .create(
+            uid,
+            "Отчёт за квартал",
+            json!({ "status": "todo", "priority": 0, "tags": ["работа"], "dueAt": in_hours(24) }),
+        )
+        .await?;
+    let home = app
+        .create(
+            uid,
+            "Купить хлеб",
+            json!({ "status": "todo", "priority": 1, "tags": ["дом"], "dueAt": in_hours(48),
+                    "description": "не забыть молоко" }),
+        )
+        .await?;
+    let urgent = app
+        .create(
+            uid,
+            "Позвонить в банк",
+            json!({ "status": "doing", "priority": 2, "tags": ["работа", "срочно"] }),
+        )
+        .await?;
+    let done = app
+        .create(
+            uid,
+            "Прибраться",
+            json!({ "status": "done", "priority": 3 }),
+        )
+        .await?;
+
+    let ids = |page: &Value| -> Vec<String> {
+        page["tasks"]
+            .as_array()
+            .map(|tasks| {
+                tasks
+                    .iter()
+                    .map(|task| task["id"].as_str().unwrap_or_default().to_owned())
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+
+    let page = app.page(uid, "status=todo").await?;
+    let mut found = ids(&page);
+    found.sort();
+    let mut expected = vec![
+        work["id"].as_str().unwrap_or_default().to_owned(),
+        home["id"].as_str().unwrap_or_default().to_owned(),
+    ];
+    expected.sort();
+    assert_eq!(found, expected, "фильтр по статусу: {page}");
+    assert_eq!(page["hasMore"], false);
+    assert!(page["cursor"].is_null(), "одна страница курсора не даёт");
+
+    let page = app.page(uid, "priority=3").await?;
+    assert_eq!(ids(&page), vec![done["id"].as_str().unwrap_or_default()]);
+
+    let page = app.page(uid, "tags=срочно").await?;
+    assert_eq!(
+        ids(&page),
+        vec![urgent["id"].as_str().unwrap_or_default()],
+        "фильтр по тегам — пересечение"
+    );
+
+    let page = app.page(uid, "tags=работа,дом").await?;
+    assert_eq!(ids(&page).len(), 3, "любой из тегов: {page}");
+
+    let page = app.page(uid, "q=банк").await?;
+    assert_eq!(ids(&page), vec![urgent["id"].as_str().unwrap_or_default()]);
+
+    let page = app.page(uid, "q=МОЛОКО").await?;
+    assert_eq!(
+        ids(&page),
+        vec![home["id"].as_str().unwrap_or_default()],
+        "поиск идёт и по описанию, без учёта регистра"
+    );
+
+    let page = app
+        .page(
+            uid,
+            &format!("dueFrom={}&dueTo={}", in_hours(23), in_hours(25)),
+        )
+        .await?;
+    assert_eq!(ids(&page), vec![work["id"].as_str().unwrap_or_default()]);
+
+    // Задачи без срока в окно не попадают.
+    let page = app
+        .page(
+            uid,
+            &format!("dueFrom={}&dueTo={}", in_hours(-1), in_hours(240)),
+        )
+        .await?;
+    assert_eq!(ids(&page).len(), 2, "без срока — вне окна: {page}");
+    Ok(())
+}
+
+#[tokio::test]
+async fn list_pagination_walks_all_pages_without_duplicates() -> Result<(), Box<dyn Error>> {
+    let Some(app) = live_app().await? else {
+        return Ok(());
+    };
+    let uid = unique_uid();
+    let user_id = app.consented_user(uid).await?;
+
+    let mut created = Vec::new();
+    for index in 0..7 {
+        let task = app
+            .create(
+                uid,
+                &format!("Задача {index}"),
+                json!({ "priority": index % 4, "dueAt": in_hours(24 + index) }),
+            )
+            .await?;
+        created.push(id_of(&task));
+    }
+
+    let mut collected: Vec<Uuid> = Vec::new();
+    let mut cursor: Option<String> = None;
+    let mut pages = 0;
+    loop {
+        let query = match &cursor {
+            Some(cursor) => format!("limit=2&cursor={cursor}"),
+            None => "limit=2".to_owned(),
+        };
+        let page = app.page(uid, &query).await?;
+        pages += 1;
+        assert!(pages <= 10, "пагинация не должна зацикливаться: {page}");
+        let tasks = page["tasks"].as_array().cloned().unwrap_or_default();
+        assert!(tasks.len() <= 2, "limit=2 вернул {} задач", tasks.len());
+        for task in &tasks {
+            collected.push(id_of(task));
+        }
+        if page["hasMore"] == json!(true) {
+            let next = page["cursor"].as_str().unwrap_or_default().to_owned();
+            assert!(!next.is_empty(), "hasMore без курсора: {page}");
+            cursor = Some(next);
+        } else {
+            break;
+        }
+    }
+
+    assert_eq!(pages, 4, "7 задач по 2 — четыре страницы (2+2+2+1)");
+    let unique: std::collections::BTreeSet<Uuid> = collected.iter().copied().collect();
+    assert_eq!(
+        unique.len(),
+        collected.len(),
+        "дубли между страницами: {collected:?}"
+    );
+    assert_eq!(collected.len(), created.len());
+    for id in &created {
+        assert!(unique.contains(id), "задача {id} пропущена пагинацией");
+    }
+    assert_eq!(app.task_count(user_id).await?, 7);
+    Ok(())
+}
+
+#[tokio::test]
+async fn pagination_has_no_gaps_or_duplicates_when_inserting() -> Result<(), Box<dyn Error>> {
+    let Some(app) = live_app().await? else {
+        return Ok(());
+    };
+    let uid = unique_uid();
+    app.consented_user(uid).await?;
+
+    let mut originals = Vec::new();
+    for index in 0..25 {
+        let task = app
+            .create(
+                uid,
+                &format!("Исходная {index}"),
+                json!({ "priority": index % 4, "dueAt": in_hours(24 + index) }),
+            )
+            .await?;
+        originals.push(id_of(&task));
+    }
+
+    let first = app.page(uid, "limit=10").await?;
+    let mut collected: Vec<Uuid> = first["tasks"]
+        .as_array()
+        .map(|tasks| tasks.iter().map(id_of).collect())
+        .unwrap_or_default();
+    assert_eq!(collected.len(), 10);
+    let mut cursor = first["cursor"].as_str().unwrap_or_default().to_owned();
+    assert!(first["hasMore"] == json!(true) && !cursor.is_empty());
+
+    // Вставка между страницами: без keyset-курсора появились бы дубли.
+    for index in 0..5 {
+        app.create(
+            uid,
+            &format!("Вставленная {index}"),
+            json!({ "priority": 3, "dueAt": in_hours(24 * 300 + index) }),
+        )
+        .await?;
+    }
+
+    let mut pages = 1;
+    loop {
+        let page = app.page(uid, &format!("limit=10&cursor={cursor}")).await?;
+        pages += 1;
+        assert!(pages <= 10, "пагинация не должна зацикливаться");
+        let tasks = page["tasks"].as_array().cloned().unwrap_or_default();
+        for task in &tasks {
+            collected.push(id_of(task));
+        }
+        if page["hasMore"] == json!(true) {
+            cursor = page["cursor"].as_str().unwrap_or_default().to_owned();
+        } else {
+            break;
+        }
+    }
+
+    let unique: std::collections::BTreeSet<Uuid> = collected.iter().copied().collect();
+    assert_eq!(
+        unique.len(),
+        collected.len(),
+        "дубли при вставке между страницами"
+    );
+    for id in &originals {
+        assert!(
+            unique.contains(id),
+            "исходная задача {id} пропущена после вставки"
+        );
+    }
+    assert_eq!(collected.len(), 30, "25 исходных + 5 вставленных");
+    Ok(())
+}
+
+#[tokio::test]
+async fn list_parameter_errors_are_422_with_details() -> Result<(), Box<dyn Error>> {
+    let Some(app) = live_app().await? else {
+        return Ok(());
+    };
+    let uid = unique_uid();
+    app.consented_user(uid).await?;
+
+    for query in [
+        "status=archived".to_owned(),
+        "priority=9".to_owned(),
+        "limit=101".to_owned(),
+        "limit=0".to_owned(),
+        "cursor=не-uuid".to_owned(),
+        "dueFrom=вчера".to_owned(),
+        format!("q={}", "д".repeat(201)),
+    ] {
+        let response = app
+            .call(Method::GET, &format!("/api/v1/tasks?{query}"), uid, None)
+            .await?;
+        assert_eq!(
+            response.status(),
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "параметр {query} обязан отклоняться"
+        );
+        let body: Value = response.json().await?;
+        let (code, fields) = error_of(&body);
+        assert_eq!(code, "validation_failed");
+        assert!(
+            fields
+                .as_object()
+                .map(|map| !map.is_empty())
+                .unwrap_or(false),
+            "нет деталей полей для {query}: {body}"
+        );
+    }
+
+    // Пустые значения — не ошибка (Mini App шлёт форму целиком).
+    let page = app.page(uid, "status=&limit=&tags=&q=").await?;
+    assert_eq!(page["tasks"], json!([]));
+    Ok(())
+}
+
+#[tokio::test]
+async fn cursor_of_another_user_is_rejected() -> Result<(), Box<dyn Error>> {
+    let Some(app) = live_app().await? else {
+        return Ok(());
+    };
+    let (uid_a, uid_b) = (unique_uid(), unique_uid());
+    app.consented_user(uid_a).await?;
+    app.consented_user(uid_b).await?;
+    let task = app.create(uid_a, "Только у A", json!({})).await?;
+
+    let response = app
+        .call(
+            Method::GET,
+            &format!("/api/v1/tasks?cursor={}", id_of(&task)),
+            uid_b,
+            None,
+        )
+        .await?;
+    assert_eq!(
+        response.status(),
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "чужой курсор — отказ, а не выдача с начала списка"
+    );
+    let body: Value = response.json().await?;
+    assert_eq!(body["error"]["code"], "validation_failed");
+    Ok(())
+}
+
+#[tokio::test]
+async fn tasks_are_isolated_between_users() -> Result<(), Box<dyn Error>> {
+    let Some(app) = live_app().await? else {
+        return Ok(());
+    };
+    let (uid_a, uid_b) = (unique_uid(), unique_uid());
+    let user_a = app.consented_user(uid_a).await?;
+    app.consented_user(uid_b).await?;
+
+    let task = app.create(uid_a, "Секретная задача", json!({})).await?;
+    let task_id = id_of(&task);
+
+    // Список B пуст: чужих задач не видно.
+    let page = app.page(uid_b, "").await?;
+    assert_eq!(
+        page["tasks"],
+        json!([]),
+        "чужие задачи не попадают в список"
+    );
+
+    // Все операции над чужой задачей — 404 (не 403: иначе по коду ответа
+    // можно перебирать существующие id).
+    let path = format!("/api/v1/tasks/{task_id}");
+    for (method, target, body) in [
+        (Method::GET, path.clone(), None),
+        (
+            Method::PUT,
+            path.clone(),
+            Some(json!({ "title": "Перехват" })),
+        ),
+        (
+            Method::PATCH,
+            format!("{path}/status"),
+            Some(json!({ "status": "done" })),
+        ),
+        (Method::DELETE, path.clone(), None),
+    ] {
+        let response = app.call(method.clone(), &target, uid_b, body).await?;
+        assert_denied(response, StatusCode::NOT_FOUND, "not_found").await?;
+    }
+
+    // Задача A не изменилась.
+    let (title, status) = app
+        .task_from_db(task_id)
+        .await?
+        .unwrap_or_else(|| panic!("задача {task_id} исчезла"));
+    assert_eq!(title, "Секретная задача");
+    assert_eq!(status, "backlog");
+    assert_eq!(app.task_count(user_a).await?, 1);
+
+    // Владелец задачу видит.
+    let response = app.call(Method::GET, &path, uid_a, None).await?;
+    assert_eq!(response.status(), StatusCode::OK);
+    Ok(())
+}
+
+#[tokio::test]
+async fn update_is_partial_and_null_clears_values() -> Result<(), Box<dyn Error>> {
+    let Some(app) = live_app().await? else {
+        return Ok(());
+    };
+    let uid = unique_uid();
+    app.consented_user(uid).await?;
+
+    let task = app
+        .create(
+            uid,
+            "Черновик",
+            json!({ "description": "первая редакция", "dueAt": in_hours(30), "tags": ["работа"] }),
+        )
+        .await?;
+    let id = id_of(&task);
+    let path = format!("/api/v1/tasks/{id}");
+
+    // Только заголовок — остальное не тронуто, напоминание сохраняется.
+    let response = app
+        .call(Method::PUT, &path, uid, Some(json!({ "title": "Финал" })))
+        .await?;
+    assert_eq!(response.status(), StatusCode::OK);
+    let updated: Value = response.json().await?;
+    assert_eq!(updated["title"], "Финал");
+    assert_eq!(updated["description"], "первая редакция");
+    assert!(updated["dueAt"].is_string() && updated["remindAt"].is_string());
+    assert_eq!(updated["tags"], json!(["работа"]));
+
+    // Пустое тело — no-op: метка изменения не двигается.
+    let response = app.call(Method::PUT, &path, uid, Some(json!({}))).await?;
+    assert_eq!(response.status(), StatusCode::OK);
+    let noop: Value = response.json().await?;
+    assert_eq!(
+        noop["updatedAt"], updated["updatedAt"],
+        "no-op не меняет updatedAt"
+    );
+
+    // Явный null снимает описание.
+    let response = app
+        .call(
+            Method::PUT,
+            &path,
+            uid,
+            Some(json!({ "description": null })),
+        )
+        .await?;
+    assert_eq!(response.status(), StatusCode::OK);
+    let cleared: Value = response.json().await?;
+    assert!(
+        cleared["description"].is_null(),
+        "null снимает описание: {cleared}"
+    );
+    assert_eq!(cleared["title"], "Финал");
+
+    // Явный null снимает срок вместе с напоминанием.
+    let response = app
+        .call(Method::PUT, &path, uid, Some(json!({ "dueAt": null })))
+        .await?;
+    assert_eq!(response.status(), StatusCode::OK);
+    let cleared: Value = response.json().await?;
+    assert!(cleared["dueAt"].is_null(), "{cleared}");
+    assert!(
+        cleared["remindAt"].is_null(),
+        "без срока напоминания нет (ТЗ §6.1): {cleared}"
+    );
+
+    // Новый срок и явное напоминание.
+    let explicit = in_hours(3);
+    let response = app
+        .call(
+            Method::PUT,
+            &path,
+            uid,
+            Some(json!({ "dueAt": in_hours(12), "remindAt": explicit, "priority": 0 })),
+        )
+        .await?;
+    assert_eq!(response.status(), StatusCode::OK);
+    let updated: Value = response.json().await?;
+    assert_eq!(
+        micro(ts_of(&updated, "remindAt")),
+        micro(
+            explicit
+                .parse()
+                .unwrap_or_else(|err| panic!("{explicit}: {err}"))
+        )
+    );
+    assert_eq!(updated["priority"], 0);
+
+    // Отказ валидации — 422 с полем и без записи.
+    let response = app
+        .call(Method::PUT, &path, uid, Some(json!({ "priority": 9 })))
+        .await?;
+    assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    let body: Value = response.json().await?;
+    assert!(body["error"]["fields"]["priority"].is_string(), "{body}");
+    let response = app.call(Method::GET, &path, uid, None).await?;
+    let current: Value = response.json().await?;
+    assert_eq!(current["priority"], 0, "отклонённое значение не записано");
+    Ok(())
+}
+
+#[tokio::test]
+async fn status_change_follows_machine_and_conflicts_are_409() -> Result<(), Box<dyn Error>> {
+    let Some(app) = live_app().await? else {
+        return Ok(());
+    };
+    let uid = unique_uid();
+    app.consented_user(uid).await?;
+
+    let task = app.create(uid, "Смена статуса", json!({})).await?;
+    let path = format!("/api/v1/tasks/{}/status", id_of(&task));
+
+    // Вперёд с пропуском шага — разрешено.
+    let response = app
+        .call(
+            Method::PATCH,
+            &path,
+            uid,
+            Some(json!({ "status": "doing" })),
+        )
+        .await?;
+    assert_eq!(response.status(), StatusCode::OK);
+
+    // Назад по цепочке — конфликт состояния.
+    let response = app
+        .call(
+            Method::PATCH,
+            &path,
+            uid,
+            Some(json!({ "status": "backlog" })),
+        )
+        .await?;
+    assert_denied(response, StatusCode::CONFLICT, "conflict").await?;
+
+    // Отмена и «кнопка исправления».
+    for status in ["canceled", "backlog", "todo", "done", "todo"] {
+        let response = app
+            .call(Method::PATCH, &path, uid, Some(json!({ "status": status })))
+            .await?;
+        assert_eq!(
+            response.status(),
+            StatusCode::OK,
+            "переход в {status} обязан приниматься"
+        );
+    }
+
+    // Неизвестный статус — 422 с деталями.
+    let response = app
+        .call(
+            Method::PATCH,
+            &path,
+            uid,
+            Some(json!({ "status": "archived" })),
+        )
+        .await?;
+    assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+
+    // Несуществующая задача и не-UUID в пути.
+    let response = app
+        .call(
+            Method::PATCH,
+            &format!("/api/v1/tasks/{}/status", Uuid::new_v4()),
+            uid,
+            Some(json!({ "status": "done" })),
+        )
+        .await?;
+    assert_denied(response, StatusCode::NOT_FOUND, "not_found").await?;
+
+    let response = app
+        .call(
+            Method::PATCH,
+            "/api/v1/tasks/42/status",
+            uid,
+            Some(json!({ "status": "done" })),
+        )
+        .await?;
+    assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    let body: Value = response.json().await?;
+    assert!(body["error"]["fields"]["id"].is_string(), "{body}");
+    Ok(())
+}
+
+#[tokio::test]
+async fn delete_removes_task_once() -> Result<(), Box<dyn Error>> {
+    let Some(app) = live_app().await? else {
+        return Ok(());
+    };
+    let uid = unique_uid();
+    let user_id = app.consented_user(uid).await?;
+
+    let task = app.create(uid, "Удалить меня", json!({})).await?;
+    let id = id_of(&task);
+    let path = format!("/api/v1/tasks/{id}");
+
+    let response = app.call(Method::DELETE, &path, uid, None).await?;
+    assert_eq!(response.status(), StatusCode::NO_CONTENT);
+    assert!(
+        response.bytes().await?.is_empty(),
+        "204 обязан быть без тела"
+    );
+    assert_eq!(app.task_count(user_id).await?, 0);
+
+    let response = app.call(Method::DELETE, &path, uid, None).await?;
+    assert_denied(response, StatusCode::NOT_FOUND, "not_found").await?;
+    let response = app.call(Method::GET, &path, uid, None).await?;
+    assert_denied(response, StatusCode::NOT_FOUND, "not_found").await?;
+    Ok(())
+}
