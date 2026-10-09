@@ -1,31 +1,20 @@
-//! Модуль `users` (P1-T2 · users-me-api).
+//! Модуль `users` (P1-T2 · users-me-api): профиль и настройки Mini App.
 //!
-//! Реализует обработку профиля: bootstrap при первом заходе, согласие на
-//! обработку данных (AC «403 без согласия»), рекомендации дефолного напоминания
-//! (AC «Дефолтые напоминания в PROTECTED переписке»), удаление аккаунта
-//! (AC «Удаление аккаунта» `DELETE /me`).
+//! Публичный фасад: снаружи модуль представлен типом [`UserProfile`] и функциями
+//! доступа к данным [`ensure_user`], [`get_user`], [`update_settings`].
+//! HTTP-слой (`src/http/routes/me.rs`) их только вызывает — второго слоя
+//! (service/dto) здесь нет, как и решено в комментарии координатора к карте.
 //!
-//! Структура:
-//! - `mod repo` — уровень доступа к данным (`UsersRepo` + `SqlxUsersRepo`).
-//! - `mod service` — facade-слой (`ProfileService`) — bootstrap/согласие/валидация.
-//! - `mod dto` — структуры данных (`UserRecord`, `UpdateProfile`).
+//! Семантика согласия (зафиксирована в отчёте `docs/tasks/P1-T2.md`):
+//! согласие на обработку ПДн **не** считается выданным при первом входе.
+//! Bootstrap создаёт запись с `consent_at IS NULL` и PII не собирает
+//! (`first_name` остаётся пустым); пока согласия нет, `GET/PUT /api/v1/me`
+//! отвечают 403 со ссылкой на политику, а `POST /api/v1/auth/whoami` — 200
+//! (идентификация доступна всегда).
 
-pub mod dto;
 pub mod repo;
-pub mod service;
 
-pub use dto::{UserRecord, UpdateProfile};
-pub use repo::{SqlxUsersRepo, UsersRepo};
-pub use service::ProfileService;
-
-/// Смещение дефолного напоминания в минутах (AC «Дефолтые напоминания»).
-pub const DEFAULT_OFFSET_MINUTES: i32 = 60;
-
-/// Min-смещение дефолного напоминания в минутах (AC «Дефолтые напоминания»).
-pub const MIN_OFFSET_MINUTES: i32 = 0;
-
-/// Max-смещение дефолного напоминания в минутах (AC «Дефолтые напоминания»).
-pub const MAX_OFFSET_MINUTES: i32 = 7 * 24 * 60;
-
-/// Версия API, префикс пути (AC «GET /me — маршрут»): `/api/v1/me`.
-pub const API_VERSION: &str = "/api/v1";
+pub use repo::{
+    DEFAULT_REMINDER_OFFSET_MIN, MAX_REMINDER_OFFSET_MIN, MIN_REMINDER_OFFSET_MIN, UserProfile,
+    ensure_user, get_user, update_settings,
+};
