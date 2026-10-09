@@ -286,6 +286,28 @@ impl TaskPatch {
     }
 }
 
+/// Что частичное обновление должно обнулить (P2-T2).
+///
+/// В JSON «поле не передано» и «передано `null`» — разные вещи: первое означает
+/// «не трогать», второе — «снять значение». `TaskPatch` хранит только значения
+/// (`COALESCE` в SQL не умеет записывать NULL), поэтому решение «обнулить»
+/// приезжает отдельным флагом из DTO.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct TaskClear {
+    /// Снять описание (`description: null`).
+    pub description: bool,
+    /// Снять срок (`dueAt: null`); напоминание снимается вместе с ним —
+    /// без срока напоминания нет (ТЗ §6.1).
+    pub due_at: bool,
+}
+
+impl TaskClear {
+    /// Нечего обнулять.
+    pub fn is_empty(&self) -> bool {
+        !self.description && !self.due_at
+    }
+}
+
 /// Напоминание по умолчанию: `due_at − offset_min`; без срока — `None`.
 pub fn default_remind_at(due_at: Option<DateTime<Utc>>, offset_min: i32) -> Option<DateTime<Utc>> {
     due_at.map(|due| due - Duration::minutes(i64::from(offset_min)))

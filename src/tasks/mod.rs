@@ -17,8 +17,10 @@ pub mod repo;
 pub use domain::{
     DEFAULT_PRIORITY, DEFAULT_REMIND_OFFSET_MIN, DESCRIPTION_MAX_LEN, DUE_AT_FUTURE_WINDOW,
     DUE_AT_PAST_WINDOW, DomainError, NewTask, PRIORITY_MAX, PRIORITY_MIN, TAG_MAX_LEN,
-    TAGS_MAX_COUNT, TITLE_MAX_LEN, TITLE_MIN_LEN, Task, TaskPatch, TaskStatus, default_remind_at,
+    TAGS_MAX_COUNT, TITLE_MAX_LEN, TITLE_MIN_LEN, Task, TaskClear, TaskPatch, TaskStatus,
+    default_remind_at,
 };
 pub use repo::{
-    TaskRepoError, count_by_user, delete, get, insert, list_by_user, set_status, update,
+    MAX_LIST_LIMIT, TaskFilter, TaskRepoError, TaskSlice, count_by_user, delete, get, insert, list,
+    list_by_user, set_status, update, update_with_clear,
 };
