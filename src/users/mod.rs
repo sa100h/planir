@@ -16,5 +16,5 @@ pub mod repo;
 
 pub use repo::{
     DEFAULT_REMINDER_OFFSET_MIN, MAX_REMINDER_OFFSET_MIN, MIN_REMINDER_OFFSET_MIN, UserProfile,
-    ensure_user, get_user, update_settings,
+    ensure_user, get_user, grant_consent, update_settings,
 };

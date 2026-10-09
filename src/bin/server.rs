@@ -16,7 +16,9 @@
 //! `WEBHOOK_SECRET_TOKEN`, `WEBHOOK_PUBLIC_URL`).
 
 use std::error::Error;
+use std::sync::Arc;
 
+use plannir::bot::handlers::Dispatcher;
 use plannir::bot::webhook::{WebhookApi, WebhookSettings, is_clean};
 use plannir::config::Config;
 use plannir::db::{self, PoolConfig};
@@ -42,7 +44,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
 
     let pool = db::create_pool(config.database_url.expose(), &PoolConfig::default()).await?;
     let redis = redis::Client::open(config.redis_url.expose())?;
-    let state = AppState::new(config.clone(), pool, redis);
+    let state = build_state(&config, pool, redis);
 
     let listener = tokio::net::TcpListener::bind(config.bind_addr).await?;
     tracing::info!(addr = %listener.local_addr()?, "HTTP-сервис запущен");
@@ -73,6 +75,21 @@ async fn main() -> Result<(), Box<dyn Error>> {
 
     tracing::info!("HTTP-сервис остановлен");
     Ok(())
+}
+
+/// Состояние сервиса: с токеном бота подключаются команды (P3-T2), без токена
+/// апдейты только логируются — но принимаются и дедуплицируются одинаково.
+fn build_state(config: &Config, pool: sqlx::PgPool, redis: redis::Client) -> AppState {
+    let Some(token) = config.telegram_bot_token.clone() else {
+        tracing::warn!(
+            "бот: TELEGRAM_BOT_TOKEN не задан — команды не отвечают, апдейты только в логе"
+        );
+        return AppState::new(config.clone(), pool, redis);
+    };
+
+    let dispatcher = Dispatcher::new(pool.clone(), plannir::bot::BotApi::new(token), config);
+    tracing::info!("бот: команды включены (/start, /tasks, /settings, /calendar)");
+    AppState::with_updates(config.clone(), pool, redis, Arc::new(dispatcher))
 }
 
 /// Зарегистрировать webhook в Telegram (`setWebhook`) и показать состояние.

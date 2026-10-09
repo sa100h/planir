@@ -105,6 +105,11 @@ pub struct Config {
     #[arg(long, env = "WEBHOOK_PUBLIC_URL")]
     pub webhook_public_url: Option<String>,
 
+    /// Публичный адрес Mini App (HTTPS, без пути) — ссылки в сообщениях бота:
+    /// сама Mini App и политика обработки данных на том же хосте.
+    #[arg(long, env = "MINI_APP_URL")]
+    pub mini_app_url: Option<String>,
+
     /// Зарегистрировать webhook в Telegram при старте (`setWebhook`) и работать.
     #[arg(long, env = "REGISTER_WEBHOOK", action = clap::ArgAction::SetTrue)]
     pub register_webhook: bool,
