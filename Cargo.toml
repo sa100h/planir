@@ -16,6 +16,10 @@ path = "src/bin/server.rs"
 name = "jobs"
 path = "src/bin/jobs.rs"
 
+[[bin]]
+name = "seed"
+path = "src/bin/seed.rs"
+
 [dependencies]
 # --- §4 ТЗ: стек закреплен в декомпозиции P0-T1 ---
 teloxide = { version = "0.17", default-features = false, features = ["rustls", "rustls-native-roots", "webhooks-axum"] }

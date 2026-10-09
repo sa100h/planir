@@ -4,6 +4,7 @@
 //! без внутренних деталей и трейсбеков. Подробности (текст ошибки БД, драйвера)
 //! уходят только в лог через `tracing`.
 
+use std::collections::BTreeMap;
 use std::time::Duration;
 
 use axum::Json;
@@ -17,6 +18,15 @@ pub enum AppError {
     /// Запрос не прошёл валидацию.
     #[error("некорректный запрос: {0}")]
     BadRequest(String),
+    /// Поля сущности не прошли валидацию: 422 + карта «поле → причина» (P2-T2).
+    #[error("поля запроса отклонены валидацией")]
+    Validation {
+        /// Поля с причинами отказа — уходят клиенту в `error.fields`.
+        fields: BTreeMap<String, String>,
+    },
+    /// Конфликт состояния: например, запрещённый переход статуса задачи (P2-T2).
+    #[error("конфликт состояния: {0}")]
+    Conflict(String),
     /// Объект не найден.
     #[error("не найдено")]
     NotFound,
@@ -52,6 +62,8 @@ impl AppError {
     pub fn status(&self) -> StatusCode {
         match self {
             Self::BadRequest(_) => StatusCode::UNPROCESSABLE_ENTITY,
+            Self::Validation { .. } => StatusCode::UNPROCESSABLE_ENTITY,
+            Self::Conflict(_) => StatusCode::CONFLICT,
             Self::NotFound => StatusCode::NOT_FOUND,
             Self::Unauthorized => StatusCode::UNAUTHORIZED,
             Self::TooManyRequests { .. } => StatusCode::TOO_MANY_REQUESTS,
@@ -67,6 +79,8 @@ impl AppError {
     pub fn code(&self) -> &'static str {
         match self {
             Self::BadRequest(_) => "bad_request",
+            Self::Validation { .. } => "validation_failed",
+            Self::Conflict(_) => "conflict",
             Self::NotFound => "not_found",
             Self::Unauthorized => "unauthorized",
             Self::TooManyRequests { .. } => "too_many_requests",
@@ -82,6 +96,8 @@ impl AppError {
     fn public_message(&self) -> &'static str {
         match self {
             Self::BadRequest(_) => "запрос отклонён валидацией",
+            Self::Validation { .. } => "поля запроса отклонены валидацией",
+            Self::Conflict(_) => "конфликт состояния",
             Self::NotFound => "объект не найден",
             Self::Unauthorized => "требуется аутентификация",
             Self::TooManyRequests { .. } => "превышен лимит запросов",
@@ -96,6 +112,15 @@ impl AppError {
         match self {
             Self::Database(err) => tracing::error!(error = %err, "ошибка базы данных"),
             Self::Cache(err) => tracing::error!(error = %err, "ошибка кеша"),
+            Self::Validation { fields } => {
+                // Имена полей — можно, значения и причины (текст пользователя) — нет.
+                tracing::warn!(
+                    fields = fields.len(),
+                    field_names = ?fields.keys().collect::<Vec<_>>(),
+                    "запрос отклонён валидацией полей"
+                );
+            }
+            Self::Conflict(reason) => tracing::warn!(reason, "конфликт состояния"),
             Self::TooManyRequests { retry_after } => tracing::warn!(
                 retry_after_secs = retry_after_secs(*retry_after),
                 "превышен лимит запросов"
@@ -140,6 +165,9 @@ impl IntoResponse for AppError {
                 "message": self.public_message(),
             }
         });
+        if let Self::Validation { fields } = &self {
+            object["error"]["fields"] = json!(fields);
+        }
         if let Some(url) = self.consent_url() {
             object["error"]["consentUrl"] = json!(url);
         }
@@ -177,6 +205,30 @@ mod tests {
         let err = AppError::BadRequest("date".to_owned());
         assert_eq!(err.status(), StatusCode::UNPROCESSABLE_ENTITY);
         assert_eq!(err.code(), "bad_request");
+    }
+
+    #[test]
+    fn validation_carries_field_details_and_422() {
+        let err = AppError::Validation {
+            fields: BTreeMap::from([("title".to_owned(), "короткий".to_owned())]),
+        };
+        assert_eq!(err.status(), StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(err.code(), "validation_failed");
+        // Причина поля не попадает ни в Display, ни в публичное сообщение:
+        // наружу она уходит только структурой `error.fields`.
+        assert!(!format!("{err}").contains("короткий"));
+        assert!(!err.public_message().contains("короткий"));
+    }
+
+    #[test]
+    fn conflict_maps_to_409_without_details() {
+        let err = AppError::Conflict("недопустимый переход статуса: doing → backlog".to_owned());
+        assert_eq!(err.status(), StatusCode::CONFLICT);
+        assert_eq!(err.code(), "conflict");
+        assert!(
+            !err.public_message().contains("doing"),
+            "внутреннее состояние наружу не уходит"
+        );
     }
 
     #[test]
