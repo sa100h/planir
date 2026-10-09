@@ -61,6 +61,12 @@ impl Stand {
                 return None;
             }
         };
+        // Схема на чистой базе (как в CI) появляется только отсюда: миграции
+        // идемпотентны, на уже накатанной базе это ничего не делает.
+        if let Err(err) = plannir::db::run_migrations(&pool).await {
+            println!("пропуск: миграции не накатаны ({err})");
+            return None;
+        }
 
         let server = MockServer::start();
         let config = Config::parse_from([
