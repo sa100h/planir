@@ -11,12 +11,19 @@
 //!
 //! `updated_at` пишет приложение (`now()` в `UPDATE`) — триггеров в схеме нет.
 
+use std::collections::BTreeMap;
+
 use chrono::{DateTime, Utc};
 use sqlx::postgres::PgRow;
 use sqlx::{PgPool, Row as _};
 use uuid::Uuid;
 
-use crate::tasks::domain::{DomainError, NewTask, Task, TaskPatch, TaskStatus, default_remind_at};
+use crate::tasks::domain::{
+    DomainError, NewTask, Task, TaskClear, TaskPatch, TaskStatus, default_remind_at,
+};
+
+/// Максимальный размер страницы списка (ТЗ §6: `limit ≤ 100`).
+pub const MAX_LIST_LIMIT: i64 = 100;
 
 /// Ошибка репозитория задач: либо сбой БД, либо отказ домена.
 ///
@@ -117,6 +124,179 @@ pub async fn list_by_user(pool: &PgPool, user_id: Uuid) -> Result<Vec<Task>, Tas
     rows.iter().map(task_from_row).collect()
 }
 
+/// Страница выборки списка задач (P2-T2).
+#[derive(Debug, Clone)]
+pub struct TaskSlice {
+    /// Задачи страницы — не больше `limit`.
+    pub tasks: Vec<Task>,
+    /// Есть ли задачи после этой страницы.
+    pub has_more: bool,
+}
+
+/// Фильтры и позиция курсора для выборки списка задач (P2-T2).
+///
+/// Порядок отображения тот же, что у [`list_by_user`]: статус по цепочке,
+/// срок (без срока — в конце), приоритет, время создания, id.
+#[derive(Debug, Clone, Default)]
+pub struct TaskFilter {
+    /// Точный статус.
+    pub status: Option<TaskStatus>,
+    /// Нижняя граница срока (включительно).
+    pub due_from: Option<DateTime<Utc>>,
+    /// Верхняя граница срока (включительно).
+    pub due_to: Option<DateTime<Utc>>,
+    /// Точный приоритет.
+    pub priority: Option<i32>,
+    /// Теги: достаточно пересечения списков (PostgreSQL `&&`).
+    pub tags: Vec<String>,
+    /// Подстрока по заголовку и описанию, без учёта регистра.
+    pub q: Option<String>,
+    /// Размер страницы: клампится в `1..=`[`MAX_LIST_LIMIT`].
+    pub limit: i64,
+    /// id последней задачи предыдущей страницы (курсор).
+    pub cursor: Option<Uuid>,
+}
+
+/// Страница задач пользователя: фильтры + keyset-курсор (P2-T2).
+///
+/// Из БД читается `limit + 1` строка: лишняя отвечает на вопрос «есть ещё», не
+/// требуя второго запроса. Курсор — позиция в порядке отображения
+/// `(rank(status), COALESCE(due_at,'infinity'), priority, created_at, id)`:
+/// в отличие от `OFFSET`, вставка задач между страницами не даёт ни пропусков,
+/// ни дублей (проверяется `tests/tasks_api.rs`).
+///
+/// Курсор отсутствующий или чужой — отказ [`DomainError::Invalid`] с полем
+/// `cursor` (422): продолжать по чужой позиции нельзя, а молча начать с начала
+/// значило бы отдать клиенту дубли.
+///
+/// # Ошибки
+/// `TaskRepoError::Domain` — неизвестный курсор; `TaskRepoError::Database` — сбой БД.
+pub async fn list(
+    pool: &PgPool,
+    user_id: Uuid,
+    filter: &TaskFilter,
+) -> Result<TaskSlice, TaskRepoError> {
+    let limit = filter.limit.clamp(1, MAX_LIST_LIMIT);
+
+    let cursor = match filter.cursor {
+        Some(task_id) => match cursor_key(pool, user_id, task_id).await? {
+            Some(key) => Some(key),
+            None => {
+                return Err(DomainError::Invalid {
+                    fields: BTreeMap::from([(
+                        "cursor".to_owned(),
+                        format!("задача {task_id} не найдена среди задач пользователя"),
+                    )]),
+                }
+                .into());
+            }
+        },
+        None => None,
+    };
+    let (rank, due_key, priority_key, created_at_key, id_key) = match cursor {
+        Some(key) => (
+            Some(key.rank),
+            Some(key.due_key),
+            Some(key.priority),
+            Some(key.created_at),
+            Some(key.id),
+        ),
+        None => (None, None, None, None, None),
+    };
+    let tags = (!filter.tags.is_empty()).then(|| filter.tags.clone());
+
+    let rows = sqlx::query(
+        "SELECT id, user_id, title, description, due_at, remind_at, status, priority, tags, \
+         created_at, updated_at \
+         FROM tasks \
+         WHERE user_id = $1 \
+           AND ($2::text IS NULL OR status = $2) \
+           AND ($3::timestamptz IS NULL OR due_at >= $3) \
+           AND ($4::timestamptz IS NULL OR due_at <= $4) \
+           AND ($5::int IS NULL OR priority = $5) \
+           AND ($6::text[] IS NULL OR tags && $6) \
+           AND ($7::text IS NULL \
+                OR position(lower($7) in lower(title)) > 0 \
+                OR position(lower($7) in lower(coalesce(description, ''))) > 0) \
+           AND ($8::int IS NULL \
+                OR (array_position(ARRAY['backlog','todo','doing','done','canceled'], status), \
+                    COALESCE(due_at, 'infinity'::timestamptz), priority, created_at, id) \
+                   > ($8::int, $9::timestamptz, $10::int, $11::timestamptz, $12::uuid)) \
+         ORDER BY array_position(ARRAY['backlog','todo','doing','done','canceled'], status), \
+                  COALESCE(due_at, 'infinity'::timestamptz), priority, created_at, id \
+         LIMIT $13",
+    )
+    .bind(user_id)
+    .bind(filter.status.map(TaskStatus::as_str))
+    .bind(filter.due_from.map(to_db))
+    .bind(filter.due_to.map(to_db))
+    .bind(filter.priority)
+    .bind(tags)
+    .bind(filter.q.as_deref())
+    .bind(rank)
+    .bind(due_key)
+    .bind(priority_key)
+    .bind(created_at_key)
+    .bind(id_key)
+    .bind(limit + 1)
+    .fetch_all(pool)
+    .await?;
+
+    let mut tasks = rows
+        .iter()
+        .map(task_from_row)
+        .collect::<Result<Vec<Task>, TaskRepoError>>()?;
+    let has_more = tasks.len() as i64 > limit;
+    if has_more {
+        tasks.truncate(limit as usize);
+    }
+
+    Ok(TaskSlice { tasks, has_more })
+}
+
+/// Ключ сортировки задачи-курсора; `None` — задачи нет (или она чужая).
+async fn cursor_key(
+    pool: &PgPool,
+    user_id: Uuid,
+    task_id: Uuid,
+) -> Result<Option<CursorKey>, TaskRepoError> {
+    let row = sqlx::query(
+        "SELECT array_position(ARRAY['backlog','todo','doing','done','canceled'], status) AS rank, \
+         COALESCE(due_at, 'infinity'::timestamptz) AS due_key, priority, created_at, id \
+         FROM tasks WHERE user_id = $1 AND id = $2",
+    )
+    .bind(user_id)
+    .bind(task_id)
+    .fetch_optional(pool)
+    .await?;
+
+    let Some(row) = row else {
+        return Ok(None);
+    };
+    Ok(Some(CursorKey {
+        rank: row.try_get("rank")?,
+        due_key: row.try_get("due_key")?,
+        priority: row.try_get("priority")?,
+        created_at: row.try_get("created_at")?,
+        id: row.try_get("id")?,
+    }))
+}
+
+/// Ключ сортировки, по которому продолжается выборка (позиция курсора).
+#[derive(Debug, Clone, Copy)]
+struct CursorKey {
+    /// Позиция статуса в цепочке.
+    rank: i32,
+    /// Срок; у задач без срока — `infinity` (они идут в конце).
+    due_key: DateTime<Utc>,
+    /// Приоритет.
+    priority: i32,
+    /// Время создания.
+    created_at: DateTime<Utc>,
+    /// id (последний различающий ключ — гарантия отсутствия дублей).
+    id: Uuid,
+}
+
 /// Частично обновить задачу: `None` — поле не трогаем.
 ///
 /// Семантика `remind_at` при обновлении: явное значение из патча важнее
@@ -125,9 +305,7 @@ pub async fn list_by_user(pool: &PgPool, user_id: Uuid) -> Result<Vec<Task>, Tas
 /// create/update with `due_at`»). Если не меняется ни то, ни другое —
 /// напоминание остаётся прежним.
 ///
-/// Переход статуса проверяется машиной [`TaskStatus::can_move_to`]; проверка и
-/// запись разделены условием `status = $9` (compare-and-set), поэтому
-/// параллельное изменение статуса не может протащить запрещённый переход.
+/// Обнуление полей — через [`TaskClear`]: см. [`update_with_clear`].
 ///
 /// # Ошибки
 /// `TaskRepoError::Domain` — запрещённый переход или неизвестный статус в БД;
@@ -137,6 +315,38 @@ pub async fn update(
     user_id: Uuid,
     task_id: Uuid,
     patch: &TaskPatch,
+    remind_offset_min: i32,
+) -> Result<Option<Task>, TaskRepoError> {
+    update_with_clear(
+        pool,
+        user_id,
+        task_id,
+        patch,
+        &TaskClear::default(),
+        remind_offset_min,
+    )
+    .await
+}
+
+/// Частично обновить задачу, при необходимости обнуляя поля (P2-T2).
+///
+/// `clear.description` пишет `description = NULL`, `clear.due_at` — `due_at =
+/// NULL` вместе с `remind_at` (без срока напоминания нет). Остальные поля —
+/// как в [`update`].
+///
+/// Переход статуса проверяется машиной [`TaskStatus::can_move_to`]; проверка и
+/// запись разделены условием `status = $12` (compare-and-set), поэтому
+/// параллельное изменение статуса не может протащить запрещённый переход.
+///
+/// # Ошибки
+/// `TaskRepoError::Domain` — запрещённый переход или неизвестный статус в БД;
+/// `TaskRepoError::Database` — сбой БД. Чужая/несуществующая задача — `Ok(None)`.
+pub async fn update_with_clear(
+    pool: &PgPool,
+    user_id: Uuid,
+    task_id: Uuid,
+    patch: &TaskPatch,
+    clear: &TaskClear,
     remind_offset_min: i32,
 ) -> Result<Option<Task>, TaskRepoError> {
     let Some(current) = get(pool, user_id, task_id).await? else {
@@ -162,21 +372,23 @@ pub async fn update(
     let row = sqlx::query(
         "UPDATE tasks SET \
          title = COALESCE($3, title), \
-         description = COALESCE($4, description), \
-         due_at = COALESCE($5, due_at), \
-         remind_at = COALESCE($6, remind_at), \
-         priority = COALESCE($7, priority), \
-         tags = COALESCE($8, tags), \
-         status = COALESCE($9, status), \
+         description = CASE WHEN $4 THEN NULL ELSE COALESCE($5, description) END, \
+         due_at = CASE WHEN $6 THEN NULL ELSE COALESCE($7, due_at) END, \
+         remind_at = CASE WHEN $6 THEN NULL ELSE COALESCE($8, remind_at) END, \
+         priority = COALESCE($9, priority), \
+         tags = COALESCE($10, tags), \
+         status = COALESCE($11, status), \
          updated_at = now() \
-         WHERE user_id = $1 AND id = $2 AND status = $10 \
+         WHERE user_id = $1 AND id = $2 AND status = $12 \
          RETURNING id, user_id, title, description, due_at, remind_at, status, priority, tags, \
          created_at, updated_at",
     )
     .bind(user_id)
     .bind(task_id)
     .bind(patch.title.as_deref())
+    .bind(clear.description)
     .bind(patch.description.as_deref())
+    .bind(clear.due_at)
     .bind(patch.due_at.map(to_db))
     .bind(remind_at.map(to_db))
     .bind(patch.priority)
