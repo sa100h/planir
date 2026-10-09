@@ -5,3 +5,4 @@
 //! `/healthz`/`/readyz` и middleware.
 
 pub mod me;
+pub mod tasks;

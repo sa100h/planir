@@ -1,0 +1,363 @@
+//! P2-T2 · маршруты задач для Mini App.
+//!
+//! - `GET    /api/v1/tasks` — страница задач: фильтры `status`, `dueFrom`,
+//!   `dueTo`, `priority`, `tags` (через запятую), `q`, `limit` (1..=100),
+//!   `cursor`; ответ `{tasks, cursor, hasMore}`.
+//! - `POST   /api/v1/tasks` — создание; 201 + задача.
+//! - `GET    /api/v1/tasks/{id}` — задача; чужая/несуществующая → 404.
+//! - `PUT    /api/v1/tasks/{id}` — частичное обновление; `null` в
+//!   `description`/`dueAt` снимает значение.
+//! - `PATCH  /api/v1/tasks/{id}/status` — смена статуса по машине переходов.
+//! - `DELETE /api/v1/tasks/{id}` — удаление; 204.
+//!
+//! Все маршруты закрыты extractor'ом [`AuthUser`] (P1-T1): без валидного
+//! `x-telegram-init-data` — 401, до обращения к БД. Пользователь обязан дать
+//! согласие на обработку ПДн (§3 ТЗ): без согласия — 403 со ссылкой на
+//! политику, как в `routes::me`.
+//!
+//! Изоляция пользователей — на уровне данных: каждый запрос репозитория
+//! фильтруется по `user_id`, поэтому чужая задача неотличима от
+//! несуществующей (404), а не отдаётся с 403 (иначе по коду ответа можно
+//! перебирать чужие id).
+//!
+//! Ограничения и отложенные решения:
+//! - лимит запросов (P1-T3) к группе не подключён: `subject_of` middleware
+//!   берёт `uid` из расширений запроса, а их кладёт групповая auth-обёртка,
+//!   которой пока нет — сейчас субъектом стал бы `anon:{ip}`, то есть квота
+//!   считалась бы на прокси, а не на пользователя. Подключение — вместе с
+//!   групповой валидацией `initData` (P3-T2/P4-T2);
+//! - задачи на календарь (`calendar.sync`) при удалении не ставим: очереди
+//!   jobs (P4-T1) и календаря (P5) ещё нет.
+
+use axum::Json;
+use axum::Router;
+use axum::extract::{Path, Query, State};
+use axum::http::StatusCode;
+use axum::routing::{get, patch};
+use chrono::Utc;
+use uuid::Uuid;
+
+use crate::auth::AuthUser;
+use crate::error::AppError;
+use crate::http::dto::task::{
+    CreateTaskRequest, StatusChangeRequest, TaskListQuery, TaskListResponse, UpdateTaskRequest,
+};
+use crate::state::AppState;
+use crate::tasks::domain::{DomainError, Task};
+use crate::tasks::repo::{self, TaskRepoError};
+use crate::users::repo::UserProfile;
+
+/// Группа маршрутов задач (P2-T2).
+pub fn router() -> Router<AppState> {
+    Router::new()
+        .route("/api/v1/tasks", get(list_tasks).post(create_task))
+        .route(
+            "/api/v1/tasks/{id}",
+            get(get_task).put(update_task).delete(delete_task),
+        )
+        .route("/api/v1/tasks/{id}/status", patch(change_status))
+}
+
+/// `GET /api/v1/tasks` — страница задач с фильтрами и курсором.
+///
+/// # Ошибки
+/// `AppError::Forbidden` — нет согласия (403); `AppError::Validation` —
+/// недопустимый параметр (422); `AppError::Database` — сбой БД (500).
+async fn list_tasks(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Query(query): Query<TaskListQuery>,
+) -> Result<Json<TaskListResponse>, AppError> {
+    let profile = consented_profile(&state, &user).await?;
+    let filter = query.parse()?;
+    let slice = repo::list(state.pool(), profile.id, &filter)
+        .await
+        .map_err(task_error)?;
+    Ok(Json(TaskListResponse::new(slice)))
+}
+
+/// `POST /api/v1/tasks` — создать задачу.
+///
+/// # Ошибки
+/// `AppError::Forbidden` — нет согласия (403); `AppError::Validation` — поля
+/// не прошли проверку (422 с причинами); `AppError::Database` — сбой БД (500).
+async fn create_task(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Json(body): Json<CreateTaskRequest>,
+) -> Result<(StatusCode, Json<Task>), AppError> {
+    let profile = consented_profile(&state, &user).await?;
+    let new_task = body.into_new_task();
+    new_task.validate_at(Utc::now()).map_err(domain_error)?;
+
+    let task = repo::insert(
+        state.pool(),
+        profile.id,
+        &new_task,
+        profile.reminder_offset_min,
+    )
+    .await
+    .map_err(task_error)?;
+    Ok((StatusCode::CREATED, Json(task)))
+}
+
+/// `GET /api/v1/tasks/{id}` — задача пользователя.
+///
+/// # Ошибки
+/// `AppError::Forbidden` — нет согласия (403); `AppError::Validation` — id не
+/// UUID (422); `AppError::NotFound` — задачи нет или она чужая (404).
+async fn get_task(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Path(id): Path<String>,
+) -> Result<Json<Task>, AppError> {
+    let profile = consented_profile(&state, &user).await?;
+    let task_id = parse_task_id(&id)?;
+    let task = repo::get(state.pool(), profile.id, task_id)
+        .await
+        .map_err(task_error)?
+        .ok_or(AppError::NotFound)?;
+    Ok(Json(task))
+}
+
+/// `PUT /api/v1/tasks/{id}` — частичное обновление.
+///
+/// Пустое тело (`{}`) — валидный no-op: возвращается текущая задача, `updated_at`
+/// не двигается (без этого «случайный PUT» менял бы метку изменения).
+///
+/// # Ошибки
+/// `AppError::Forbidden` — нет согласия (403); `AppError::Validation` — id или
+/// поля (422 с причинами); `AppError::NotFound` — задачи нет или она чужая
+/// (404); `AppError::Conflict` — запрещённый переход статуса (409).
+async fn update_task(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Path(id): Path<String>,
+    Json(body): Json<UpdateTaskRequest>,
+) -> Result<Json<Task>, AppError> {
+    let profile = consented_profile(&state, &user).await?;
+    let task_id = parse_task_id(&id)?;
+    let (patch, clear) = body.into_change();
+    patch.validate_at(Utc::now()).map_err(domain_error)?;
+
+    if patch.is_empty() && clear.is_empty() {
+        let task = repo::get(state.pool(), profile.id, task_id)
+            .await
+            .map_err(task_error)?
+            .ok_or(AppError::NotFound)?;
+        return Ok(Json(task));
+    }
+
+    let task = repo::update_with_clear(
+        state.pool(),
+        profile.id,
+        task_id,
+        &patch,
+        &clear,
+        profile.reminder_offset_min,
+    )
+    .await
+    .map_err(task_error)?
+    .ok_or(AppError::NotFound)?;
+    Ok(Json(task))
+}
+
+/// `PATCH /api/v1/tasks/{id}/status` — смена статуса.
+///
+/// # Ошибки
+/// `AppError::Forbidden` — нет согласия (403); `AppError::Validation` — id или
+/// неизвестный статус (422); `AppError::NotFound` — задачи нет или она чужая
+/// (404); `AppError::Conflict` — переход запрещён машиной статусов (409).
+async fn change_status(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Path(id): Path<String>,
+    Json(body): Json<StatusChangeRequest>,
+) -> Result<Json<Task>, AppError> {
+    let profile = consented_profile(&state, &user).await?;
+    let task_id = parse_task_id(&id)?;
+    let task = repo::set_status(state.pool(), profile.id, task_id, body.status)
+        .await
+        .map_err(task_error)?
+        .ok_or(AppError::NotFound)?;
+    Ok(Json(task))
+}
+
+/// `DELETE /api/v1/tasks/{id}` — удалить задачу.
+///
+/// # Ошибки
+/// `AppError::Forbidden` — нет согласия (403); `AppError::Validation` — id не
+/// UUID (422); `AppError::NotFound` — задачи нет или она чужая (404).
+async fn delete_task(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Path(id): Path<String>,
+) -> Result<StatusCode, AppError> {
+    let profile = consented_profile(&state, &user).await?;
+    let task_id = parse_task_id(&id)?;
+    let deleted = repo::delete(state.pool(), profile.id, task_id)
+        .await
+        .map_err(task_error)?;
+    if !deleted {
+        return Err(AppError::NotFound);
+    }
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// Профиль пользователя с проверкой согласия (bootstrap + 403 без согласия).
+///
+/// Повторяет `routes::me::require_consent`: без согласия задачи не читаются и
+/// не меняются, ответ содержит ссылку на политику (`AppError::Forbidden`).
+///
+/// # Ошибки
+/// `AppError::Forbidden` — согласия нет; `AppError::Database` — сбой БД.
+async fn consented_profile(state: &AppState, user: &AuthUser) -> Result<UserProfile, AppError> {
+    let profile = crate::users::repo::ensure_user(state.pool(), user.id).await?;
+    if profile.has_consent() {
+        return Ok(profile);
+    }
+    Err(AppError::Forbidden(
+        "согласие на обработку ПДн не дано".to_owned(),
+    ))
+}
+
+/// Разобрать id задачи из пути.
+///
+/// # Ошибки
+/// `AppError::Validation` — не UUID (422): это не «объект не найден», а
+/// неверный параметр пути, и клиенту полезнее увидеть причину.
+fn parse_task_id(raw: &str) -> Result<Uuid, AppError> {
+    Uuid::parse_str(raw).map_err(|_| AppError::Validation {
+        fields: std::collections::BTreeMap::from([(
+            "id".to_owned(),
+            format!("ожидается UUID задачи, получено {raw:?}"),
+        )]),
+    })
+}
+
+/// Отобразить отказ домена в HTTP-ответ.
+///
+/// Ключи карты полей приводятся к camelCase контракта (`due_at` → `dueAt`):
+/// клиент подставляет их прямо в форму, не зная имён полей домена.
+fn domain_error(error: DomainError) -> AppError {
+    match error {
+        DomainError::Invalid { fields } => AppError::Validation {
+            fields: fields
+                .into_iter()
+                .map(|(field, reason)| (json_field_name(&field), reason))
+                .collect(),
+        },
+        DomainError::BadTransition { from, to } => {
+            AppError::Conflict(format!("недопустимый переход статуса: {from} → {to}"))
+        }
+        DomainError::UnknownStatus(status) => {
+            tracing::error!(status, "в БД статус задачи вне домена");
+            AppError::Internal
+        }
+    }
+}
+
+/// Имя поля домена (`due_at`) в имя поля контракта (`dueAt`).
+fn json_field_name(field: &str) -> String {
+    let mut out = String::with_capacity(field.len());
+    let mut uppercase_next = false;
+    for symbol in field.chars() {
+        if symbol == '_' {
+            uppercase_next = true;
+            continue;
+        }
+        if uppercase_next {
+            out.extend(symbol.to_uppercase());
+            uppercase_next = false;
+        } else {
+            out.push(symbol);
+        }
+    }
+    out
+}
+
+/// Отобразить ошибку слоя задач в HTTP-ответ: `Domain` → 422/409/500,
+/// `Database` → 500 без внутренних деталей.
+fn task_error(error: TaskRepoError) -> AppError {
+    match error {
+        TaskRepoError::Database(err) => AppError::Database(err),
+        TaskRepoError::Domain(err) => domain_error(err),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn task_id_must_be_uuid() {
+        let id = Uuid::new_v4();
+        assert_eq!(
+            parse_task_id(&id.to_string()).expect("UUID разбирается"),
+            id
+        );
+
+        let error = parse_task_id("42").expect_err("не UUID обязан отклоняться");
+        assert_eq!(error.status(), StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(error.code(), "validation_failed");
+    }
+
+    #[test]
+    fn invalid_fields_map_to_422_with_details() {
+        let error = domain_error(DomainError::Invalid {
+            fields: std::collections::BTreeMap::from([
+                ("title".to_owned(), "короткий".to_owned()),
+                ("due_at".to_owned(), "слишком далеко".to_owned()),
+            ]),
+        });
+        let AppError::Validation { fields } = &error else {
+            panic!("ожидался Validation, получено {error:?}");
+        };
+        assert_eq!(error.status(), StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(error.code(), "validation_failed");
+        assert!(fields.contains_key("title"));
+        assert!(
+            fields.contains_key("dueAt"),
+            "ключи полей — как в контракте JSON: {fields:?}"
+        );
+    }
+
+    #[test]
+    fn field_names_are_converted_to_camel_case() {
+        assert_eq!(json_field_name("title"), "title");
+        assert_eq!(json_field_name("due_at"), "dueAt");
+        assert_eq!(json_field_name("remind_at"), "remindAt");
+        assert_eq!(json_field_name("user_id"), "userId");
+        assert_eq!(json_field_name(""), "");
+    }
+
+    #[test]
+    fn bad_transition_maps_to_409() {
+        let error = domain_error(DomainError::BadTransition {
+            from: crate::tasks::domain::TaskStatus::Doing,
+            to: crate::tasks::domain::TaskStatus::Backlog,
+        });
+        assert_eq!(error.status(), StatusCode::CONFLICT);
+        assert_eq!(error.code(), "conflict");
+        // Причина остаётся в логе (Display), а клиенту уходит только общее
+        // сообщение — проверено в `error::tests::conflict_maps_to_409_without_details`.
+        assert!(
+            error.to_string().contains("doing"),
+            "в логе причина нужна: {error}"
+        );
+    }
+
+    #[test]
+    fn unknown_status_in_database_is_internal() {
+        let error = domain_error(DomainError::UnknownStatus("archived".to_owned()));
+        assert_eq!(error.status(), StatusCode::INTERNAL_SERVER_ERROR);
+        assert_eq!(error.code(), "internal_error");
+    }
+
+    #[test]
+    fn database_failure_maps_to_500() {
+        let error = task_error(TaskRepoError::Database(sqlx::Error::RowNotFound));
+        assert_eq!(error.status(), StatusCode::INTERNAL_SERVER_ERROR);
+        assert_eq!(error.code(), "database_error");
+    }
+}

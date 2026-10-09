@@ -2,14 +2,19 @@
 //!
 //! Бизнес-route-ы (Mini App API, webhook) добавляются в P1/P3/P4. Здесь каркас
 //! (`/healthz`, `/readyz`) плюс группы маршрутов из `src/http/routes/`:
-//! `routes::me` — профиль пользователя (P1-T2).
+//! `routes::me` — профиль пользователя (P1-T2), `routes::tasks` — задачи
+//! (P2-T2). Формы запросов/ответов живут в `src/http/dto/`, чтобы контракт JSON
+//! не растворялся в обработчиках.
 //!
 //! Порядок: группы маршрутов подключаются ДО `.layer(...)`, поэтому
 //! request-id, трейсинг и лимит тела действуют и на них (axum применяет слой
 //! только к маршрутам, добавленным раньше вызова). Лимит запросов (P1-T3) тут
 //! намеренно не подключается: `/healthz` и `/readyz` лимитировать нельзя, а
-//! бизнес-группы со своим scope появляются в P2-T2/P3-T2.
+//! бизнес-группам нужна групповая валидация `initData`, иначе субъектом лимита
+//! становится адрес прокси, а не пользователь (решение зафиксировано в отчёте
+//! `docs/tasks/P2-T2.md`).
 
+pub mod dto;
 pub mod middleware;
 pub mod routes;
 
@@ -34,6 +39,7 @@ pub fn router(state: AppState) -> Router {
         .route("/healthz", get(healthz))
         .route("/readyz", get(readyz))
         .merge(routes::me::router())
+        .merge(routes::tasks::router())
         .layer(axum::middleware::from_fn(
             middleware::request_id::request_id,
         ))
