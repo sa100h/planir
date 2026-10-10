@@ -44,7 +44,7 @@ async fn live_redis() -> Option<(Client, MultiplexedConnection)> {
         );
         return None;
     }
-    let Ok(mut conn) = client.get_multiplexed_async_connection().await else {
+    let Ok(conn) = client.get_multiplexed_async_connection().await else {
         eprintln!("[пропуск] не удалось соединиться с Redis");
         return None;
     };
@@ -64,12 +64,14 @@ async fn redis_is_alive(client: &Client) -> bool {
 
 /// Уникальный chat_id из UUID.
 fn unique_chat_id() -> i64 {
-    Uuid::new_v4().as_u64() as i64
+    let b = Uuid::new_v4().into_bytes();
+    i64::from_le_bytes([b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7]])
 }
 
-/// Уникальный user_id из UUID (перестановка байт — другая метка, чем chat_id).
+/// Уникальный user_id из UUID (другая половина байт — отдельная метка).
 fn unique_user_id() -> i64 {
-    Uuid::new_v4().to_u128().to_le_bytes()[0..8].try_into().unwrap() as i64
+    let b = Uuid::new_v4().into_bytes();
+    i64::from_le_bytes([b[8], b[9], b[10], b[11], b[12], b[13], b[14], b[15]])
 }
 
 /// Очистить ключи лимитера по маске `send*` (SCAN → DEL) — жить они должны
@@ -378,7 +380,7 @@ async fn check_and_reserve_errors_on_unreachable_redis() -> Result<(), Box<dyn E
 // ── Доменные детали ────────────────────────────────────────────────────────
 
 /// Имена областей — нижний регистр (годятся для ключей и логов).
-#[tokio::test]
+#[test]
 fn scope_str_is_lowercase() {
     assert_eq!(LimitScope::Chat.as_str(), "chat");
     assert_eq!(LimitScope::User.as_str(), "user");
