@@ -510,12 +510,14 @@ mod tests {
             &'a self,
             chat_id: i64,
             text: &'a str,
-        ) -> impl std::future::Future<Output = Result<(), SendFailure>> + Send + 'a {
-            async move {
-                let outcome = self.outcomes.lock().unwrap().remove(0);
-                self.sent.lock().unwrap().push((chat_id, text.to_owned()));
+        ) -> Box<dyn std::future::Future<Output = Result<(), SendFailure>> + Send + 'a> {
+            let out = (self.outcomes.clone(), self.sent.clone(), chat_id, text.to_owned());
+            Box::pin(async move {
+                let (mut outcomes, sent, chat_id, text) = out;
+                let outcome = outcomes.lock().unwrap().remove(0);
+                sent.lock().unwrap().push((chat_id, text));
                 outcome
-            }
+            })
         }
     }
 
