@@ -314,14 +314,22 @@ local function pause(key, used, limit, win)
   return nil
 end
 
-local best = 0
+-- Минимум по ЗАНЯТЫМ окнам. Начинать с нуля нельзя: при `best = 0` сравнение
+-- `r < best` для любого r > 0 не выполняется, и функция возвращала 0 всегда —
+-- очередь получала «жди 0 мс» при закрытом окне и теряла сообщение (измерено).
+local best = -1
 if allowed == 0 then
-  local r = pause(chat_key, chat_used, chat_limit, chat_win)
-  if r ~= nil then best = r end
-  r = pause(user_key, user_used, user_limit, user_win)
-  if r ~= nil and r < best then best = r end
-  r = pause(global_key, global_used, global_limit, global_win)
-  if r ~= nil and r < best then best = r end
+  local function consider(r)
+    if r ~= nil and (best < 0 or r < best) then
+      best = r
+    end
+  end
+  consider(pause(chat_key, chat_used, chat_limit, chat_win))
+  consider(pause(user_key, user_used, user_limit, user_win))
+  consider(pause(global_key, global_used, global_limit, global_win))
+end
+if best < 0 then
+  best = 0
 end
 
 return {allowed, best}
@@ -366,14 +374,22 @@ local function pause(key, used, limit, win)
   return nil
 end
 
-local best = 0
+-- Минимум по ЗАНЯТЫМ окнам. Начинать с нуля нельзя: при `best = 0` сравнение
+-- `r < best` для любого r > 0 не выполняется, и функция возвращала 0 всегда —
+-- очередь получала «жди 0 мс» при закрытом окне и теряла сообщение (измерено).
+local best = -1
 if allowed == 0 then
-  local r = pause(chat_key, chat_used, chat_limit, chat_win)
-  if r ~= nil then best = r end
-  r = pause(user_key, user_used, user_limit, user_win)
-  if r ~= nil and r < best then best = r end
-  r = pause(global_key, global_used, global_limit, global_win)
-  if r ~= nil and r < best then best = r end
+  local function consider(r)
+    if r ~= nil and (best < 0 or r < best) then
+      best = r
+    end
+  end
+  consider(pause(chat_key, chat_used, chat_limit, chat_win))
+  consider(pause(user_key, user_used, user_limit, user_win))
+  consider(pause(global_key, global_used, global_limit, global_win))
+end
+if best < 0 then
+  best = 0
 end
 
 return {allowed, best}
