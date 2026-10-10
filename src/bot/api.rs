@@ -11,6 +11,8 @@
 //! (`таймаут`, `нет соединения`, …) без URL — `reqwest::Error` в тексте несёт
 //! полный адрес вместе с токеном.
 
+use std::time::Duration;
+
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
@@ -31,6 +33,15 @@ struct ApiResponse<T> {
     description: Option<String>,
 }
 
+/// Отказ отправки, значимый для очереди (P3-T3b).
+#[derive(Debug)]
+pub enum SendFailure {
+    /// Telegram ответил 429: ждать не меньше указанного `retry_after`.
+    RateLimited { retry_after: Duration },
+    /// Прочее: транспорт, ok=false без 429, битый ответ.
+    Other(AppError),
+}
+
 /// Клиент методов Bot API.
 pub struct BotApi {
     http: reqwest::Client,
@@ -39,12 +50,12 @@ pub struct BotApi {
 }
 
 impl BotApi {
-    /// Клиент к продакшен-Bot API.
+    /// Клиент к_prodукшн-Bot API.
     pub fn new(token: Secret) -> Self {
         Self::with_base(token, DEFAULT_API_BASE)
     }
 
-    /// Клиент к произвольному адресу (испытания — mock-сервер).
+    /// Клиент к произвольному адресу (испания — mock-сервер).
     pub fn with_base(token: Secret, base: impl Into<String>) -> Self {
         Self {
             http: reqwest::Client::new(),
@@ -77,13 +88,13 @@ impl BotApi {
 
     /// `getWebhookInfo`: состояние webhook-а на стороне Telegram.
     ///
-    /// Используется для exit-критерия этапа («`getWebhookInfo` чист»): см.
+    /// Используется для exit-критерия этапа (`getWebhookInfo чист`): см.
     /// [`crate::bot::webhook::is_clean`].
     pub async fn get_webhook_info(&self) -> Result<WebhookInfo, AppError> {
         self.call("getWebhookInfo", None).await
     }
 
-    /// `sendMessage`: текст ответа и, если нужно, инлайн-клавиатура (P3-T2).
+    /// `sendMessage`: текст ответа и, если нужно, инлайн-клаватура (P3-T2).
     ///
     /// Превью ссылок выключено: в списках задач и подсказках ссылки не должны
     /// разворачиваться в простыню.
@@ -93,6 +104,30 @@ impl BotApi {
         text: &str,
         keyboard: Option<&InlineKeyboardMarkup>,
     ) -> Result<(), AppError> {
+        let payload = Self::message_payload(chat_id, text, keyboard)?;
+        let _: Value = self.call("sendMessage", Some(payload)).await?;
+        Ok(())
+    }
+
+    /// `sendMessage`, но `429` возвращается отдельным случаем с `retry_after`,
+    чтобы очередь (P3-T3b) могла подождать окно и повторить.
+    pub async fn send_message_with_limit(
+        &self,
+        chat_id: i64,
+        text: &str,
+        keyboard: Option<&InlineKeyboardMarkup>,
+    ) -> Result<(), SendFailure> {
+        let payload = Self::message_payload(chat_id, text, keyboard).map_err(SendFailure::Other)?;
+        self.call_detailed("sendMessage", Some(payload)).await?;
+        Ok(())
+    }
+
+    /// Текст запроса `sendMessage`: ответ и, если нужно, инлайн-клаватура.
+    fn message_payload(
+        chat_id: i64,
+        text: &str,
+        keyboard: Option<&InlineKeyboardMarkup>,
+    ) -> Result<Value, AppError> {
         let mut payload = json!({
             "chat_id": chat_id,
             "text": text,
@@ -104,12 +139,11 @@ impl BotApi {
                 AppError::Internal
             })?;
         }
-        let _: Value = self.call("sendMessage", Some(payload)).await?;
-        Ok(())
+        Ok(payload)
     }
 
     /// `editMessageText`: обновить уже отправленное сообщение (например, список
-    /// задач после смены статуса) вместе с клавиатурой.
+    /// задач после смены статуса) вместе с клаваттурой.
     pub async fn edit_message_text(
         &self,
         chat_id: i64,
@@ -168,7 +202,7 @@ impl BotApi {
         };
 
         let response = request.send().await.map_err(|err| {
-            // `reqwest::Error` печатает URL вместе с токеном — логируем только
+            // `reqwest::Error`ечатает URL вместе с токеном — логируем только
             // классификацию ошибки и код ответа.
             tracing::error!(
                 method,
@@ -204,6 +238,152 @@ impl BotApi {
             AppError::Internal
         })
     }
+
+    /// `send_message`, но `429` (rate-limit) возвращается отдельным случаем с
+    /// `retry_after`, чтобы очередь (P3-T3b) могла подождать окно и повторить.
+    ///
+    /// Пауза читается из `parameters.retry_after` (и в теле с `ok=false`, и в
+    /// HTTP-429-ответе), иначе из заголовка `Retry-After`, иначе по умолчанию —
+    /// 1 с; больше 600 с — обрезаем с записью в лог (СЗ §7). Поведение `call`
+    /// и существующих вызовов `send_message` не меняется.
+    async fn call_detailed<T: DeserializeOwned>(
+        &self,
+        method: &str,
+        payload: Option<Value>,
+    ) -> Result<T, SendFailure> {
+        let url = format!("{}/bot{}/{}", self.base, self.token.expose(), method);
+        let request = match payload {
+            Some(payload) => self.http.post(url).json(&payload),
+            None => self.http.get(url),
+        };
+
+        let response = request.send().await.map_err(|err| {
+            // `reqwest::Error`ечатает URL вместе с токеном — логируем только
+            // классификацию ошибки и код ответа.
+            tracing::error!(
+                method,
+                kind = transport_kind(&err),
+                status = err.status().map(|status| status.as_u16()),
+                "bot api: запрос не выполнен"
+            );
+            SendFailure::Other(AppError::Internal)
+        })?;
+
+        let status = response.status();
+        let retry_header = response
+            .headers()
+            .get(reqwest::header::RETRY_AFTER)
+            .and_then(|value| value.to_str().ok())
+            .and_then(|raw| raw.trim().parse::<u64>().ok());
+
+        // Тело читаем один раз и переиспользуем в обеих ветках разбора.
+        let body = response
+            .text()
+            .await
+            .map_err(|_| SendFailure::Other({
+                tracing::error!(method, "bot api: ответ не разбирается");
+                AppError::Internal
+            }))?;
+
+        if !status.is_success() {
+            tracing::error!(method, status = status.as_u16(), "bot api: ответ с ошибкой");
+            if status.as_u16() == 429 {
+                return Err(SendFailure::RateLimited {
+                    retry_after: retry_after_secs(&body, retry_header),
+                });
+            }
+            return Err(SendFailure::Other(AppError::Internal));
+        }
+
+        let parsed: ApiResponse<T> = serde_json::from_str(&body).map_err(|_| {
+            tracing::error!(method, "bot api: ответ не разбирается");
+            SendFailure::Other(AppError::Internal)
+        })?;
+
+        if !parsed.ok {
+            // При статусе 200 Telegram иногда присылает ok=false с error_code:429.
+            if ApiErrorHints::parse(&body).error_code == Some(429) {
+                tracing::error!(
+                    method,
+                    description = parsed.description.as_deref().unwrap_or("без описания"),
+                    "bot api: метод вернул ok=false"
+                );
+                return Err(SendFailure::RateLimited {
+                    retry_after: retry_after_secs(&body, retry_header),
+                });
+            }
+            tracing::error!(
+                method,
+                description = parsed.description.as_deref().unwrap_or("без описания"),
+                "bot api: метод вернул ok=false"
+            );
+            return Err(SendFailure::Other(AppError::Internal));
+        }
+
+        parsed.result.ok_or_else(|| {
+            tracing::error!(method, "bot api: в ответе нет result");
+            SendFailure::Other(AppError::Internal)
+        })
+    }
+}
+
+/// Отказ отправки, значимый для очереди (P3-T3b).
+#[derive(Debug)]
+pub enum SendFailure {
+    /// Telegram ответил 429: ждать не меньше указанного `retry_after`.
+    RateLimited { retry_after: Duration },
+    /// Прочее: транспорт, ok=false без 429, битый ответ.
+    Other(AppError),
+}
+
+/// Подсказки из тела ошибка Bot API, нужные для определения retry_after.
+#[derive(Debug, Default, Deserialize)]
+#[allow(dead_code)]
+struct ApiErrorHints {
+    error_code: Option<u64>,
+    #[serde(default)]
+    parameters: RetryAfterParameters,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[allow(dead_code)]
+struct RetryAfterParameters {
+    retry_after: Option<u64>,
+}
+
+impl ApiErrorHints {
+    /// Разобрать тело ответа, если это валидный JSON-объект, иначе пустые подсказки.
+    fn parse(body: &str) -> Self {
+        serde_json::from_str(body).unwrap_or_default()
+    }
+}
+
+/// Пауза перед повтором после 429: `parameters.retry_after` → секунды, иначе
+/// заголовок `Retry-After`, иначе 1 с; больше 600 с — обрезаем с записью в лог.
+fn retry_after_secs(body: &str, retry_header: Option<u64>) -> Duration {
+    if let Ok(hints) = serde_json::from_str::<ApiErrorHints>(body) {
+        if let Some(secs) = hints.parameters.retry_after {
+            return clamp_retry(Duration::from_secs(secs));
+        }
+    }
+    if let Some(secs) = retry_header {
+        return clamp_retry(Duration::from_secs(secs));
+    }
+    Duration::from_secs(1)
+}
+
+/// Обрезать `retry_after` до 600 с, сообщив в лог о clavesike превышения.
+fn clamp_retry(duration: Duration) -> Duration {
+    const MAX_RETRY_AFTER: Duration = Duration::from_secs(600);
+    if duration > MAX_RETRY_AFTER {
+        tracing::warn!(
+            retry_after_secs = duration.as_secs(),
+            "retry_after > 600 с — обрезаем до 600 с"
+        );
+        MAX_RETRY_AFTER
+    } else {
+        duration
+    }
 }
 
 /// Классификация ошибки транспорта без URL (в котором лежит токен бота).
@@ -229,7 +409,7 @@ mod tests {
     async fn transport_error_is_classified_without_leaking_url() {
         // Порт 1 закрыт: соединение не устанавливается. Берём настоящую ошибку
         // транспорта и проверяем, что классификация короткая и не несёт ни
-        // адреса, ни токена бота (ТЗ §12: в логах секретов нет).
+        // адреса, ни токена бота (СЗ §12: в логах секретов нет).
         let err = reqwest::Client::new()
             .get("http://127.0.0.1:1/bot123456:TEST-FIXTURE-TOKEN/getWebhookInfo")
             .send()
@@ -240,7 +420,7 @@ mod tests {
         // а классификация.
         assert!(
             err.to_string().contains("TEST-FIXTURE-TOKEN"),
-            "предпосылка испытания: reqwest печатает URL с токеном"
+            "предпосылка испытания: reqwestечатает URL с токеном"
         );
 
         let kind = transport_kind(&err);
@@ -299,5 +479,72 @@ mod tests {
             api.send_message(1, "текст", None).await.is_err(),
             "ok=false обязан стать ошибкой"
         );
+    }
+
+    #[tokio::test]
+    async fn send_message_with_limit_reports_429_with_retry_after() {
+        let server = httpmock::MockServer::start();
+        let mock = server.mock(|when, then| {
+            when.method(httpmock::Method::POST)
+                .path("/bot123456:TEST-FIXTURE-TOKEN/sendMessage");
+            then.status(429).json_body(json!({
+                "ok": false,
+                "error_code": 429,
+                "parameters": { "retry_after": 1 },
+                "description": "Too many requests"
+            }));
+        });
+
+        let api = BotApi::with_base(Secret::new("123456:TEST-FIXTURE-TOKEN"), server.base_url());
+        match api.send_message_with_limit(42, "тест", None).await {
+            Err(SendFailure::RateLimited { retry_after }) => {
+                assert_eq!(retry_after, Duration::from_secs(1));
+            }
+            other => panic!("429 должен стать RateLimited, получили {other:?}"),
+        }
+        mock.assert();
+    }
+
+    #[tokio::test]
+    async fn send_message_with_limit_non_429_becomes_other() {
+        let server = httpmock::MockServer::start();
+        let mock = server.mock(|when, then| {
+            when.method(httpmock::Method::POST)
+                .path("/bot123456:TEST-FIXTURE-TOKEN/sendMessage");
+            then.status(200).json_body(json!({
+                "ok": false,
+                "error_code": 400,
+                "description": "Bad Request: chat not found"
+            }));
+        });
+
+        let api = BotApi::with_base(Secret::new("123456:TEST-FIXTURE-TOKEN"), server.base_url());
+        match api.send_message_with_limit(1, "текст", None).await {
+            Err(SendFailure::Other(_)) => {}
+            other => panic!("ok=false без 429 должен стать Other, получили {other:?}"),
+        }
+        mock.assert();
+    }
+
+    #[tokio::test]
+    async fn send_message_with_limit_429_without_param_uses_default() {
+        let server = httpmock::MockServer::start();
+        let mock = server.mock(|when, then| {
+            when.method(httpmock::Method::POST)
+                .path("/bot123456:TEST-FIXTURE-TOKEN/sendMessage");
+            then.status(429).json_body(json!({
+                "ok": false,
+                "description": "Too many requests"
+            }));
+        });
+
+        let api = BotApi::with_base(Secret::new("123456:TEST-FIXTURE-TOKEN"), server.base_url());
+        match api.send_message_with_limit(1, "тест", None).await {
+            Err(SendFailure::RateLimited { retry_after }) => {
+                assert_eq!(retry_after, Duration::from_secs(1));
+            }
+            other => panic!("без retry_after — пауза по умолчанию 1 с"),
+        }
+        mock.assert();
     }
 }
