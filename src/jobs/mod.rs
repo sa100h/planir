@@ -17,21 +17,17 @@
 //! Макросы `sqlx::query!` не используются, поэтому сборка и `cargo test` не
 //! требуют `DATABASE_URL` в момент компиляции.
 
-use std::time::Duration;
-
-use axum::Json;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use sqlx::Row as _;
-use sqlx::{PgPool, Row};
-use uuid::Uuid;
+use sqlx::Row;
+use sqlx::postgres::PgPool;
 
 use crate::error::AppError;
 
 /// Тип задачи (колонка `jobs.kind`, plain TEXT).
 ///
-///Plain `TEXT` (`voice.process`, `calendar.connect`, `calendar.sync`,
+/// Plain `TEXT` (`voice.process`, `calendar.connect`, `calendar.sync`,
 /// `reminder.send`), а не энем: коды сохраняются, даже если список расширится.
 pub type JobKind = String;
 
@@ -39,7 +35,7 @@ pub type JobKind = String;
 ///
 /// Промежуточное «обрабатывается» состояние обозначается `running` вместе с
 /// [`Job::lease_until`], отдельного `leased` нет.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub enum JobStatus {
     /// Ждёт выполнения (колонка `status = 'pending'`).
     Pending,
@@ -66,6 +62,7 @@ impl JobStatus {
     ///
     /// # Ошибки
     /// [`AppError::Database`] — некорректное значение в колонке `status`.
+    #[allow(clippy::should_implement_trait)]
     pub fn from_str(raw: &str) -> Result<Self, AppError> {
         match raw {
             "pending" => Ok(Self::Pending),
@@ -80,7 +77,7 @@ impl JobStatus {
 }
 
 /// Считывает статус из строки БД (иливернёт [`AppError::Database`]).
-fn job_status_from_row(row: &Row) -> Result<JobStatus, AppError> {
+fn job_status_from_row(row: &sqlx::postgres::PgRow) -> Result<JobStatus, AppError> {
     let raw: String = row.try_get("status")?;
     JobStatus::from_str(&raw)
 }
@@ -89,7 +86,6 @@ fn job_status_from_row(row: &Row) -> Result<JobStatus, AppError> {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Job {
     /// Первичный ключ (колонка `id`).
-    #[sqlx(sqlite_type = "int8")]
     pub id: i64,
     /// Тип задачи (колонка `kind`, plain TEXT).
     pub kind: JobKind,
@@ -106,7 +102,7 @@ pub struct Job {
     pub attempts: i32,
     /// Максимум попыток (колонка `max_attempts`).
     pub max_attempts: i32,
-    /// До какого времени аренда действительна (колонка `lease_until`), если задача
+    /// До какого аренда действительна (колонка `lease_until`), если задача
     /// в `running`. `None`, если не арендована.
     pub lease_until: Option<DateTime<Utc>>,
     /// Последний текст ошибки (колонка `last_error`).
@@ -131,7 +127,7 @@ impl std::error::Error for DecodeStatus {}
 ///
 /// # Ошибки
 /// [`AppError::Database`] — сбой чтения или некорректная строка в `status`.
-fn job_from_row(row: &Row) -> Result<Job, AppError> {
+fn job_from_row(row: &sqlx::postgres::PgRow) -> Result<Job, AppError> {
     Ok(Job {
         id: row.try_get("id")?,
         kind: row.try_get("kind")?,
@@ -178,20 +174,25 @@ impl std::error::Error for DecodePayload {}
 
 /// Ошибки доступа к фоновой очереди (P4-T1).
 #[derive(Debug, thiserror::Error)]
-enum JobError {
+pub enum JobError {
     /// Сбой запроса к `PostgreSQL`.
     #[error(transparent)]
     Database(#[from] AppError),
+    /// Сбой запроса к `PostgreSQL`.
+    #[error("сбой запроса к `PostgreSQL`: {0}")]
+    Sqlx(#[from] sqlx::Error),
 }
 
 /// Вставить задачу в очередь (P4-T1).
 ///
-/// side-эффект идемпотентности: `INSERT ... ON CONFLICT DO NOTHING` по
+/// side-эффект идемпотентности: `INSERT ... ON CONFLICT DO UPDATE` по
 /// `UNIQUE(kind, uidemp)` (`uidemp` GENERATED из `payload->>'job_id'`). Если такая
-/// пара `(kind, job_id)` уже есть — строка не дублируется.
+/// пара `(kind, uidemp)` уже есть — дубль не создаётся; шахта-обновление
+/// `attempts = attempts` гарантирует, что `RETURNING` всё равно вернёт строку, и
+/// `fetch_one` не падает на `RowNotFound`.
 ///
 /// # Ошибки
-/// [`JobError::Database`] — сбой БД, в том нарушение CHECK-ов схемы.
+/// [`JobError::Database`] — сбой БД, в том числе нарушение CHECK-ов схемы.
 pub async fn enqueue(
     pool: &PgPool,
     kind: &str,
@@ -206,7 +207,7 @@ pub async fn enqueue(
          attempts, max_attempts, lease_until, last_error, created_at",
     )
     .bind(kind)
-    .bind(serde_json::to_string(payload).map_err(AppError::Database)?)
+    .bind(payload)
     .bind(scheduled_at)
     .fetch_one(pool)
     .await?;
@@ -216,7 +217,7 @@ pub async fn enqueue(
 
 /// Арендовать задачу под блокировку строки (P4-T1).
 ///
-///_semantics:_ берёт задачу со статусом `pending`, `scheduled_at <= now()` и
+/// _semantics:_ берёт задачу со статусом `pending`, `scheduled_at <= now()` и
 /// пробитой арендой (`lease_until IS NULL OR lease_until <= now()`), записывает
 /// `status = 'running'`, увеличивает `attempts` и ставит `lease_until` на
 /// `now() + lease_secs`. Тот же запрос делает `SELECT ... FOR UPDATE SKIP LOCKED`,
@@ -255,7 +256,7 @@ pub async fn acquire(pool: &PgPool, lease_secs: u64) -> Result<Option<Job>, JobE
 }
 
 /// Отложить аренду (P4-T1): снять `lease_until` и вернуть задаче `pending`, чтобы
-/// её мог арендовать другой worker (например, текущий отключился).
+/// мог арендовать другой worker (например, текущий отключился).
 ///
 /// # Ошибки
 /// [`JobError::Database`] — сбой БД.
@@ -321,10 +322,16 @@ pub async fn state(pool: &PgPool, id: i64) -> Result<Option<Job>, JobError> {
 
 #[cfg(test)]
 mod tests {
+    #[allow(unused_imports)]
     use super::*;
 
+    use std::time::Duration;
+
+    use sqlx::postgres::PgPoolOptions;
+    use uuid::Uuid;
+
     /// Подключиться к живому Postgres, если он доступен (инвариант `AGENTS.md`:
-    /// только фистыры-заглушки в unit-тестах; эндпоинты и скрытые строки не
+    /// только фистыры-заглушки в unit-тестах;:endpoint-ы и скрытые строки не
     /// сохраняются).
     ///
     /// Если БД нет — вернуть `None`, не падать.
@@ -337,7 +344,7 @@ mod tests {
             .await
         {
             Ok(pool) => {
-                let _ = plannir::db::run_migrations(&pool).await;
+                let _ = crate::db::run_migrations(&pool).await;
                 Some(pool)
             }
             Err(err) => {
@@ -361,7 +368,7 @@ mod tests {
         // Поставить в очередь уникальную задачу (fresh job_id per run — иначе
         // UNIQUE(kind, uidemp) не даст новой строки).
         let job_id = Uuid::new_v4();
-        let payload = serde_json::json!({"job_id": job_id.as_str(), "text": "echo"});
+        let payload = serde_json::json!({"job_id": job_id.to_string(), "text": "echo"});
         let scheduled_at = Utc::now();
         let job = enqueue(&pool, "voice.process", &payload, scheduled_at)
             .await
@@ -380,7 +387,7 @@ mod tests {
         assert_eq!(leased.attempts, 1);
         assert!(leased.lease_until.is_some());
 
-        // Завершить — `done`, lease_uplue.
+        // Завершить — `done`.
         finish(&pool, job.id).await.expect("finish");
         let final_state = state(&pool, job.id).await.expect("state");
         let final_state = final_state.expect("job still present");
@@ -396,7 +403,7 @@ mod tests {
         };
 
         let job_id = Uuid::new_v4();
-        let payload = serde_json::json!({"job_id": job_id.as_str(), "text": "echo"});
+        let payload = serde_json::json!({"job_id": job_id.to_string(), "text": "echo"});
         let job = enqueue(&pool, "voice.process", &payload, Utc::now())
             .await
             .expect("enqueue");
@@ -435,7 +442,7 @@ mod tests {
         };
 
         let job_id = Uuid::new_v4();
-        let payload = serde_json::json!({"job_id": job_id.as_str(), "text": "echo"});
+        let payload = serde_json::json!({"job_id": job_id.to_string(), "text": "echo"});
         let job = enqueue(&pool, "voice.process", &payload, Utc::now())
             .await
             .expect("enqueue");
