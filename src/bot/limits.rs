@@ -230,7 +230,7 @@ impl SendLimits {
         .ok();
 
         // недоступный Redis или таймаут проверки → fail-open (ничего не резервируем).
-        let Some((allowed, pause_ms)) = result else {
+        let Some(Ok((allowed, pause_ms))) = result else {
             tracing::debug!(
                 chat_id,
                 user_id,
