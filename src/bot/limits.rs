@@ -30,8 +30,8 @@
 
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use redis::aio::MultiplexedConnection;
 use redis::Script;
+use redis::aio::MultiplexedConnection;
 
 use crate::error::AppError;
 
@@ -126,19 +126,21 @@ impl SendLimits {
         // схлопнуться в одну (`ZADD` перезаписывает member).
         let member = uuid::Uuid::new_v4().to_string();
 
-        let (allowed, pause_ms): (i64, i64) = match tokio::time::timeout(CHECK_TIMEOUT, Script::new(SEND_LIMITS)
-            .key(&chat_key)
-            .key(&user_key)
-            .key(&global_key)
-            .arg(CHAT_LIMIT)
-            .arg(CHAT_WINDOW_MS)
-            .arg(USER_LIMIT)
-            .arg(USER_WINDOW_MS)
-            .arg(GLOBAL_LIMIT)
-            .arg(GLOBAL_WINDOW_MS)
-            .arg(unix_millis())
-            .arg(member)
-            .invoke_async(&mut conn),
+        let (allowed, pause_ms): (i64, i64) = match tokio::time::timeout(
+            CHECK_TIMEOUT,
+            Script::new(SEND_LIMITS)
+                .key(&chat_key)
+                .key(&user_key)
+                .key(&global_key)
+                .arg(CHAT_LIMIT)
+                .arg(CHAT_WINDOW_MS)
+                .arg(USER_LIMIT)
+                .arg(USER_WINDOW_MS)
+                .arg(GLOBAL_LIMIT)
+                .arg(GLOBAL_WINDOW_MS)
+                .arg(unix_millis())
+                .arg(member)
+                .invoke_async(&mut conn),
         )
         .await
         {
@@ -152,12 +154,7 @@ impl SendLimits {
             tracing::debug!(chat_id, user_id, "отправка разрешена лимитами");
             Ok(None)
         } else {
-            tracing::warn!(
-                chat_id,
-                user_id,
-                pause_ms,
-                "отправка ограничена лимитами"
-            );
+            tracing::warn!(chat_id, user_id, pause_ms, "отправка ограничена лимитами");
             Ok(Some(pause))
         }
     }
@@ -173,10 +170,12 @@ impl SendLimits {
         let mut conn = self.connection().await?;
         let key = format!("{KEY_PREFIX}:dedup:{dedup_key}");
 
-        let claim = match tokio::time::timeout(CHECK_TIMEOUT, Script::new(CLAIM_DEDUP)
-            .key(&key)
-            .arg(ttl.as_millis() as i64)
-            .invoke_async(&mut conn),
+        let claim = match tokio::time::timeout(
+            CHECK_TIMEOUT,
+            Script::new(CLAIM_DEDUP)
+                .key(&key)
+                .arg(ttl.as_millis() as i64)
+                .invoke_async(&mut conn),
         )
         .await
         {
@@ -207,9 +206,8 @@ impl SendLimits {
             GLOBAL_KEY.to_string(),
         );
 
-        let result: Option<Result<(i64, i64), AppError>> = tokio::time::timeout(
-            CHECK_TIMEOUT,
-            async {
+        let result: Option<Result<(i64, i64), AppError>> =
+            tokio::time::timeout(CHECK_TIMEOUT, async {
                 Script::new(PEEK_LIMITS)
                     .key(&chat_key)
                     .key(&user_key)
@@ -224,10 +222,9 @@ impl SendLimits {
                     .invoke_async(&mut conn)
                     .await
                     .map_err(AppError::Cache)
-            },
-        )
-        .await
-        .ok();
+            })
+            .await
+            .ok();
 
         // недоступный Redis или таймаут проверки → fail-open (ничего не резервируем).
         let Some(Ok((allowed, pause_ms))) = result else {
