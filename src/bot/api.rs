@@ -118,8 +118,10 @@ impl BotApi {
         keyboard: Option<&InlineKeyboardMarkup>,
     ) -> Result<(), SendFailure> {
         let payload = Self::message_payload(chat_id, text, keyboard).map_err(SendFailure::Other)?;
-        self.call_detailed::<()>("sendMessage", Some(payload))
-            .await?;
+        // Разбор ответа — как в `send_message`: `result` у `sendMessage` это объект
+        // сообщения, поэтому тип — `Value`. С `()` разбор не прошёл бы никогда:
+        // `Option<()>` из `null` даёт `None`, а из объекта — ошибку типа.
+        let _: Value = self.call_detailed("sendMessage", Some(payload)).await?;
         Ok(())
     }
 
