@@ -142,8 +142,10 @@ async fn chat_window_one_per_second() -> Result<(), Box<dyn Error>> {
         panic!("2-й вызов: окно чата 1/с занято → Some(пауза)");
     };
     assert!(
-        (0..=1000).contains(&pause.as_millis()),
-        "пауза до освобождения окна чата ≤ 1000ms, получено {pause:?}"
+        (500..=1000).contains(&pause.as_millis()),
+        "пауза до освобождения окна чата ≈ 1000ms, получено {pause:?}. \
+         Нижняя граница важна: пауза 0 означала бы, что оценка сломана, и очередь \
+         сдалась бы, не дождавшись окна"
     );
     assert!(
         limits.check_and_reserve(chat_id, user_id).await?.is_some(),
@@ -206,8 +208,9 @@ async fn user_window_two_per_five_minutes() -> Result<(), Box<dyn Error>> {
         panic!("3-я отправка юзера: квота 2/5мин исчерпана → Some(пауза)");
     };
     assert!(
-        (0..=300_000).contains(&pause.as_millis()),
-        "пауза по юзер-окну ≤ 300000ms, получено {pause:?}"
+        (240_000..=300_000).contains(&pause.as_millis()),
+        "пауза по юзер-окну ≈ 300000ms, получено {pause:?}. Нижняя граница важна: \
+         пауза 0 означала бы, что оценка сломана"
     );
     Ok(())
 }
@@ -238,8 +241,9 @@ async fn global_window_thirty_per_second() -> Result<(), Box<dyn Error>> {
         panic!("31-я отправка: глобальная квота 30/с исчерпана → Some(пауза)");
     };
     assert!(
-        (0..=1000).contains(&pause.as_millis()),
-        "пауза по глобальному окну ≤ 1000ms, получено {pause:?}"
+        (500..=1000).contains(&pause.as_millis()),
+        "пауза по глобальному окну ≈ 1000ms, получено {pause:?}. Нижняя граница важна: \
+         пауза 0 означала бы, что оценка сломана (на этом основана очередь отправки)"
     );
     Ok(())
 }
