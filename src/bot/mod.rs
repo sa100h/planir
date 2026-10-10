@@ -11,6 +11,7 @@
 pub mod api;
 pub mod handlers;
 pub mod limits;
+pub mod send;
 pub mod webhook;
 
 pub use api::{BotApi, DEFAULT_API_BASE};
