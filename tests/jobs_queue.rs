@@ -77,6 +77,13 @@ fn kind(name: &str) -> String {
 }
 
 /// Убрать строки, оставшиеся от прошлых прогонов этого файла.
+///
+/// Строки соседних наборов не удаляются: таблица `jobs` общая на весь прогон
+/// `cargo test --workspace`, а `tests/db_schema.rs` оставляет свои `voice.process`. Поэтому
+/// утверждения ниже проверяют **нашу** задачу (счётчик обработчика, состояние строки), а не
+/// точное число обработанных за тик: тик берёт пачку из общей очереди, и на CI это дало
+/// `processed = 3` при одной нашей задаче — воспроизведено локально вставкой двух строк
+/// `voice.process` перед прогоном (`assertion left: 3, right: 1`).
 async fn clean(pool: &PgPool) -> Result<(), Box<dyn Error>> {
     sqlx::query("DELETE FROM jobs WHERE kind LIKE 'jobs.test.%'")
         .execute(pool)
@@ -253,15 +260,23 @@ async fn depth_counts_pending_jobs() -> Result<(), Box<dyn Error>> {
     clean(&pool).await?;
 
     let kind = kind("depth.pending");
+    let before = queue::depth(&pool).await?;
     enqueue(&pool, &kind).await?;
     enqueue(&pool, &kind).await?;
-    assert_eq!(queue::depth(&pool).await?, 2, "две задачи ждут выполнения");
-
-    let claimed = queue::claim(&pool, 1, Duration::from_secs(60)).await?;
-    assert_eq!(ids_of(&claimed, &kind).len(), 1);
     assert_eq!(
-        queue::depth(&pool).await?,
-        1,
+        queue::depth(&pool).await? - before,
+        2,
+        "две задачи ждут выполнения"
+    );
+
+    // Пачка с запасом: глубина считается по всей таблице `jobs`, а там бывают строки соседнего
+    // набора (`tests/db_schema.rs` оставляет `voice.process`). Проверяем и прирост, и то, что
+    // наши задачи в числе взятых, — иначе тест зелёный в одиночку и красный в полном прогоне.
+    let claimed = queue::claim(&pool, 500, Duration::from_secs(60)).await?;
+    assert_eq!(ids_of(&claimed, &kind).len(), 2, "обе наши задачи взяты");
+    assert_eq!(
+        queue::depth(&pool).await? - before,
+        0,
         "взятая задача ушла из глубины"
     );
     Ok(())
@@ -499,7 +514,10 @@ async fn run_once_completes_job_through_registered_handler() -> Result<(), Box<d
 
     let (handlers, calls, seen) = registry_for(&kind, Stub::Ok);
     let processed = run_once(&pool, &handlers, &Shutdown::new(), &config()).await?;
-    assert_eq!(processed, 1, "тик обработал одну задачу");
+    assert!(
+        processed >= 1,
+        "тик взял нашу задачу; в общей очереди могут быть строки соседнего набора"
+    );
     assert_eq!(
         calls.load(Ordering::SeqCst),
         1,
@@ -544,11 +562,10 @@ async fn unknown_kind_is_failed_with_reason_without_panicking() -> Result<(), Bo
         &config(),
     )
     .await?;
-    assert_eq!(
-        processed, 1,
-        "задача взята и обработана (пометкой об отказе)"
+    assert!(
+        processed >= 1,
+        "задача взята и обработана (пометкой об отказе); в очереди могут быть чужие строки"
     );
-
     let job = queue::state(&pool, id).await?.expect("строка есть");
     assert_eq!(
         job.status,
@@ -635,7 +652,10 @@ async fn run_once_retries_transient_failure_with_backoff() -> Result<(), Box<dyn
 
     let (handlers, calls, _seen) = registry_for(&kind, Stub::Transient);
     let processed = run_once(&pool, &handlers, &Shutdown::new(), &config()).await?;
-    assert_eq!(processed, 1);
+    assert!(
+        processed >= 1,
+        "наша задача обработана; в общей очереди бывают строки соседнего набора"
+    );
     assert_eq!(
         calls.load(Ordering::SeqCst),
         1,
@@ -677,7 +697,7 @@ async fn run_once_fails_permanent_error_immediately() -> Result<(), Box<dyn Erro
 
     let (handlers, calls, _seen) = registry_for(&kind, Stub::Permanent);
     let processed = run_once(&pool, &handlers, &Shutdown::new(), &config()).await?;
-    assert_eq!(processed, 1);
+    assert!(processed >= 1, "наша задача взята");
     assert_eq!(calls.load(Ordering::SeqCst), 1);
 
     let job = queue::state(&pool, id).await?.expect("строка есть");
@@ -722,7 +742,7 @@ async fn abandoned_running_job_is_picked_up_without_manual_steps() -> Result<(),
     // Новый цикл поднимается и доводит брошенную задачу до конца.
     let (handlers, calls, _seen) = registry_for(&kind, Stub::Ok);
     let processed = run_once(&pool, &handlers, &Shutdown::new(), &config()).await?;
-    assert_eq!(processed, 1, "брошенная задача подхвачена новым циклом");
+    assert!(processed >= 1, "брошенная задача подхвачена новым циклом");
     assert_eq!(calls.load(Ordering::SeqCst), 1);
 
     let job = queue::state(&pool, id).await?.expect("строка есть");
