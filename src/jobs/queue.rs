@@ -1,0 +1,286 @@
+//! SQL-слой фоновой очереди (P4-T1).
+//!
+//! Все запросы — статические литералы с bind-параметрами; интервалы считает
+//! `make_interval(secs => $n)`, задержка повтора — в [`backoff_seconds`]
+//! (единственное место, где живёт правило роста задержки).
+//!
+//! Роли запросов:
+//! * [`enqueue`] — постановка задачи с ключом идемпотентности (`payload.job_id`);
+//! * [`claim`] — взять пачку задач под аренду (`FOR UPDATE SKIP LOCKED`),
+//!   попутно возвращая в оборот строки с просроченной арендой;
+//! * [`heartbeat`] — продлить аренду долгой задачи;
+//! * [`complete`] / [`fail`] — завершить или отложить/провалить;
+//! * [`release`] — вернуть взятую задачу без списания попытки (остановка);
+//! * [`state`] / [`depth`] — чтение состояния и глубины очереди.
+
+use std::time::Duration;
+
+use chrono::{DateTime, Utc};
+use serde_json::Value;
+use sqlx::postgres::PgPool;
+
+use crate::error::AppError;
+use crate::jobs::{Job, JobStatus, job_columns, job_from_row};
+
+/// База экспоненциальной задержки повтора, секунды.
+pub const BACKOFF_BASE_SECS: f64 = 5.0;
+
+/// Потолок задержки повтора, секунды.
+pub const BACKOFF_MAX_SECS: f64 = 300.0;
+
+/// Сколько задач берём за один тик по умолчанию.
+pub const DEFAULT_BATCH: i64 = 8;
+
+/// Задержка перед повтором после `attempts`-й неудачной попытки.
+///
+/// `5 с × 2^(attempts − 1)` с потолком [`BACKOFF_MAX_SECS`]: после первой
+/// неудачи 5 с, после второй 10 с, после третьей 20 с — и так до 300 с.
+/// `attempts <= 1` даёт базу: воркер уже увеличил счётчик при взятии задачи.
+pub fn backoff_seconds(attempts: i32) -> f64 {
+    let step = attempts.saturating_sub(1).clamp(0, 16);
+    (BACKOFF_BASE_SECS * 2f64.powi(step)).min(BACKOFF_MAX_SECS)
+}
+
+/// Поставить задачу в очередь.
+///
+/// Ключ идемпотентности БД вычисляет сама из `payload->>'job_id'` (колонка
+/// `uidemp`, `UNIQUE (kind, uidemp)`). Повторная постановка той же пары
+/// `(kind, job_id)` строку не создаёт и возвращает `None`.
+///
+/// # Ошибки
+/// [`AppError::BadRequest`] — в `payload` нет непустого строкового `job_id`;
+/// [`AppError::Database`] — сбой запроса (в том числе отказ CHECK-ов схемы).
+pub async fn enqueue(
+    pool: &PgPool,
+    kind: &str,
+    payload: &Value,
+    scheduled_at: DateTime<Utc>,
+) -> Result<Option<i64>, AppError> {
+    payload
+        .get("job_id")
+        .and_then(Value::as_str)
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| {
+            AppError::BadRequest(
+                "payload обязан содержать непустое строковое поле job_id".to_owned(),
+            )
+        })?;
+
+    let sql = "INSERT INTO jobs (kind, payload, scheduled_at) \
+               VALUES ($1, $2::jsonb, $3) \
+               ON CONFLICT (kind, uidemp) DO NOTHING \
+               RETURNING id";
+    let id = sqlx::query_scalar::<_, i64>(sql)
+        .bind(kind)
+        .bind(payload.to_string())
+        .bind(scheduled_at)
+        .fetch_optional(pool)
+        .await?;
+
+    Ok(id)
+}
+
+/// Взять до `limit` задач под аренду на `lease`.
+///
+/// Одним запросом: строки `pending` со сроком `scheduled_at <= now()` **и**
+/// строки `running` с просроченной арендой (`lease_until <= now()`) переводятся
+/// в `running`, `attempts` растёт, `lease_until = now() + lease`. Благодаря
+/// `FOR UPDATE SKIP LOCKED` параллельный воркер пропускает уже занятые строки
+/// вместо ожидания — одну задачу не возьмут двое.
+///
+/// # Ошибки
+/// [`AppError::Database`] — сбой запроса.
+pub async fn claim(pool: &PgPool, limit: i64, lease: Duration) -> Result<Vec<Job>, AppError> {
+    let sql = concat!(
+        "UPDATE jobs SET \
+           status = 'running', \
+           attempts = attempts + 1, \
+           lease_until = now() + make_interval(secs => $2::double precision), \
+           last_error = NULL \
+         WHERE id IN ( \
+           SELECT id FROM jobs \
+           WHERE (status = 'pending' AND scheduled_at <= now()) \
+              OR (status = 'running' AND lease_until IS NOT NULL AND lease_until <= now()) \
+           ORDER BY scheduled_at ASC, id ASC \
+           LIMIT $1 \
+           FOR UPDATE SKIP LOCKED \
+         ) \
+         RETURNING ",
+        job_columns!()
+    );
+
+    let rows = sqlx::query(sql)
+        .bind(limit)
+        .bind(lease.as_secs_f64())
+        .fetch_all(pool)
+        .await?;
+
+    rows.iter().map(job_from_row).collect()
+}
+
+/// Продлить аренду задачи (для долгих обработчиков).
+///
+/// `true` — аренда продлена; `false` — задача больше не в работе (её отобрал
+/// другой воркер по просроченной аренде), продлевать нечего.
+///
+/// # Ошибки
+/// [`AppError::Database`] — сбой запроса.
+pub async fn heartbeat(pool: &PgPool, id: i64, lease: Duration) -> Result<bool, AppError> {
+    let sql = "UPDATE jobs \
+               SET lease_until = now() + make_interval(secs => $2::double precision) \
+               WHERE id = $1 AND status = 'running' \
+               RETURNING id";
+    let updated = sqlx::query_scalar::<_, i64>(sql)
+        .bind(id)
+        .bind(lease.as_secs_f64())
+        .fetch_optional(pool)
+        .await?;
+
+    Ok(updated.is_some())
+}
+
+/// Пометь задачу выполненной: `status = 'done'`, аренда и текст отказа сняты.
+///
+/// `true` — задача была в работе и закрыта; `false` — строки нет или её уже
+/// закрыл/перехватил другой воркер.
+///
+/// # Ошибки
+/// [`AppError::Database`] — сбой запроса.
+pub async fn complete(pool: &PgPool, id: i64) -> Result<bool, AppError> {
+    let sql = "UPDATE jobs \
+               SET status = 'done', lease_until = NULL, last_error = NULL \
+               WHERE id = $1 AND status = 'running' \
+               RETURNING id";
+    let updated = sqlx::query_scalar::<_, i64>(sql)
+        .bind(id)
+        .fetch_optional(pool)
+        .await?;
+
+    Ok(updated.is_some())
+}
+
+/// Отметить неудачу задачи.
+///
+/// `permanent = true` — отказ не зависит от попытки (неизвестный `kind`,
+/// невосстановимые данные): задача сразу уходит в `failed` и не крутится
+/// `max_attempts` раз. Иначе: пока `attempts < max_attempts` задача возвращается
+/// в `pending` со сроком `now() + `[`backoff_seconds`]`; при исчерпании попыток —
+/// `failed`. Возвращает новый статус; `None` — строки нет.
+///
+/// # Ошибки
+/// [`AppError::Database`] — сбой запроса.
+pub async fn fail(
+    pool: &PgPool,
+    id: i64,
+    error: &str,
+    permanent: bool,
+) -> Result<Option<JobStatus>, AppError> {
+    // Задержку считаем в Rust (единственный источник правила), поэтому сначала
+    // читаем `attempts`. Гонки нет: `fail` зовёт только владелец аренды строки.
+    let attempts = sqlx::query_scalar::<_, i32>("SELECT attempts FROM jobs WHERE id = $1")
+        .bind(id)
+        .fetch_optional(pool)
+        .await?;
+    let Some(attempts) = attempts else {
+        return Ok(None);
+    };
+
+    let sql = "UPDATE jobs SET \
+                 status = CASE WHEN $2::boolean OR attempts >= max_attempts \
+                               THEN 'failed' ELSE 'pending' END, \
+                 scheduled_at = CASE WHEN $2::boolean OR attempts >= max_attempts \
+                                     THEN scheduled_at \
+                                     ELSE now() + make_interval(secs => $3::double precision) END, \
+                 lease_until = NULL, \
+                 last_error = $4 \
+               WHERE id = $1 \
+               RETURNING status";
+    let raw = sqlx::query_scalar::<_, String>(sql)
+        .bind(id)
+        .bind(permanent)
+        .bind(backoff_seconds(attempts))
+        .bind(error)
+        .fetch_optional(pool)
+        .await?;
+
+    match raw {
+        Some(status) => Ok(Some(status.parse().map_err(|err| {
+            tracing::error!(error = %err, "jobs: БД вернула неизвестный статус задачи");
+            AppError::Internal
+        })?)),
+        None => Ok(None),
+    }
+}
+
+/// Вернуть взятую задачу в очередь, не списывая попытку.
+///
+/// Нужно при остановке: строка уже помечена `running` с `attempts + 1`, но
+/// обработчик не запускался, поэтому попытка не потрачена.
+///
+/// # Ошибки
+/// [`AppError::Database`] — сбой запроса.
+pub async fn release(pool: &PgPool, id: i64) -> Result<bool, AppError> {
+    let sql = "UPDATE jobs \
+               SET status = 'pending', \
+                   attempts = GREATEST(attempts - 1, 0), \
+                   lease_until = NULL \
+               WHERE id = $1 AND status = 'running' \
+               RETURNING id";
+    let updated = sqlx::query_scalar::<_, i64>(sql)
+        .bind(id)
+        .fetch_optional(pool)
+        .await?;
+
+    Ok(updated.is_some())
+}
+
+/// Текущее состояние задачи по id (`None` — строки нет).
+///
+/// # Ошибки
+/// [`AppError::Database`] — сбой запроса.
+pub async fn state(pool: &PgPool, id: i64) -> Result<Option<Job>, AppError> {
+    let sql = concat!("SELECT ", job_columns!(), " FROM jobs WHERE id = $1");
+    let row = sqlx::query(sql).bind(id).fetch_optional(pool).await?;
+
+    match row {
+        Some(row) => Ok(Some(job_from_row(&row)?)),
+        None => Ok(None),
+    }
+}
+
+/// Глубина очереди: сколько задач ждёт выполнения (`status = 'pending'`).
+///
+/// # Ошибки
+/// [`AppError::Database`] — сбой запроса.
+pub async fn depth(pool: &PgPool) -> Result<i64, AppError> {
+    let count = sqlx::query_scalar::<_, i64>("SELECT count(*) FROM jobs WHERE status = 'pending'")
+        .fetch_one(pool)
+        .await?;
+
+    Ok(count)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn backoff_grows_exponentially_and_caps() {
+        assert_eq!(
+            backoff_seconds(0),
+            BACKOFF_BASE_SECS,
+            "нулевая попытка — база"
+        );
+        assert_eq!(backoff_seconds(1), 5.0);
+        assert_eq!(backoff_seconds(2), 10.0);
+        assert_eq!(backoff_seconds(3), 20.0);
+        assert_eq!(backoff_seconds(4), 40.0);
+        assert_eq!(backoff_seconds(7), BACKOFF_MAX_SECS, "потолок держит");
+        assert_eq!(
+            backoff_seconds(1_000),
+            BACKOFF_MAX_SECS,
+            "и не переполняется"
+        );
+        assert!(backoff_seconds(2) > backoff_seconds(1), "задержка растёт");
+    }
+}
