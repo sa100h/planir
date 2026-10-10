@@ -126,27 +126,27 @@ impl SendLimits {
         // схлопнуться в одну (`ZADD` перезаписывает member).
         let member = uuid::Uuid::new_v4().to_string();
 
-        let result: Result<(i64, i64), AppError> = tokio::time::timeout(
-            CHECK_TIMEOUT,
-            Script::new(SEND_LIMITS)
-                .key(&chat_key)
-                .key(&user_key)
-                .key(&global_key)
-                .arg(CHAT_LIMIT)
-                .arg(CHAT_WINDOW_MS)
-                .arg(USER_LIMIT)
-                .arg(USER_WINDOW_MS)
-                .arg(GLOBAL_LIMIT)
-                .arg(GLOBAL_WINDOW_MS)
-                .arg(unix_millis())
-                .arg(member)
-                .invoke_async(&mut conn),
+        let (allowed, pause_ms): (i64, i64) = match tokio::time::timeout(CHECK_TIMEOUT, Script::new(SEND_LIMITS)
+            .key(&chat_key)
+            .key(&user_key)
+            .key(&global_key)
+            .arg(CHAT_LIMIT)
+            .arg(CHAT_WINDOW_MS)
+            .arg(USER_LIMIT)
+            .arg(USER_WINDOW_MS)
+            .arg(GLOBAL_LIMIT)
+            .arg(GLOBAL_WINDOW_MS)
+            .arg(unix_millis())
+            .arg(member)
+            .invoke_async(&mut conn),
         )
         .await
-        .map_err(|_| AppError::Internal("reservat: таймаут проверки лимитов"))?;
-
-        let (allowed, pause_ms): (i64, i64) = result?;
-        let pause = Duration::from_millis(pause_ms.max(0));
+        {
+            Ok(Ok((allowed, pause_ms))) => (allowed, pause_ms),
+            Ok(Err(e)) => return Err(AppError::Cache(e)),
+            Err(_) => return Err(AppError::Internal),
+        };
+        let pause = Duration::from_millis(pause_ms.max(0) as u64);
 
         if allowed == 1 {
             tracing::debug!(chat_id, user_id, "отправка разрешена лимитами");
@@ -173,17 +173,19 @@ impl SendLimits {
         let mut conn = self.connection().await?;
         let key = format!("{KEY_PREFIX}:dedup:{dedup_key}");
 
-        let claim: bool = tokio::time::timeout(
-            CHECK_TIMEOUT,
-            Script::new(CLAIM_DEDUP)
-                .key(&key)
-                .arg(ttl.as_millis() as i64)
-                .invoke_async(&mut conn),
+        let claim = match tokio::time::timeout(CHECK_TIMEOUT, Script::new(CLAIM_DEDUP)
+            .key(&key)
+            .arg(ttl.as_millis() as i64)
+            .invoke_async(&mut conn),
         )
         .await
-        .map_err(|_| AppError::Internal("reservat: таймаут дедупа"))?;
+        {
+            Ok(Ok(claim)) => claim,
+            Ok(Err(e)) => return Err(AppError::Cache(e)),
+            Err(_) => return Err(AppError::Internal),
+        };
 
-        Ok(claim?)
+        Ok(claim)
     }
 
     /// Быстрый прев-чек без резервирования (fail-open).
@@ -205,27 +207,48 @@ impl SendLimits {
             GLOBAL_KEY.to_string(),
         );
 
-        let result: Result<(i64, i64), AppError> = tokio::time::timeout(
+        let result: Option<Result<(i64, i64), AppError>> = tokio::time::timeout(
             CHECK_TIMEOUT,
-            Script::new(PEEK_LIMITS)
-                .key(&chat_key)
-                .key(&user_key)
-                .key(&global_key)
-                .arg(CHAT_LIMIT)
-                .arg(CHAT_WINDOW_MS)
-                .arg(USER_LIMIT)
-                .arg(USER_WINDOW_MS)
-                .arg(GLOBAL_LIMIT)
-                .arg(GLOBAL_WINDOW_MS)
-                .arg(unix_millis()),
+            async {
+                Script::new(PEEK_LIMITS)
+                    .key(&chat_key)
+                    .key(&user_key)
+                    .key(&global_key)
+                    .arg(CHAT_LIMIT)
+                    .arg(CHAT_WINDOW_MS)
+                    .arg(USER_LIMIT)
+                    .arg(USER_WINDOW_MS)
+                    .arg(GLOBAL_LIMIT)
+                    .arg(GLOBAL_WINDOW_MS)
+                    .arg(unix_millis())
+                    .invoke_async(&mut conn)
+                    .await
+                    .map_err(AppError::Cache)
+            },
         )
         .await
-        .map_err(|_| None)?;
+        .ok();
 
-        match result {
-            Ok((allowed, pause_ms)) => Some(Duration::from_millis(pause_ms.max(0))),
-            // redis отдал ошибку — fail-open.
-            Err(_) => None,
+        // недоступный Redis или таймаут проверки → fail-open (ничего не резервируем).
+        let Some((allowed, pause_ms)) = result else {
+            tracing::debug!(
+                chat_id,
+                user_id,
+                "fail-open: redis недоступен или таймаут проверки"
+            );
+            return None;
+        };
+
+        if allowed == 1 {
+            Some(Duration::ZERO)
+        } else {
+            tracing::debug!(
+                chat_id,
+                user_id,
+                pause_ms,
+                "peek: окна заняты — предлагается задержка"
+            );
+            Some(Duration::from_millis(pause_ms.max(0) as u64))
         }
     }
 }
