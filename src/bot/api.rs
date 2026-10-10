@@ -109,8 +109,8 @@ impl BotApi {
         Ok(())
     }
 
-    /// `sendMessage`, но `429` возвращается отдельным случаем с `retry_after`,
-    чтобы очередь (P3-T3b) могла подождать окно и повторить.
+    /// `sendMessage`, но `429` возвращается отдельным случем с `retry_after`,
+    /// чтобы очередь (P3-T3b) могла подождать окно и повторить.
     pub async fn send_message_with_limit(
         &self,
         chat_id: i64,
@@ -118,7 +118,8 @@ impl BotApi {
         keyboard: Option<&InlineKeyboardMarkup>,
     ) -> Result<(), SendFailure> {
         let payload = Self::message_payload(chat_id, text, keyboard).map_err(SendFailure::Other)?;
-        self.call_detailed("sendMessage", Some(payload)).await?;
+        self.call_detailed::<()>("sendMessage", Some(payload))
+            .await?;
         Ok(())
     }
 
@@ -277,13 +278,12 @@ impl BotApi {
             .and_then(|raw| raw.trim().parse::<u64>().ok());
 
         // Тело читаем один раз и переиспользуем в обеих ветках разбора.
-        let body = response
-            .text()
-            .await
-            .map_err(|_| SendFailure::Other({
+        let body = response.text().await.map_err(|_| {
+            SendFailure::Other({
                 tracing::error!(method, "bot api: ответ не разбирается");
                 AppError::Internal
-            }))?;
+            })
+        })?;
 
         if !status.is_success() {
             tracing::error!(method, status = status.as_u16(), "bot api: ответ с ошибкой");
@@ -327,15 +327,6 @@ impl BotApi {
     }
 }
 
-/// Отказ отправки, значимый для очереди (P3-T3b).
-#[derive(Debug)]
-pub enum SendFailure {
-    /// Telegram ответил 429: ждать не меньше указанного `retry_after`.
-    RateLimited { retry_after: Duration },
-    /// Прочее: транспорт, ok=false без 429, битый ответ.
-    Other(AppError),
-}
-
 /// Подсказки из тела ошибка Bot API, нужные для определения retry_after.
 #[derive(Debug, Default, Deserialize)]
 #[allow(dead_code)]
@@ -361,10 +352,10 @@ impl ApiErrorHints {
 /// Пауза перед повтором после 429: `parameters.retry_after` → секунды, иначе
 /// заголовок `Retry-After`, иначе 1 с; больше 600 с — обрезаем с записью в лог.
 fn retry_after_secs(body: &str, retry_header: Option<u64>) -> Duration {
-    if let Ok(hints) = serde_json::from_str::<ApiErrorHints>(body) {
-        if let Some(secs) = hints.parameters.retry_after {
-            return clamp_retry(Duration::from_secs(secs));
-        }
+    if let Ok(hints) = serde_json::from_str::<ApiErrorHints>(body)
+        && let Some(secs) = hints.parameters.retry_after
+    {
+        return clamp_retry(Duration::from_secs(secs));
     }
     if let Some(secs) = retry_header {
         return clamp_retry(Duration::from_secs(secs));
@@ -543,7 +534,7 @@ mod tests {
             Err(SendFailure::RateLimited { retry_after }) => {
                 assert_eq!(retry_after, Duration::from_secs(1));
             }
-            other => panic!("без retry_after — пауза по умолчанию 1 с"),
+            _other => panic!("без retry_after — пауза по умолчанию 1 с"),
         }
         mock.assert();
     }
