@@ -21,6 +21,7 @@ use plannir::bot::limits::{LimitScope, SendLimits};
 use plannir::error::AppError;
 use redis::Client;
 use redis::aio::MultiplexedConnection;
+use std::sync::atomic::{AtomicU8, Ordering};
 use uuid::Uuid;
 
 /// Заведомо недоступный Redis (loopback, порт 1).
@@ -30,9 +31,24 @@ fn redis_url() -> String {
     std::env::var("REDIS_URL").unwrap_or_else(|_| "redis://127.0.0.1:6379".to_string())
 }
 
+/// Счётчик баз: каждому испытанию — своя.
+///
+/// Ключ `send:global` глобален по своей природе, а испытания в одном файле идут
+/// параллельно потоками — они мешали друг другу: глобальный сценарий падал в полном
+/// прогоне (`31-я отправка ... → Some(пауза)`) и проходил в одиночку, потому что сосед
+/// чистил `send:*` или добивал глобальное окно своими вызовами. Разные базы делают
+/// испытания независимыми, не трогая продакшен-код.
+static NEXT_DB: AtomicU8 = AtomicU8::new(1);
+
+/// `REDIS_URL` с номером базы, закреплённым за текущим испытанием.
+fn redis_url_for_test() -> String {
+    let db = NEXT_DB.fetch_add(1, Ordering::Relaxed) % 15 + 1;
+    format!("{}/{db}", redis_url())
+}
+
 /// Живой клиент с множественным соединением, либо `None` — пропуск.
 async fn live_redis() -> Option<(Client, MultiplexedConnection)> {
-    let url = redis_url();
+    let url = redis_url_for_test();
     let Ok(client) = Client::open(url.clone()) else {
         eprintln!("[пропуск] некорректный REDIS_URL");
         return None;

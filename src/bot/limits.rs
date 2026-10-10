@@ -161,8 +161,8 @@ impl SendLimits {
 
     /// Атомарно занять дедупликационный ключ, если он ещё свободен.
     ///
-    /// Возвращает `true`, если ключ был свободен (поставлен) и он уже занят,
-    /// `false` — если уже занят. Служит защитой от дублей отправок.
+    /// Возвращает `true`, если ключ поставили мы (отправлять можно), и `false`, если он
+    /// уже занят (повтор — не отправлять). Служит защитой от дублей отправок.
     ///
     /// # Ошибки
     /// `AppError::Cache` — ошибка Redis; `AppError::Internal` — таймаут.
@@ -170,7 +170,7 @@ impl SendLimits {
         let mut conn = self.connection().await?;
         let key = format!("{KEY_PREFIX}:dedup:{dedup_key}");
 
-        let claim = match tokio::time::timeout(
+        let claim: i64 = match tokio::time::timeout(
             CHECK_TIMEOUT,
             Script::new(CLAIM_DEDUP)
                 .key(&key)
@@ -184,7 +184,10 @@ impl SendLimits {
             Err(_) => return Err(AppError::Internal),
         };
 
-        Ok(claim)
+        // Скрипт отдаёт 1/0, а не true/false: в RESP2 Lua-`false` приходит как nil,
+        // и разбор ответа в `bool` падал бы на каждом повторном вызове (измерено на
+        // живом Redis: `Value::Nil is not bool`). Число сравниваем явно.
+        Ok(claim == 1)
     }
 
     /// Быстрый прев-чек без резервирования (fail-open).
@@ -381,8 +384,8 @@ return {allowed, best}
 /// Возвращает `true`, если ключ поставлен (свободен), и `false`, если занят.
 const CLAIM_DEDUP: &str = r"
 if redis.call('SET', KEYS[1], '1', 'NX', 'PX', ARGV[1]) then
-  return true
+  return 1
 else
-  return false
+  return 0
 end
 ";
