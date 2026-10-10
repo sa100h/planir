@@ -123,8 +123,8 @@ impl MessageSender for BotApi {
         &'a self,
         chat_id: i64,
         text: &'a str,
-    ) -> Box<dyn std::future::Future<Output = Result<(), SendFailure>> + Send + 'a> {
-        Box::new(async move { BotApi::send_message_with_limit(self, chat_id, text, None).await })
+    ) -> Box<dyn std::future::Future<Output = Result<(), SendFailure>> + Send + Unpin + 'a> {
+        Box::pin(async move { BotApi::send_message_with_limit(self, chat_id, text, None).await })
     }
 }
 
@@ -141,7 +141,7 @@ pub trait LimitGate: Send + Sync + 'static {
         &'a self,
         chat_id: i64,
         user_id: i64,
-    ) -> Box<dyn std::future::Future<Output = Result<Option<Duration>, AppError>> + Send + 'a>;
+    ) -> impl std::future::Future<Output = Result<Option<Duration>, AppError>> + Send + 'a;
 
     /// Атомарно занять дедупикационный ключ, если он ещё свободен.
     ///
@@ -152,7 +152,7 @@ pub trait LimitGate: Send + Sync + 'static {
         &'a self,
         dedup_key: &'a str,
         ttl: Duration,
-    ) -> Box<dyn std::future::Future<Output = Result<bool, AppError>> + Send + 'a>;
+    ) -> impl std::future::Future<Output = Result<bool, AppError>> + Send + 'a;
 }
 
 impl LimitGate for SendLimits {
@@ -160,16 +160,16 @@ impl LimitGate for SendLimits {
         &'a self,
         chat_id: i64,
         user_id: i64,
-    ) -> Box<dyn std::future::Future<Output = Result<Option<Duration>, AppError>> + Send + 'a> {
-        Box::new(async move { SendLimits::check_and_reserve(self, chat_id, user_id).await })
+    ) -> impl std::future::Future<Output = Result<Option<Duration>, AppError>> + Send + 'a {
+        async move { SendLimits::check_and_reserve(self, chat_id, user_id).await }
     }
 
     fn claim_dedup<'a>(
         &'a self,
         dedup_key: &'a str,
         ttl: Duration,
-    ) -> Box<dyn std::future::Future<Output = Result<bool, AppError>> + Send + 'a> {
-        Box::new(async move { SendLimits::claim_dedup(self, dedup_key, ttl).await })
+    ) -> impl std::future::Future<Output = Result<bool, AppError>> + Send + 'a {
+        async move { SendLimits::claim_dedup(self, dedup_key, ttl).await }
     }
 }
 
@@ -253,15 +253,21 @@ impl Queue {
         sender: Arc<dyn MessageSender>,
         on_run: Option<DeferredFn>,
     ) -> Self {
-        let (channel, mut receiver) = mpsc::unbounded_channel::<QueuedTask>();
+        let (channel, receiver) = mpsc::unbounded_channel::<QueuedTask>();
 
-        for slot in 0..MAX_QUEUE_WORKERS as u64 {
+        let mut receivers = Vec::with_capacity(MAX_QUEUE_WORKERS);
+        for _ in 0..MAX_QUEUE_WORKERS {
+            receivers.push(receiver.clone());
+        }
+        drop(receiver);
+
+        for (slot, mut recv) in receivers.into_iter().enumerate() {
             let gate = gate.clone();
             let sender = sender.clone();
             let on_run = on_run.clone();
             tokio::spawn(async move {
-                while let Some(task) = receiver.recv().await {
-                    let runner = GateRunner::new(gate.clone(), sender.clone(), on_run.clone());
+                while let Some(task) = recv.recv().await {
+                    let mut runner = GateRunner::new(gate.clone(), sender.clone(), on_run.clone());
                     let gate = runner
                         .run(
                             task.run.slot,
@@ -595,6 +601,7 @@ mod tests {
                 retry_after: Duration::from_millis(1),
             }))
             .cycle()
+            .into_iter()
             .take((MAX_RESENDS + 5) as usize)
             .collect();
         let sender = FakeSender::new(outcomes);
