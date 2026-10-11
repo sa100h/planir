@@ -58,13 +58,18 @@ src/http/mod.rs, src/voice/mod.rs, src/bot/handlers/mod.rs (подключени
   предел тела для voice (документировать) — иначе фича не работает.
 
 ## TODO
-[ ] 1. src/storage/mod.rs (trait+fake+config)  → коммит
-[ ] 2. tests/audio_intake.rs (тесты лимитов/ключа) → коммит
-[ ] 3. src/voice/intake.rs → коммит
-[ ] 4. src/storage/s3.rs → коммит
-[ ] 5. src/http/routes/voice.rs + wiring (http/mod, voice/mod, mod) + config/state → коммит
-[ ] 6. cargo fmt/clippy/test полный → починка
-[ ] 7. push + отчёт
+[x] 1. src/storage/mod.rs (trait+fake+config)  → коммит 7cabce3
+[x] 2. tests/audio_intake.rs (тесты лимитов/ключа) → коммит d17e115
+[x] 3. src/voice/intake.rs → коммит 7cabce3
+[x] 4. src/storage/s3.rs → коммит 7cabce3
+[x] 5. src/http/routes/voice.rs + wiring (http/mod, voice/mod, mod) + config/state → коммит 7cabce3
+[x] 6. cargo fmt/clippy/test полный → зелёные (см. docs/tasks/P4-T2.md)
+[x] 7. push + отчёт
 
 ## Лог
 - старт: читаю SDK aws-sdk-s3 в кэше cargo (точный API endpoint_url/region/creds).
+- готово: trait+fake+s3, config (S3_ENDPOINT_URL/REGION/BUCKET), миграция
+  voice_uploads, intake (лимиты/ключ/идемпотентность), POST /api/v1/voice,
+  бот: голосовое → приём. Гейты: fmt=0, clippy=0 (cargo clippy --all-targets
+  --all-features -- -D warnings), cargo test 19 наборов / 253 passed / 0 failed.
+- не проверено: живой MinIO (S3_ENDPOINT_URL не задан) — тест есть, пропущен.
