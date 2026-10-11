@@ -46,7 +46,6 @@ use crate::bot::handlers::callbacks::CallbackAction;
 use crate::bot::send::{SendQueue, SendRequest, dedup_key};
 use crate::config::Config;
 use crate::error::AppError;
-use crate::jobs::queue;
 use crate::jobs::worker::{JobError, JobFuture, JobHandler};
 use crate::storage::{ObjectStore, StorageError};
 use crate::tasks::domain::{NewTask, TaskStatus};
@@ -482,17 +481,13 @@ pub async fn confirm_pending(
 
     let mut calendar_sync = false;
     if new_task.due_at.is_some() {
-        calendar_sync = has_active_calendar(pool, user_id).await?;
-        if calendar_sync {
-            let payload = json!({
-                "job_id": format!("{CALENDAR_SYNC_KIND}:{}", task.id),
-                "task_id": task.id.to_string(),
-                "user_id": user_id.to_string(),
-            });
-            // Идемпотентность обеспечивает очередь: второй раз та же пара
-            // (kind, job_id) строки не создаёт.
-            queue::enqueue(pool, CALENDAR_SYNC_KIND, &payload, Utc::now()).await?;
-        }
+        // Дебаунс (P5-T5c): ключ идемпотентности считается от подключения и
+        // пятиминутного окна, поэтому три подтверждения за пять минут дают один
+        // прогон, а не три. Для текста подтверждения важно только, есть ли
+        // активное подключение.
+        calendar_sync = crate::calendar::sync::enqueue_sync(pool, user_id, Some(task.id))
+            .await?
+            .has_connection();
     }
 
     tracing::info!(
