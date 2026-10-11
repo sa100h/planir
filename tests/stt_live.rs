@@ -25,15 +25,27 @@ use clap::Parser as _;
 use plannir::config::Config;
 use plannir::voice::stt::{SttProvider, transcribe_with_retry};
 
-/// Адрес сервиса из окружения; `None` — испытание пропускается.
+/// Адрес сервиса из окружения; `None` — испытание пропускается с напечатанной
+/// причиной (инвариант репозитория: без стенда `cargo test` зелёный, но пропуск
+/// обязан быть виден в выводе — молчаливый `ok` выглядит как пройденная проверка).
 fn live_base_url() -> Option<String> {
-    let url = std::env::var("STT_LIVE_BASE_URL").ok()?;
-    let url = url.trim().to_owned();
-    if url.is_empty() {
-        println!("пропуск: STT_LIVE_BASE_URL пуст — живой whisper не задан");
-        return None;
+    match std::env::var("STT_LIVE_BASE_URL") {
+        Ok(url) if !url.trim().is_empty() => Some(url.trim().to_owned()),
+        Ok(_) => {
+            eprintln!(
+                "[пропуск] STT_LIVE_BASE_URL пуст — живой whisper не задан; \
+                 прогон: just stt-live"
+            );
+            None
+        }
+        Err(_) => {
+            eprintln!(
+                "[пропуск] STT_LIVE_BASE_URL не задан — живой whisper не задан; \
+                 поднять: cd deploy && podman-compose up -d whisper; прогон: just stt-live"
+            );
+            None
+        }
     }
-    Some(url)
 }
 
 /// Ключ сервиса: переменная окружения или dev-значение стенда.
