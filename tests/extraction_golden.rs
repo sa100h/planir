@@ -13,6 +13,7 @@ use plannir::voice::extract::{
 fn fixed_now() -> chrono::DateTime<chrono::Utc> {
     chrono::DateTime::parse_from_rfc3339("2026-10-11T09:00:00Z")
         .expect("константа зашита в исходнике")
+        .with_timezone(&chrono::Utc)
 }
 
 /// Парсер с фиксированным временем (внутри парсера `Utc::now()` нет).
@@ -33,13 +34,13 @@ fn at(s: &str) -> chrono::DateTime<chrono::Utc> {
 /// `due` — ISO-UTC (`Z`) либо `None`; `remind` — минуты до напоминания.
 struct Case {
     phrase: &'static str,
-    due: Option<chrono::DateTime<chrono::Utc>>,
+    due: Option<&'static str>,
     remind: Option<i32>,
     /// Маркер, обязанный встретиться в `title` (для fallback `title` — сама фраза).
     keyword: &'static str,
 }
 
-const CASES: [Case; 34] = [
+const CASES: [Case; 33] = [
     // — «завтра», «послезавтра», явные даты —
     Case {
         phrase: "Позвонить маме завтра в 18:00",
@@ -261,12 +262,13 @@ fn golden_corpus_accuracy_ge_90_percent() {
         let extraction = from_transcript(case.phrase);
         let due = p.parse_due(case.phrase);
         let remind = p.parse_remind_offset(case.phrase);
+        let expected_due = case.due.map(at);
 
         total += 1;
-        if due == case.due {
+        if due == expected_due {
             matched += 1;
         } else {
-            failed.push(format!("due: {}", case.phrase));
+            failed.push(format!("due: «{}»", case.phrase));
         }
 
         total += 1;
@@ -325,10 +327,14 @@ fn golden_corpus_is_deterministic() {
 /// Мусор: пустая строка, 200 пробелов, эмодзи — обрезка/`needs_review`, без паники.
 #[test]
 fn garbage_input_needs_review_without_panic() {
-    for phrase in ["", " ".repeat(200), "\t\n ", "🎉🔊✂️"] {
-        let extraction = from_transcript(phrase.as_str().trim().to_owned().as_str());
-        let _ = extraction;
-        let direct = from_transcript(&phrase);
+    let phrases: Vec<String> = vec![
+        String::new(),
+        " ".repeat(200),
+        "\t\n ".to_owned(),
+        "🎉🔊✂️".to_owned(),
+    ];
+    for phrase in &phrases {
+        let direct = from_transcript(phrase);
         assert!(direct.needs_review);
         assert_eq!(direct.source, "fallback");
         assert_eq!(direct.task.due_at, None);
