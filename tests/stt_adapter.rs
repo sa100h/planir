@@ -11,15 +11,18 @@
 //! * аудиофикстура — 64 байта `\u{FF}FA\u{FF}FB` («испытательный сигнал»),
 //!   MIME `audio/wav`; реальных битов звука нет и не нужно.
 //! * повторное прогоняние: испытания не используют общие состояния
-//!   (каждое поднимает свой мок-сервер), поэтому `cargo test --test stt`
+//!   (каждое поднимает свой мок-сервер), поэтому `cargo test --test stt_adapter`
 //!   зелёное при любом числе повторных запусков.
 
 use std::time::Duration;
 
+use clap::Parser as _;
 use httpmock::Method::POST;
 use httpmock::MockServer;
-use plannir::config::Secret;
-use plannir::voice::stt::{LocalStt, OpenAiStt, SttError, transcribe_with_retry};
+use plannir::config::{Config, Secret};
+use plannir::voice::stt::{
+    LocalStt, OpenAiStt, SttError, SttProvider, SttProviderKind, transcribe_with_retry,
+};
 
 /// Аудиофикстура: 64 байта, MIME `audio/wav` (в белом списке `audio_part`).
 fn audio_fixture() -> Vec<u8> {
@@ -270,4 +273,61 @@ async fn stt_openai_without_key_is_permanent_no_http() {
         "отсутствие ключа обязан быть Permanent, получено: {err:?}"
     );
     assert!(_untouched.hits() == 0, "HTTP-запрос не должен уходить");
+}
+
+/// Переключение провайдера **конфигом** (`STT_PROVIDER`): ветка `openai` берётся
+/// из конфига вместе с адресом и ключом, дефолт — `local`.
+///
+/// Проверка дефолта гейтится `STT_PROVIDER` в окружении: `clap` с `env =`
+/// перекрывает `default_value`, и на машине с выставленной переменной ожидание
+/// «дефолт = local» было бы ложным.
+#[tokio::test]
+async fn stt_provider_switches_by_config() {
+    let server = MockServer::start();
+    let mock = server.mock(|when, then| {
+        when.method(POST).path("/audio/transcriptions");
+        then.status(200).body(r#"{"text":"из конфига"}"#);
+    });
+
+    let config = Config::parse_from([
+        "plannir",
+        "--database-url",
+        "postgres://127.0.0.1:1/planner",
+        "--stt-provider",
+        "openai",
+        "--stt-base-url",
+        &server.base_url(),
+        "--stt-api-key",
+        "test-fixture-key",
+    ]);
+    let provider = SttProvider::from_config(&config);
+    assert_eq!(
+        provider.kind(),
+        SttProviderKind::OpenAi,
+        "STT_PROVIDER=openai обязан дать ветку OpenAi"
+    );
+    assert_eq!(provider.name(), "openai");
+
+    // Адрес из конфига действительно доходит до клиента: мок отвечает.
+    let transcript = transcribe_with_retry(&provider, &audio_fixture(), "audio/wav")
+        .await
+        .expect("провайдер из конфига обязан ответить");
+    assert_eq!(transcript.text, "из конфига");
+    assert_eq!(transcript.provider, "openai");
+    mock.assert_hits(1);
+
+    if std::env::var_os("STT_PROVIDER").is_none() {
+        let default_config = Config::parse_from([
+            "plannir",
+            "--database-url",
+            "postgres://127.0.0.1:1/planner",
+        ]);
+        let default_provider = SttProvider::from_config(&default_config);
+        assert_eq!(
+            default_provider.kind(),
+            SttProviderKind::Local,
+            "без STT_PROVIDER провайдер обязан быть локальным"
+        );
+        assert_eq!(default_provider.name(), "local");
+    }
 }

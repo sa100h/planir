@@ -90,9 +90,7 @@ impl VoiceTranscriber for OpenAiStt {
         let request = match self.api_key.as_ref() {
             Some(key) => request.header("Authorization", format!("Bearer {}", key.expose())),
             None => {
-                return Err(SttError::Permanent(
-                    "не задан STT_API_KEY".to_owned(),
-                ));
+                return Err(SttError::Permanent("не задан STT_API_KEY".to_owned()));
             }
         };
 
