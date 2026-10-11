@@ -179,6 +179,34 @@ services:
       - planner-net
     restart: unless-stopped
 
+  # ── Radicale — CalDAV-стенд (P5-T3) ──────────────────────────
+  #   Живой CalDAV для приёмочных прогонов `cargo test --test
+  #   caldav_integration` (без стенда сценарий печатает `[пропуск]` с
+  #   причиной и не падает). Учётные данные — dev-заглушка из
+  #   deploy/radicale/users; порт только loopback. Версия закреплена
+  #   дайджестом (у образа нет версионных тегов, как и у whisper):
+  #   sha256:f1652ecb0510c0ae3c0eecdf7b79a9f543b71a7b21d6b3400ef23ffa3a8f7af2
+  #   (сборка 2026-10-11).
+  caldav:
+    image: docker.io/tomsquest/docker-radicale@sha256:f1652ecb0510c0ae3c0eecdf7b79a9f543b71a7b21d6b3400ef23ffa3a8f7af2
+    volumes:
+      - ./radicale/config:/config/config:ro
+      - ./radicale/users:/config/users:ro
+      - caldav-data:/data
+    ports:
+      # Порт хоста — под умолчание приёмочных испытаний (CALDAV_TEST_URL
+      # по умолчанию http://127.0.0.1:5233).
+      - "127.0.0.1:5233:5232"
+    healthcheck:
+      test: ["CMD-SHELL", "python3 -c \"import urllib.request,sys; r=urllib.request.urlopen('http://127.0.0.1:5232/', timeout=5); sys.exit(0 if r.status in (200,207,401) else 1)\""]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+    networks:
+      - planner-net
+    restart: unless-stopped
+
   # ── Caddy — локальный HTTPS (опциональный профиль `https`) ─────
   #   В минимальный стенд (`podman-compose up -d`) не входит.
   #   Запуск: `podman-compose --profile https up -d`
@@ -201,6 +229,8 @@ volumes:
   # Модель whisper (P4-T6): переживает `down`, поэтому повторный старт
   # стенда мгновенный, без скачивания ~464 МБ.
   whisper-data:
+  # Коллекции CalDAV-стенда (P5-T3): события живут между прогонами.
+  caldav-data:
 
 networks:
   planner-net:
