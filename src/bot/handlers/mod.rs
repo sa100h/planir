@@ -36,12 +36,17 @@ use crate::bot::api::BotApi;
 use crate::bot::webhook::UpdateHandler;
 use crate::config::Config;
 use crate::error::AppError;
+use crate::storage::{self, ObjectStore};
 use crate::users::{UserProfile, repo as users_repo};
+use crate::voice::intake::{self, AudioMeta, BotFileClient, BotFiles};
 
 pub use callbacks::{CallbackAction, MAX_CALLBACK_DATA};
 
 /// Сколько задач показывает `/tasks` (ТЗ §7: пять ближайших).
 pub const TASKS_IN_LIST: i64 = 5;
+
+/// Ответ на принятое голосовое/аудио сообщение (P4-T2).
+pub const VOICE_ACCEPTED: &str = "Принял аудио, скоро разберу.";
 
 /// Внешние ссылки, которые бот показывает в сообщениях (из конфигурации).
 #[derive(Debug, Clone, Default)]
@@ -155,16 +160,34 @@ pub struct Dispatcher {
     pool: PgPool,
     api: Arc<BotApi>,
     links: Links,
+    storage: Option<Arc<dyn ObjectStore>>,
+    files: Option<Arc<dyn BotFiles>>,
 }
 
 impl Dispatcher {
     /// Диспетчер поверх пула БД и клиента Bot API.
+    ///
+    /// Объектное хранилище и клиент файлов Bot API берутся из конфигурации:
+    /// без `S3_ENDPOINT_URL`/`S3_BUCKET` приём аудио выключен и голосовое
+    /// сообщение получает прежнюю подсказку.
     pub fn new(pool: PgPool, api: BotApi, config: &Config) -> Self {
+        let files: Option<Arc<dyn BotFiles>> = config
+            .telegram_bot_token
+            .clone()
+            .map(|token| Arc::new(BotFileClient::new(token)) as Arc<dyn BotFiles>);
         Self {
             pool,
             api: Arc::new(api),
             links: Links::from_config(config),
+            storage: storage::from_config(config),
+            files,
         }
+    }
+
+    /// Подменить объектное хранилище (нужно HTTP-слою и испытаниям).
+    pub fn with_storage(mut self, storage: Option<Arc<dyn ObjectStore>>) -> Self {
+        self.storage = storage;
+        self
     }
 
     /// Клиент Bot API (нужен HTTP-слою и испытаниям).
@@ -303,7 +326,16 @@ impl Dispatcher {
         let text = match &message.kind {
             MessageKind::Common(common) => match &common.media_kind {
                 MediaKind::Text(text) => text.text.as_str(),
-                MediaKind::Voice(_) => return self.cmd_voice(chat_id).await,
+                MediaKind::Voice(media) => {
+                    return self
+                        .intake_voice(chat_id, tg_user_id, AudioMeta::from_voice(&media.voice))
+                        .await;
+                }
+                MediaKind::Audio(media) => {
+                    return self
+                        .intake_voice(chat_id, tg_user_id, AudioMeta::from_audio(&media.audio))
+                        .await;
+                }
                 _ => "",
             },
             _ => "",
@@ -326,6 +358,49 @@ impl Dispatcher {
             Incoming::Text => {
                 self.api
                     .send_message(chat_id, help::NOT_A_COMMAND, None)
+                    .await
+            }
+        }
+    }
+
+    /// Голосовое/аудио сообщение: принять в приватное хранилище (P4-T2).
+    ///
+    /// Без сконфигурированного хранилища отвечает прежней подсказкой: тишины
+    /// не бывает ни в одном режиме. Отказ по лимитам (размер/длительность/тип)
+    /// приходит из приёмника и уходит пользователю понятным текстом.
+    async fn intake_voice(
+        &self,
+        chat_id: i64,
+        tg_user_id: i64,
+        meta: AudioMeta,
+    ) -> Result<(), AppError> {
+        let (Some(store), Some(files)) = (self.storage.as_ref(), self.files.as_ref()) else {
+            return self.cmd_voice(chat_id).await;
+        };
+
+        let profile = self.profile(tg_user_id).await?;
+        match intake::accept_bot(
+            &self.pool,
+            store.as_ref(),
+            files.as_ref(),
+            profile.id,
+            tg_user_id,
+            &meta,
+        )
+        .await
+        {
+            Ok(accepted) => {
+                let text = if accepted.duplicate {
+                    "Это аудио уже принято."
+                } else {
+                    VOICE_ACCEPTED
+                };
+                self.api.send_message(chat_id, text, None).await
+            }
+            Err(err) => {
+                tracing::warn!(error = %err, tg_user_id, "бот: голосовое сообщение не принято");
+                self.api
+                    .send_message(chat_id, err.user_message(), None)
                     .await
             }
         }

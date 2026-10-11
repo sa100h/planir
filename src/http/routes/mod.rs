@@ -6,4 +6,5 @@
 
 pub mod me;
 pub mod tasks;
+pub mod voice;
 pub mod webhook;
