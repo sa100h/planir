@@ -35,18 +35,22 @@
 //! наружу выходит только причина ([`SyncError`]) и идентификаторы.
 
 use std::fmt;
+use std::future::Future;
+use std::pin::Pin;
 use std::sync::Arc;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
-use chrono::{DateTime, Utc};
-use serde_json::Value;
+use chrono::{DateTime, Duration, Utc};
+use serde_json::{Value, json};
 use sqlx::{PgPool, Row as _};
 use uuid::Uuid;
 
 use crate::calendar::ics::{TASK_MARKER, event_from_task, parse_events, uid_for_task};
 use crate::calendar::provider::{CalendarProvider, ConnectionParams, ProviderError, RemoteEvent};
 use crate::crypto::envelope::{CryptoError, Keyring};
+use crate::error::AppError;
+use crate::jobs::queue;
 use crate::jobs::worker::{JobError, JobFuture, JobHandler};
 use crate::tasks::repo as tasks_repo;
 
@@ -55,6 +59,146 @@ use crate::tasks::repo as tasks_repo;
 /// То же значение пишет подтверждение голосовой задачи (`voice.confirm`),
 /// поэтому константа здесь одна на оба места.
 pub const SYNC_JOB_KIND: &str = "calendar.sync";
+
+/// Окно дебаунса триггеров синхронизации, секунды (P5-T5c).
+///
+/// Декомпозиция P5-T5: «3 триггера за 5 минут → 1 job». Триггер — подтверждение
+/// задачи (голос или Mini App); прогон синхронизации читает коллекцию целиком
+/// (CalDAV дельты по времени не отдаёт), поэтому чаще, чем раз в окно, его
+/// гонять нечего.
+pub const SYNC_DEBOUNCE_WINDOW_SECS: i64 = 300;
+
+/// После скольких неудачных попыток одного прогона уведомляем владельца (P5-T5c).
+pub const ALERT_AFTER_ATTEMPTS: i32 = 3;
+
+/// Период проверки «сутки без синхронизации», секунды (тик воркера, P5-T5c).
+pub const REALIGN_TICK_SECS: u64 = 600;
+
+/// Номер окна дебаунса для момента `now` (`now / окно`).
+fn sync_window(now: DateTime<Utc>) -> i64 {
+    now.timestamp().div_euclid(SYNC_DEBOUNCE_WINDOW_SECS)
+}
+
+/// Момент окончания окна дебаунса, в которое попадает `now`.
+fn window_end(now: DateTime<Utc>) -> DateTime<Utc> {
+    let end = (sync_window(now) + 1) * SYNC_DEBOUNCE_WINDOW_SECS;
+    now + Duration::seconds(end - now.timestamp())
+}
+
+/// Что вышло из постановки синхронизации с дебаунсом (P5-T5c).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SyncEnqueue {
+    /// Строка очереди создана (`jobs.id`).
+    Queued(i64),
+    /// Строка этого окна уже стоит: второй и третий триггер работу не удваивают.
+    AlreadyQueued,
+    /// Активного подключения нет — синхронизировать нечего.
+    NoConnection,
+}
+
+impl SyncEnqueue {
+    /// Есть ли активное подключение.
+    ///
+    /// Нужно вызывающему для текста подтверждения: «синхронизация поставлена» и
+    /// «уже поставлена в этом окне» — для пользователя одно и то же, а
+    /// [`SyncEnqueue::NoConnection`] — другое.
+    pub fn has_connection(self) -> bool {
+        !matches!(self, Self::NoConnection)
+    }
+}
+
+/// Поставить синхронизацию с дебаунсом триггеров (P5-T5c).
+///
+/// Ключ идемпотентности считается от **подключения и окна**, а не от задачи:
+/// три подтверждения за пять минут дают одну строку очереди вместо трёх.
+/// Запуск планируется на конец окна — тогда прогон один на окно и видит все
+/// локальные правки, накопленные за это время (`push` берёт всё с
+/// `updated_at > last_sync_at`). Цена — задержка до конца окна; её закрывает
+/// [`realign_connections`] как страховка на сутки.
+///
+/// # Ошибки
+/// [`AppError::Database`] — сбой запроса.
+pub async fn enqueue_sync(
+    pool: &PgPool,
+    user_id: Uuid,
+    task_id: Option<Uuid>,
+) -> Result<SyncEnqueue, AppError> {
+    let connection_id: Option<Uuid> = sqlx::query_scalar(
+        "SELECT id FROM calendar_connections \
+         WHERE user_id = $1 AND active ORDER BY created_at DESC LIMIT 1",
+    )
+    .bind(user_id)
+    .fetch_optional(pool)
+    .await?;
+
+    let Some(connection_id) = connection_id else {
+        return Ok(SyncEnqueue::NoConnection);
+    };
+
+    let now = Utc::now();
+    let mut payload = json!({
+        "connection_id": connection_id.to_string(),
+        "user_id": user_id.to_string(),
+    });
+    // `job_id` — ключ идемпотентности окна; `task_id` оставлен справкой (по нему
+    // голосовое подтверждение видит, что синхронизация поставлена).
+    let job = format!("{SYNC_JOB_KIND}:{connection_id}:{}", sync_window(now));
+    if let Some(map) = payload.as_object_mut() {
+        map.insert("job_id".to_owned(), Value::String(job));
+        if let Some(task_id) = task_id {
+            map.insert("task_id".to_owned(), Value::String(task_id.to_string()));
+        }
+    }
+
+    Ok(
+        match queue::enqueue(pool, SYNC_JOB_KIND, &payload, window_end(now)).await? {
+            Some(id) => SyncEnqueue::Queued(id),
+            None => SyncEnqueue::AlreadyQueued,
+        },
+    )
+}
+
+/// Поставить синхронизацию подключениям, которые сутки не сверялись (P5-T5c).
+///
+/// Плановое выравнивание: подключение, по которому давно не было триггеров,
+/// всё равно сверяется с календарём, поэтому правки и удаления на стороне
+/// календаря не копятся. Ключ идемпотентности — подключение, сутки и слово
+/// `realign`: повторный тик в те же сутки вторую строку не создаёт.
+///
+/// Возвращает число поставленных задач.
+///
+/// # Ошибки
+/// [`AppError::Database`] — сбой запроса.
+pub async fn realign_connections(pool: &PgPool) -> Result<usize, AppError> {
+    let rows: Vec<(Uuid, Uuid)> = sqlx::query_as(
+        "SELECT id, user_id FROM calendar_connections \
+         WHERE active AND (last_sync_at IS NULL OR last_sync_at < now() - interval '24 hours')",
+    )
+    .fetch_all(pool)
+    .await?;
+
+    let day = Utc::now().timestamp().div_euclid(86_400);
+    let mut queued = 0;
+    for (connection_id, user_id) in rows {
+        let payload = json!({
+            "job_id": format!("{SYNC_JOB_KIND}:{connection_id}:realign:{day}"),
+            "connection_id": connection_id.to_string(),
+            "user_id": user_id.to_string(),
+        });
+        if queue::enqueue(pool, SYNC_JOB_KIND, &payload, Utc::now())
+            .await?
+            .is_some()
+        {
+            queued += 1;
+            tracing::info!(
+                %connection_id,
+                %user_id,
+                "calendar.sync: подключение сутки не сверялось — выравнивание поставлено"
+            );
+        }
+    }
+    Ok(queued)
+}
 
 /// Ключ JSONB-конверта: версия формата.
 const KEY_ENVELOPE_VERSION: &str = "v";
@@ -721,9 +865,27 @@ fn params_from_plain(plain: &Value, folder: &str) -> Result<ConnectionParams, Sy
 
 /// Обработчик очереди для `calendar.sync`.
 ///
-/// Подключение берётся по `user_id` из payload-а: подтверждение голосовой
-/// задачи ставит задачу с `task_id`, но синхронизируется подключение целиком,
-/// а не одна задача, — иначе прогон на каждое событие был бы лишней работой.
+/// Обработчик `calendar.sync` и канал уведомлений владельца.
+///
+/// Подключение берётся по `user_id` из payload-а (или по явному `connection_id`,
+/// который ставят [`enqueue_sync`] и [`realign_connections`]): подтверждение
+/// голосовой задачи ставит задачу с `task_id`, но синхронизируется подключение
+/// целиком, а не одна задача, — иначе прогон на каждое событие был бы лишней
+/// работой.
+///
+/// Канал уведомления владельца подключения (P5-T5c).
+///
+/// Отдельный трейт, а не `SendQueue` напрямую: обработчику нужен только факт
+/// отправки, а испытания подставляют счётчик вместо телеграма.
+pub trait NotifyAlert: Send + Sync {
+    /// Отправить владельцу одну строку текста (без секретов).
+    fn alert<'a>(&'a self, tg_user_id: i64, user_id: Uuid, text: String) -> AlertFuture<'a>;
+}
+
+/// Будущее отправки уведомления.
+pub type AlertFuture<'a> = Pin<Box<dyn Future<Output = Result<(), String>> + Send + 'a>>;
+
+/// Обработчик `calendar.sync`.
 pub struct CalendarSyncHandler {
     /// Пул PostgreSQL.
     pool: PgPool,
@@ -731,6 +893,8 @@ pub struct CalendarSyncHandler {
     provider: Arc<dyn CalendarProvider>,
     /// Ключи конверта секретов; `None` — только открытые `config` (dev).
     keyring: Option<Keyring>,
+    /// Куда сообщать о серии неудач; `None` — только лог.
+    notifier: Option<Arc<dyn NotifyAlert>>,
 }
 
 impl CalendarSyncHandler {
@@ -744,7 +908,14 @@ impl CalendarSyncHandler {
             pool,
             provider,
             keyring,
+            notifier: None,
         }
+    }
+
+    /// Добавить канал уведомлений о серии неудач (P5-T5c).
+    pub fn with_notifier(mut self, notifier: Option<Arc<dyn NotifyAlert>>) -> Self {
+        self.notifier = notifier;
+        self
     }
 
     /// Прогон по конкретному подключению (испытания и ручной запуск).
@@ -761,6 +932,73 @@ impl CalendarSyncHandler {
         )
         .await
     }
+
+    /// Предупредить владельца, если у строки очереди накопилось
+    /// [`ALERT_AFTER_ATTEMPTS`] неудачных попыток.
+    ///
+    /// Считаются попытки **строки очереди** (`jobs.attempts`): воркер увеличивает
+    /// счётчик при взятии задачи, поэтому третья неудача видна обработчику как
+    /// `attempts = 3`. Условие строгое (`==`), а не «не меньше»: иначе повторный
+    /// claim той же строки отправил бы второй алерт об одной и той же неудаче.
+    /// Текст собирается из варианта [`SyncError`], который пароль не несёт.
+    async fn alert_if_exhausted(&self, payload: &Value, user_id: Uuid, err: &SyncError) {
+        let Some(notifier) = self.notifier.as_ref() else {
+            return;
+        };
+        let Some(job_id) = payload.get("job_id").and_then(Value::as_str) else {
+            return;
+        };
+        let attempts: Option<i32> = match sqlx::query_scalar(
+            "SELECT attempts FROM jobs WHERE kind = $1 AND payload->>'job_id' = $2",
+        )
+        .bind(SYNC_JOB_KIND)
+        .bind(job_id)
+        .fetch_optional(&self.pool)
+        .await
+        {
+            Ok(attempts) => attempts,
+            Err(err) => {
+                tracing::warn!(error = %err, "calendar.sync: счётчик попыток не прочитан");
+                return;
+            }
+        };
+        if attempts != Some(ALERT_AFTER_ATTEMPTS) {
+            return;
+        }
+
+        let tg_user_id: Option<i64> =
+            match sqlx::query_scalar("SELECT tg_user_id FROM users WHERE id = $1")
+                .bind(user_id)
+                .fetch_optional(&self.pool)
+                .await
+            {
+                Ok(value) => value,
+                Err(err) => {
+                    tracing::warn!(error = %err, "calendar.sync: получатель алерта не найден");
+                    return;
+                }
+            };
+        let Some(tg_user_id) = tg_user_id else {
+            return;
+        };
+
+        let text = format!(
+            "Не удаётся синхронизировать календарь: {ALERT_AFTER_ATTEMPTS} неудачные попытки подряд.\n\
+             Причина: {err}\nПроверьте подключение календаря в настройках."
+        );
+        match notifier.alert(tg_user_id, user_id, text).await {
+            Ok(()) => tracing::info!(
+                %user_id,
+                attempts = ALERT_AFTER_ATTEMPTS,
+                "calendar.sync: владельцу отправлен алерт о серии неудач"
+            ),
+            Err(reason) => tracing::warn!(
+                %user_id,
+                reason = %reason,
+                "calendar.sync: алерт не отправлен"
+            ),
+        }
+    }
 }
 
 impl JobHandler for CalendarSyncHandler {
@@ -776,11 +1014,21 @@ impl JobHandler for CalendarSyncHandler {
                 ));
             };
 
+            // Подключение: явное из payload-а (ставит [`enqueue_sync`] и
+            // [`realign_connections`]) или последнее активное у пользователя —
+            // так работает подтверждение голосовой задачи.
+            let explicit = payload
+                .get("connection_id")
+                .and_then(Value::as_str)
+                .and_then(|raw| Uuid::parse_str(raw).ok());
             let connection_id: Option<Uuid> = sqlx::query_scalar(
                 "SELECT id FROM calendar_connections \
-                 WHERE user_id = $1 AND active ORDER BY created_at DESC LIMIT 1",
+                 WHERE user_id = $1 AND active \
+                 AND ($2::uuid IS NULL OR id = $2) \
+                 ORDER BY created_at DESC LIMIT 1",
             )
             .bind(user_id)
+            .bind(explicit)
             .fetch_optional(&self.pool)
             .await
             .map_err(|err| JobError::transient(format!("calendar.sync: база: {err}")))?;
@@ -811,6 +1059,8 @@ impl JobHandler for CalendarSyncHandler {
                 }
                 Err(err) => {
                     tracing::warn!(%user_id, %connection_id, error = %err, "calendar.sync: отказ");
+                    // Алерт после серии неудач: только при исчерпании попыток.
+                    self.alert_if_exhausted(&payload, user_id, &err).await;
                     Err(job_error(&err))
                 }
             }
@@ -871,6 +1121,36 @@ mod tests {
 
     /// Ключ 32 байта для испытаний (в репозитории секретов нет — фикстура).
     const TEST_KEY: [u8; 32] = [7u8; 32];
+
+    /// Окно дебаунса: внутри окна номер один, на границе — следующий (P5-T5c).
+    #[test]
+    fn debounce_window_number_changes_only_at_the_boundary() {
+        let start = DateTime::from_timestamp(1_700_000_000, 0).expect("момент");
+        // 1_700_000_000 = 300 * 5 666 666 + 200, то есть 200-я секунда окна:
+        // до его конца остаётся 100 секунд.
+        let boundary = start + Duration::seconds(100);
+        assert_eq!(window_end(start), boundary, "запуск — на конец окна");
+        assert_eq!(
+            window_end(start).timestamp() % SYNC_DEBOUNCE_WINDOW_SECS,
+            0,
+            "конец окна лежит на его границе"
+        );
+        assert_eq!(
+            sync_window(start),
+            sync_window(start + Duration::seconds(99)),
+            "последняя секунда окна даёт тот же ключ"
+        );
+        assert_ne!(
+            sync_window(start),
+            sync_window(boundary),
+            "с началом нового окна ключ меняется — триггер снова ставит задачу"
+        );
+        assert_eq!(
+            window_end(boundary),
+            boundary + Duration::seconds(SYNC_DEBOUNCE_WINDOW_SECS),
+            "на границе окно уже следующее"
+        );
+    }
 
     fn keyring() -> Keyring {
         let key = crate::crypto::envelope::EnvelopeKey::new("test", &TEST_KEY).expect("ключ");
