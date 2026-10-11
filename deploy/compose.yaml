@@ -14,6 +14,10 @@ services:
         condition: service_healthy
       redis:
         condition: service_healthy
+      # STT-сервис стенда (P4-T6): приложение стартует, когда whisper
+      # отвечает на /health — иначе первый голос упал бы в 502.
+      whisper:
+        condition: service_healthy
     environment:
       DATABASE_URL: postgres://planner:planner@db:5432/planner
       REDIS_URL: redis://redis:6379
@@ -27,10 +31,12 @@ services:
       # Mini App (P3-T2): адрес для ссылок в сообщениях бота. Заглушка для
       # локального стенда; без него бот отвечает текстом, но без кнопки.
       MINI_APP_URL: "http://localhost:8080"
-      # STT (P4-T3): локальный whisper-сервер; внешний ключ не нужен.
-      STT_PROVIDER: local
-      STT_API_KEY: "localdev-stt-key"
-      STT_BASE_URL: "http://127.0.0.1:8081/v1"
+      # STT (P4-T3 + sidecar P4-T6): whisper-сервис стенда (ниже), внешний
+      # ключ не нужен. Адрес по умолчанию — сервис `whisper` внутри сети;
+      # внешний STT подставляется переменной STT_BASE_URL из `.env`.
+      STT_PROVIDER: "${STT_PROVIDER:-local}"
+      STT_API_KEY: "${STT_API_KEY:-localdev-stt-key}"
+      STT_BASE_URL: "${STT_BASE_URL:-http://whisper:9000/v1}"
       STT_MODEL: whisper-1
       STT_LANGUAGE: ru
       STT_TIMEOUT_SECS: "60"
@@ -133,6 +139,46 @@ services:
       - planner-net
     restart: "no"
 
+  # ── Whisper — локальный STT стенда (P4-T6) ────────────────────
+  #   OpenAI-совместимый `POST /v1/audio/transcriptions` (multipart `file` и
+  #   `model`) → `{"text": "..."}` — ровно тот контракт, что ждёт адаптер
+  #   P4-T3. Модель скачивается при первом старте (~464 МБ для `small`) и
+  #   живёт в томе `whisper-data`; для офлайн-нод её кладут заранее
+  #   (`whisper_manage --downloadmodel small`) и ставят `WHISPER_LOCAL_ONLY`.
+  #   Версионных тегов у образа нет (только `latest`/`cuda`), поэтому
+  #   зафиксирован дайджест:
+  #   sha256:a602f05d7dcbd2fb3dd3b0ef930c723ac2723471fa45832a8907245f3169bd17
+  #   (сборка 2026-10-08, revision 97a21dca). Подробности — deploy/README.md.
+  whisper:
+    image: docker.io/hwdsl2/whisper-server:latest
+    environment:
+      WHISPER_MODEL: "${WHISPER_MODEL:-small}"
+      WHISPER_LANGUAGE: "${WHISPER_LANGUAGE:-ru}"
+      # Ключ задан явно: без него образ генерирует собственный, и приложение
+      # с STT_API_KEY из `.env` получало бы 401.
+      WHISPER_API_KEY: "${STT_API_KEY:-localdev-stt-key}"
+      WHISPER_THREADS: "${WHISPER_THREADS:-4}"
+      WHISPER_COMPUTE_TYPE: int8
+      WHISPER_MAX_UPLOAD_MB: "1024"
+    volumes:
+      - whisper-data:/var/lib/whisper
+    ports:
+      # Только loopback: приложение ходит на http://whisper:9000 внутри
+      # сети, порт хоста нужен лишь приёмочным прогонам из репозитория
+      # (`just stt-live`). Тот же приём, что у `caddy`.
+      - "127.0.0.1:8081:9000"
+    healthcheck:
+      # /health отдаёт {"status":"ok","model":"..."}; python3 есть в образе.
+      test: ["CMD-SHELL", "python3 -c \"import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:9000/health', timeout=5).status == 200 else 1)\""]
+      interval: 15s
+      timeout: 10s
+      retries: 5
+      # Первый старт = скачивание модели, поэтому запас больше, чем у БД.
+      start_period: 120s
+    networks:
+      - planner-net
+    restart: unless-stopped
+
   # ── Caddy — локальный HTTPS (опциональный профиль `https`) ─────
   #   В минимальный стенд (`podman-compose up -d`) не входит.
   #   Запуск: `podman-compose --profile https up -d`
@@ -152,6 +198,9 @@ services:
 
 volumes:
   pgdata:
+  # Модель whisper (P4-T6): переживает `down`, поэтому повторный старт
+  # стенда мгновенный, без скачивания ~464 МБ.
+  whisper-data:
 
 networks:
   planner-net:
