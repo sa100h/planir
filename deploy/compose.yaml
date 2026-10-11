@@ -25,8 +25,15 @@ services:
       # / systemd credentials. Секреты в этом файле не хранятся.
       TELEGRAM_BOT_TOKEN: "0:localdevtoken"
       # Mini App (P3-T2): адрес для ссылок в сообщениях бота. Заглушка для
-      # локального стеда; без него бот отвечает текстом, но без кнопки.
+      # локального стенда; без него бот отвечает текстом, но без кнопки.
       MINI_APP_URL: "http://localhost:8080"
+      # STT (P4-T3): локальный whisper-сервер; внешний ключ не нужен.
+      STT_PROVIDER: local
+      STT_API_KEY: "localdev-stt-key"
+      STT_BASE_URL: "http://127.0.0.1:8081/v1"
+      STT_MODEL: whisper-1
+      STT_LANGUAGE: ru
+      STT_TIMEOUT_SECS: "60"
       # Webhook (P3-T1): без этих двух значений маршрут приёма апдейтов не
       # монтируется вовсе (404). Значения — заглушки для локального стеда.
       WEBHOOK_PATH_TOKEN: "0123456789ab"
