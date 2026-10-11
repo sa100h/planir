@@ -20,7 +20,10 @@ use std::sync::Arc;
 use plannir::bot::api::BotApi;
 use plannir::bot::limits::SendLimits;
 use plannir::bot::send::{SendConfig, SendQueue};
+use plannir::calendar::caldav::CalDavProvider;
+use plannir::calendar::sync::{CalendarSyncHandler, SYNC_JOB_KIND};
 use plannir::config::Config;
+use plannir::crypto::envelope::{EnvelopeKey, Keyring};
 use plannir::db::{self, PoolConfig};
 use plannir::jobs::worker::{Handlers, RunConfig, run};
 use plannir::shutdown::{self, Shutdown};
@@ -50,6 +53,16 @@ async fn main() -> Result<(), Box<dyn Error>> {
             config.clone(),
             store,
             sender,
+        )),
+    );
+    // P5-T5: синхронизация календаря. Провайдер в v1 один — CalDAV (D7);
+    // подключения `google` обработчик отвергает постоянным отказом.
+    handlers.register(
+        SYNC_JOB_KIND,
+        Arc::new(CalendarSyncHandler::new(
+            pool.clone(),
+            Arc::new(CalDavProvider::new()),
+            keyring_from_env(),
         )),
     );
     if handlers.is_empty() {
@@ -91,4 +104,32 @@ fn build_sender(config: &Config, shutdown: Shutdown) -> Option<Arc<SendQueue>> {
         shutdown,
         SendConfig::default(),
     )))
+}
+
+/// Ключи конверта секретов календаря из окружения (`CALENDAR_ENCRYPTION_KEY`
+/// — base64 32 байта, `CALENDAR_KEY_ID` — имя ключа для ротации).
+///
+/// `None` — ключа нет: синхронизация работает только с открытыми `config`
+/// (dev-стенд и испытания). Зашифрованное подключение в этом режиме получит
+/// явный отказ `config` вместо попытки «расшифровать наугад».
+///
+/// Значения ключей в логи не попадают: печатается имя ключа и только при
+/// успешной сборке.
+fn keyring_from_env() -> Option<Keyring> {
+    let encoded = std::env::var("CALENDAR_ENCRYPTION_KEY")
+        .ok()
+        .filter(|value| !value.trim().is_empty())?;
+    let key_id = std::env::var("CALENDAR_KEY_ID").unwrap_or_else(|_| "calendar-default".to_owned());
+
+    match EnvelopeKey::from_base64(key_id.clone(), &encoded) {
+        Ok(key) => {
+            tracing::info!(key_id, "jobs: ключ конверта календаря прочитан");
+            Some(Keyring::new(key))
+        }
+        Err(err) => {
+            // Причина отказа — без значения ключа.
+            tracing::warn!(key_id, error = %err, "jobs: CALENDAR_ENCRYPTION_KEY не разобран");
+            None
+        }
+    }
 }
