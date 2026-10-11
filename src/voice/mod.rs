@@ -4,5 +4,6 @@
 //! хранилище ([`intake`]). P4-T3: STT-адаптер ([`stt`]) — байты аудио → текст.
 //! Извлечение задачи (P4-T4/T5) — дальше.
 
+pub mod extract;
 pub mod intake;
 pub mod stt;
