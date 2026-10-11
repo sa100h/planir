@@ -325,10 +325,10 @@ async fn sync_event(
             Ok(Outcome::Deleted)
         }
         Some(task) => {
-            if let (Some(stored), Some(remote)) = (stored.as_deref(), event.etag.as_deref()) {
-                if stored == remote {
-                    return Ok(Outcome::Unchanged);
-                }
+            if let (Some(stored), Some(remote)) = (stored.as_deref(), event.etag.as_deref())
+                && stored == remote
+            {
+                return Ok(Outcome::Unchanged);
             }
             // task-wins: содержимое события собирается из задачи.
             let ics = match event_from_task(&task) {
