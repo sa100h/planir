@@ -389,3 +389,214 @@ fn truncation_counts_chars_not_bytes() {
     assert_eq!(truncate_chars("абв", 2), "аб");
     assert_eq!(truncate_chars("", 5), "");
 }
+
+// ── Шаг 4: LLM-извлечение (мок-сервер, живых сервисов не требуется) ─────────
+
+use clap::Parser as _;
+use httpmock::Method::POST;
+use httpmock::MockServer;
+use plannir::config::{Config, Secret};
+use plannir::voice::extract::{ExtractProviderKind, LlmExtractor};
+use std::time::Duration;
+
+/// Ответ `/chat/completions` с указанным содержимым.
+fn chat_body(content: &str) -> String {
+    serde_json::json!({"choices": [{"message": {"role": "assistant", "content": content}}]})
+        .to_string()
+}
+
+fn extractor(server: &MockServer, api_key: Option<Secret>, timeout: Duration) -> LlmExtractor {
+    LlmExtractor::new(server.base_url(), "test-model".to_owned(), api_key, timeout)
+}
+
+/// Валидный JSON: `title` берётся у модели, дата и напоминание — у парсера фразы.
+#[tokio::test]
+async fn llm_extracts_fields_and_phrase_date_wins() {
+    let server = MockServer::start();
+    let mock = server.mock(|when, then| {
+        when.method(POST).path("/chat/completions");
+        then.status(200).body(chat_body(
+            r#"{"title":"Позвонить маме","due_at":"2026-12-31T10:00:00Z","remind_offset_min":15,
+                "priority":2,"tags":["семья"],"confidence":0.91}"#,
+        ));
+    });
+
+    let phrase = "Позвонить маме 12.10.2026 18:00 за 30 минут";
+    let extraction = extractor(
+        &server,
+        Some(Secret::new("test-fixture-key")),
+        Duration::from_secs(5),
+    )
+    .extract(phrase, &parser())
+    .await;
+
+    assert_eq!(extraction.source, "llm");
+    assert!(!extraction.needs_review, "0.91 выше порога 0.8");
+    assert_eq!(extraction.task.title, "Позвонить маме");
+    assert_eq!(
+        extraction.task.due_at,
+        parser().parse_due(phrase),
+        "дата фразы приоритетнее даты модели"
+    );
+    assert_eq!(extraction.task.remind_offset_min, Some(30));
+    assert_eq!(extraction.task.priority, 2);
+    assert_eq!(extraction.task.tags, vec!["семья".to_owned()]);
+    mock.assert_hits(1);
+}
+
+/// Мусор вместо JSON, `401`, таймаут и отсутствие ключа — деградация, не паника.
+#[tokio::test]
+async fn llm_failures_fall_back_without_panic() {
+    let phrase = "Позвонить маме завтра";
+
+    // мусор вместо JSON
+    let garbage = MockServer::start();
+    let mock = garbage.mock(|when, then| {
+        when.method(POST).path("/chat/completions");
+        then.status(200).body("это не JSON вовсе");
+    });
+    let extraction = extractor(
+        &garbage,
+        Some(Secret::new("test-fixture-key")),
+        Duration::from_secs(5),
+    )
+    .extract(phrase, &parser())
+    .await;
+    assert_eq!(extraction.source, "fallback");
+    assert_eq!(extraction.task.title, phrase);
+    assert!(extraction.needs_review);
+    mock.assert_hits(1);
+
+    // 401
+    let unauthorized = MockServer::start();
+    let mock = unauthorized.mock(|when, then| {
+        when.method(POST).path("/chat/completions");
+        then.status(401).body(r#"{"error":"invalid api key"}"#);
+    });
+    let extraction = extractor(
+        &unauthorized,
+        Some(Secret::new("test-fixture-key")),
+        Duration::from_secs(5),
+    )
+    .extract(phrase, &parser())
+    .await;
+    assert_eq!(extraction.source, "fallback");
+    mock.assert_hits(1);
+
+    // таймаут: мок отвечает позже, чем таймаут клиента
+    let slow = MockServer::start();
+    let mock = slow.mock(|when, then| {
+        when.method(POST).path("/chat/completions");
+        then.status(200)
+            .delay(Duration::from_millis(700))
+            .body(chat_body(r#"{"title":"Позвонить маме","confidence":0.95}"#));
+    });
+    let extraction = extractor(
+        &slow,
+        Some(Secret::new("test-fixture-key")),
+        Duration::from_millis(200),
+    )
+    .extract(phrase, &parser())
+    .await;
+    assert_eq!(extraction.source, "fallback", "таймаут не должен всплывать");
+    mock.assert_hits(1);
+
+    // нет ключа: запрос не уходит вовсе
+    let untouched = MockServer::start();
+    let mock = untouched.mock(|when, then| {
+        when.method(POST).path("/chat/completions");
+        then.status(200)
+            .body(chat_body(r#"{"title":"Позвонить маме","confidence":0.95}"#));
+    });
+    let extraction = extractor(&untouched, None, Duration::from_secs(5))
+        .extract(phrase, &parser())
+        .await;
+    assert_eq!(extraction.source, "fallback");
+    assert_eq!(mock.hits(), 0, "без EXTRACT_API_KEY запрос не уходит");
+}
+
+/// Поля вне доменных правил (`title` короче 3 символов) — деградация.
+#[tokio::test]
+async fn llm_invalid_title_falls_back() {
+    let server = MockServer::start();
+    server.mock(|when, then| {
+        when.method(POST).path("/chat/completions");
+        then.status(200)
+            .body(chat_body(r#"{"title":"ab","confidence":0.99}"#));
+    });
+
+    let phrase = "Позвонить маме завтра";
+    let extraction = extractor(
+        &server,
+        Some(Secret::new("test-fixture-key")),
+        Duration::from_secs(5),
+    )
+    .extract(phrase, &parser())
+    .await;
+    assert_eq!(extraction.source, "fallback");
+    assert_eq!(extraction.task.title, phrase);
+}
+
+/// Очень длинный текст (≥20 000 символов) не роняет извлечение: текст уходит
+/// обрезанным до 8 КБ (границу проверяет модульный тест `truncate_bytes`).
+#[tokio::test]
+async fn llm_very_long_text_does_not_panic() {
+    let server = MockServer::start();
+    let mock = server.mock(|when, then| {
+        when.method(POST).path("/chat/completions");
+        then.status(200).body(chat_body(
+            r#"{"title":"Разобрать длинное сообщение","priority":1,"confidence":0.9}"#,
+        ));
+    });
+
+    let long = format!("{} и ещё немного текста", "слово ".repeat(4_000));
+    assert!(
+        long.chars().count() >= 20_000,
+        "текст действительно длинный"
+    );
+    let extraction = extractor(
+        &server,
+        Some(Secret::new("test-fixture-key")),
+        Duration::from_secs(5),
+    )
+    .extract(&long, &parser())
+    .await;
+
+    assert_eq!(extraction.source, "llm");
+    assert_eq!(extraction.task.title, "Разобрать длинное сообщение");
+    mock.assert_hits(1);
+}
+
+/// `EXTRACT_PROVIDER` из конфига: `llm` даёт ветку LLM, дефолт — `none`.
+/// Проверка дефолта гейтится окружением (`env =` перекрывает `default_value`).
+#[test]
+fn extract_provider_switches_by_config() {
+    let config = Config::parse_from([
+        "plannir",
+        "--database-url",
+        "postgres://127.0.0.1:1/planner",
+        "--extract-provider",
+        "llm",
+        "--extract-base-url",
+        "http://127.0.0.1:9/v1",
+    ]);
+    assert_eq!(config.extract_provider, ExtractProviderKind::Llm);
+    assert_eq!(config.extract_base_url, "http://127.0.0.1:9/v1");
+    assert!(
+        config.extract_api_key.is_none(),
+        "ключ не задан — значение по умолчанию пустое"
+    );
+
+    if std::env::var_os("EXTRACT_PROVIDER").is_none() {
+        let default_config = Config::parse_from([
+            "plannir",
+            "--database-url",
+            "postgres://127.0.0.1:1/planner",
+        ]);
+        assert_eq!(
+            default_config.extract_provider,
+            ExtractProviderKind::Disabled,
+            "без EXTRACT_PROVIDER извлечение без LLM"
+        );
+    }
+}

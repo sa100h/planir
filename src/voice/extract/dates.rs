@@ -5,7 +5,7 @@
 //!   «через N дней/недель» (цифры и русские слова), «в <день недели>»
 //!   (ближайший день недели, включая сегодняшний);
 //! - время: «в ЧЧ:ММ» (явное — приоритет), «утром» = 09:00, «днём» = 13:00,
-//!   «вечером» = 18:00 (местное); ни даты, ни времени — 12:00 местного;
+//!   «вечером» = 18:00 (местное); ни даты, ни времени — `None` (срок не определён);
 //! - «в ЧЧ:ММ» без даты → сегодня; если момент уже прошёл — завтра
 //!   (голосовые сообщения о будущем);
 //! - местное время считается через `FixedOffset::east_opt(tz_offset_minutes * 60)`;
@@ -32,16 +32,40 @@ impl DateParser {
     }
 
     /// Разобрать срок фразы → момент, UTC. `None` — дата не найдена
-    /// (включая не поддерживаемые в v1 формы).
+    /// (ни явной, ни относительной формы; «на следующей неделе» в v1
+    /// не поддерживается — тоже `None`).
+    ///
+    /// Время: явное «ЧЧ:ММ» → сегодня (завтра, если момент прошёл);
+    /// «утром/днём/вечером» → 09:00/13:00/18:00 местного дня; при явной дате
+    /// без времени — 09:00 местного дня; ни даты, ни времени — `None`.
     pub fn parse_due(&self, phrase: &str) -> Option<chrono::DateTime<Utc>> {
         let offset = self.offset();
         let local_now = self.now.with_timezone(&offset);
         let today = local_now.date_naive();
-        let tokens = phrase.tokens();
+        // Токены — из нижнего регистра: «В пятницу» и «в пятницу» разбираются
+        // одинаково (срок считается по самой фразе целиком, не по заголовку).
+        let lowered = phrase.to_lowercase();
+        let tokens = lowered.tokens();
 
-        let local_date = explicit_local_date(&tokens)
-            .or_else(|| relative_local_date(&tokens, today))
-            .unwrap_or(today);
+        let local_date =
+            explicit_local_date(&tokens).or_else(|| relative_local_date(&tokens, today));
+
+        let local_date = match local_date {
+            Some(date) => date,
+            None => {
+                // Никакой явной/относительной даты: явное время «ЧЧ:ММ»
+                // (и слова «утром/днём/вечером») дают сегодня — если момент
+                // прошёл, то завтра; совсем без времени → `None`.
+                let (hour, minute) = time_phrase(&tokens)?;
+                let naive =
+                    NaiveDateTime::new(today, chrono::NaiveTime::from_hms_opt(hour, minute, 0)?);
+                let mut moment = offset.from_local_datetime(&naive).single()?;
+                if moment <= self.now {
+                    moment += Duration::days(1);
+                }
+                return Some(moment.with_timezone(&Utc));
+            }
+        };
 
         let (hour, minute) = time_phrase(&tokens).unwrap_or((9, 0));
 
@@ -51,11 +75,11 @@ impl DateParser {
         );
         let moment = offset.from_local_datetime(&naive).single()?;
 
-        // Момент уже прошёл (явная дата «сегодня» ранним утром, «в ЧЧ:ММ»,
-        // прошедшее время дня) — переносим на завтра: будущее подразумевается.
+        // Момент уже прошёл (явная дата «сегодня» до текущего момента) —
+        // переносим на то же время следующего дня: будущее подразумевается.
         let mut due = moment;
         if due <= self.now {
-            due = due + Duration::days(1);
+            due += Duration::days(1);
         }
         Some(due.with_timezone(&Utc))
     }
@@ -63,15 +87,15 @@ impl DateParser {
     /// Разобрать «напоминание»: «за N минут/часов», «за час» → минуты до
     /// события. Остальные формы («за две недели») — `None`.
     pub fn parse_remind_offset(&self, phrase: &str) -> Option<i32> {
-        let lower = phrase.to_lowercase();
-        let tokens: Vec<&str> = phrase.tokens();
-        let lower_tokens: Vec<&str> = tokens
+        let lowered = phrase.to_lowercase();
+        let tokens: Vec<&str> = lowered.tokens();
+        let words: Vec<&str> = tokens
             .iter()
             .map(|token| token.trim_matches(|c: char| !c.is_alphanumeric()))
             .collect();
-        let za_pos = lower_tokens.iter().position(|token| *token == "за")?;
+        let za_pos = words.iter().position(|token| *token == "за")?;
         let idx = za_pos + 1;
-        let first = lower_tokens.get(idx).unwrap_or(&"");
+        let first = words.get(idx).copied().unwrap_or("");
 
         // «за час» — подразумеваемое «за 1 час».
         if matches!(first, "час" | "часа" | "часов") {
@@ -103,27 +127,28 @@ fn explicit_local_date(tokens: &[&str]) -> Option<NaiveDate> {
     None
 }
 
-/// Относительный день: «послезавтра», «завтра», «через N дней/недель»,
-/// «<день недели>» — ближайшее будущее.
+/// Относительный день: «послезавтра», «завтра», «через N дней/недель»
+/// (в том числе без числа: «через день», «через неделю»), «<день недели>» —
+/// ближайшее будущее.
 fn relative_local_date(tokens: &[&str], today: NaiveDate) -> Option<NaiveDate> {
-    if tokens.iter().any(|token| *token == "послезавтра") {
+    if tokens.contains(&"послезавтра") {
         return Some(today + Duration::days(2));
     }
-    if tokens.iter().any(|token| *token == "завтра") {
+    if tokens.contains(&"завтра") {
         return Some(today + Duration::days(1));
     }
 
     if let Some(i) = tokens.iter().position(|token| *token == "через") {
-        let value_pos = (i + 1..tokens.len()).find(|&j| {
-            word_number(&tokens[j]).is_some() || parse_u16(&tokens[j]).map_or(false, |v| v > 0)
-        })?;
-        let value = word_number(&tokens[value_pos])
-            .or_else(|| parse_u16(&tokens[value_pos]).map(u32::from))?;
-        let unit = tokens.get(value_pos + 1)?;
+        let next = tokens.get(i + 1)?;
+        // Числа может не быть вовсе: «через неделю» = «через 1 неделю».
+        let (value, unit) = match word_number(next).or_else(|| parse_u16(next).map(u32::from)) {
+            Some(value) => (value, tokens.get(i + 2)?),
+            None => (1, next),
+        };
         let days = if unit.contains("недел") {
-            (value * 7) as i64
+            i64::from(value) * 7
         } else if unit.contains("дн") {
-            value as i64
+            i64::from(value)
         } else {
             return None;
         };
@@ -132,7 +157,7 @@ fn relative_local_date(tokens: &[&str], today: NaiveDate) -> Option<NaiveDate> {
 
     tokens
         .iter()
-        .find_map(|token: &&str| weekday_number(*token))
+        .find_map(|token| weekday_number(token))
         .map(|weekday| {
             let today_num = today.weekday().number_from_monday() as i32; // 1 = понедельник … 7 = воскресенье
             let delta = (weekday - today_num + 7) % 7;
@@ -142,7 +167,7 @@ fn relative_local_date(tokens: &[&str], today: NaiveDate) -> Option<NaiveDate> {
 
 /// Время в фразе: явное «ЧЧ:ММ» приоритетнее слов («утром/днём/вечером»).
 fn time_phrase(tokens: &[&str]) -> Option<(u32, u32)> {
-    if let Some(hm) = tokens.iter().find_map(|token: &&str| clock_word(*token)) {
+    if let Some(hm) = tokens.iter().find_map(|token| clock_word(token)) {
         return Some(hm);
     }
     tokens.iter().find_map(|token| {
@@ -178,18 +203,21 @@ fn weekday_number(token: &str) -> Option<i32> {
     if cleaned.is_empty() {
         return None;
     }
+    // Сопоставление по основам, а не по именительному падежу: в фразе день идёт
+    // в винительном («в пятницу») или родительном («до субботы»), и «пятницу»
+    // не начинается с «пятница».
     const WEEKDAYS: [(&str, i32); 7] = [
         ("понедельник", 1),
         ("вторник", 2),
-        ("среда", 3),
+        ("сред", 3),
         ("четверг", 4),
-        ("пятница", 5),
-        ("суббота", 6),
-        ("воскресенье", 7),
+        ("пятниц", 5),
+        ("суббот", 6),
+        ("воскресен", 7),
     ];
     WEEKDAYS
         .iter()
-        .find(|(name, _)| cleaned.starts_with(name))
+        .find(|(stem, _)| cleaned.starts_with(stem))
         .map(|(_, number)| *number)
 }
 
@@ -273,7 +301,7 @@ mod tests {
     }
 
     #[test]
-    fn iso_date_without_time_uses_noon_local() {
+    fn iso_date_without_time_defaults_to_morning_local() {
         let p = parser("2026-10-11T09:00:00Z", 180);
         assert_eq!(
             p.parse_due("Купить билеты 2026-10-25"),
@@ -338,10 +366,12 @@ mod tests {
     // — время дня и «в ЧЧ:ММ» —
     #[test]
     fn time_of_day_words() {
+        // now = 12:00 местного: «утром» (09:00) уже прошло → завтра,
+        // «днём» (13:00) и «вечером» (18:00) ещё впереди → сегодня.
         let p = parser("2026-10-11T09:00:00Z", 180);
         assert_eq!(
             p.parse_due("Принести воду утром"),
-            Some(z("2026-10-11T06:00Z"))
+            Some(z("2026-10-12T06:00Z"))
         );
         // 13:00 местное = 10:00Z.
         assert_eq!(
@@ -410,17 +440,18 @@ mod tests {
     // — таймзона: не только MSK —
     #[test]
     fn tz_offset_is_not_hardcoded() {
-        // UTC: «завтра» = 12.10 12:00Z.
+        // UTC: «завтра» без времени = 09:00 местного = 12.10 09:00Z.
         let p = parser("2026-10-11T09:00:00Z", 0);
         assert_eq!(
             p.parse_due("Позвонить завтра"),
-            Some(z("2026-10-12T12:00Z"))
+            Some(z("2026-10-12T09:00Z"))
         );
-        // Аляска (−600): «завтра 12:00 местное» = 18:00Z.
+        // Аляска (−600): «сейчас» там 2026-10-10 23:00, значит «завтра» —
+        // 11.10 09:00 местного = 19:00Z того же дня.
         let p = parser("2026-10-11T09:00:00Z", -600);
         assert_eq!(
             p.parse_due("Позвонить завтра"),
-            Some(z("2026-10-12T18:00Z"))
+            Some(z("2026-10-11T19:00Z"))
         );
     }
 }

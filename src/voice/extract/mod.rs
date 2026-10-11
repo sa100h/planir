@@ -3,21 +3,27 @@
 //! Слои:
 //! - [`dates`] — детерминированный разбор сроков (`chrono`, фиксированный
 //!   сдвиг таймзоны, инъекция `now` — внутри парсера нет `Utc::now()`);
+//! - [`llm`] — извлечение через OpenAI-совместимый `/chat/completions` по
+//!   JSON-схеме (шаг 4); приоритет дат — у [`dates`], модель их не переопределяет;
 //! - [`from_transcript`] — деградация без LLM: `title = текст`.
 //!
 //! `confidence < [CONFIDENCE_THRESHOLD]` → `needs_review = true`; подтверждение
 //! пользователем (inline-кнопки) — P4-T5.
 //!
-//! LLM-извлечение ([`llm`], шаг 4) подключается сверху: детерминированный
-//! парсер дат имеет приоритет — LLM не переопределяет явную дату.
+//! Любая ошибка LLM (сеть, таймаут, `401`, мусор вместо JSON, поля вне доменных
+//! правил) не всплывает наверх: [`llm::LlmExtractor::extract`] возвращает
+//! деградацию с `source = "fallback"`.
 
 use crate::tasks::domain;
 use chrono::{DateTime, Utc};
 
 pub mod dates;
+pub mod llm;
 
 /// Парсер с фиксированным сдвигом таймзоны.
 pub use dates::DateParser;
+/// Клиент LLM-извлечения и вид провайдера из `EXTRACT_PROVIDER`.
+pub use llm::{ExtractProviderKind, LlmExtractor};
 
 /// Извлечённые поля задачи. Интерфейс фиксирован — его зовёт P4-T5.
 #[derive(Debug, Clone, PartialEq)]
