@@ -33,7 +33,7 @@ use plannir::calendar::provider::{
 use plannir::calendar::sync::{CalendarSyncHandler, SYNC_JOB_KIND, SyncError, sync_connection};
 use plannir::crypto::envelope::{EnvelopeKey, Keyring};
 use plannir::jobs::worker::JobHandler;
-use plannir::tasks::domain::NewTask;
+use plannir::tasks::domain::{NewTask, TaskPatch};
 use plannir::tasks::repo as tasks_repo;
 use serde_json::{Value, json};
 use sqlx::{PgPool, Row as _, postgres::PgPoolOptions};
@@ -139,6 +139,14 @@ impl FakeCalendar {
         event.ics = ics.to_owned();
         event.etag = etag.clone();
         etag
+    }
+
+    /// Убрать событие из календаря — как будто его удалили с другой стороны.
+    fn remove(&self, uid: &str) -> bool {
+        let mut events = self.events.lock().expect("замок календаря");
+        let before = events.len();
+        events.retain(|item| item.uid != uid);
+        events.len() != before
     }
 
     /// Текст события в календаре (`None` — события нет).
@@ -321,6 +329,18 @@ impl Fixture {
         tasks_repo::get(&self.pool, self.user_id, task_id)
             .await
             .expect("чтение задачи")
+    }
+
+    /// Переписать заголовок задачи: локальное изменение с новым `updated_at`.
+    async fn retitle(&self, task_id: Uuid, title: &str) {
+        let patch = TaskPatch {
+            title: Some(title.to_owned()),
+            ..TaskPatch::default()
+        };
+        let updated = tasks_repo::update(&self.pool, self.user_id, task_id, &patch, 60)
+            .await
+            .expect("правка задачи");
+        assert!(updated.is_some(), "задача была и обновилась");
     }
 
     /// Удалить задачу (событие у провайдера при этом остаётся — так выглядит
@@ -645,6 +665,16 @@ async fn marker_with_foreign_uid_is_never_deleted() -> Result<(), Box<dyn Error>
         "событие чужого UID осталось в календаре"
     );
     assert!(fixture.bindings(connection_id).await.is_empty());
+    // Вторая копия той же задачи не создаётся: в календаре пользователя было
+    // бы два события об одной задаче.
+    assert_eq!(
+        stats.push_skipped, 1,
+        "задача не отправлена второй раз: {stats}"
+    );
+    assert!(
+        calendar.contains(&uid_for_task(task_id)).is_none(),
+        "своей копии события не появилось"
+    );
     println!("чужой UID: {stats}");
     fixture.cleanup().await;
     Ok(())
@@ -758,6 +788,185 @@ async fn handler_resolves_connection_by_payload_user_id() -> Result<(), Box<dyn 
     let stranger = Uuid::new_v4();
     JobHandler::handle(&handler, json!({"user_id": stranger.to_string()})).await?;
     println!("обработчик: синхронизация по user_id, отказ без user_id");
+    fixture.cleanup().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn new_local_task_is_created_in_calendar() -> Result<(), Box<dyn Error>> {
+    let Some(fixture) = Fixture::new().await else {
+        return Ok(());
+    };
+    let connection_id = fixture.connect_caldav(true).await;
+    let calendar = FakeCalendar::new();
+
+    // Пустой прогон: подключение синхронизировано, задач и событий нет.
+    let empty = sync_connection(&fixture.pool, &calendar, None, connection_id).await?;
+    assert_eq!(empty.pushed, 0, "отправлять нечего: {empty}");
+
+    // Задача появляется после прогона — это и есть локальное изменение.
+    // Пауза отделяет `updated_at` задачи от `last_sync_at` прогона: сравнение
+    // в `changed_tasks` строгое (`updated_at > last_sync_at`).
+    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    let task_id = fixture.task("Задача отправляется в календарь").await;
+    let puts_before = calendar.calls().puts;
+
+    let stats = sync_connection(&fixture.pool, &calendar, None, connection_id).await?;
+
+    assert_eq!(stats.pushed, 1, "задача отправлена: {stats}");
+    assert_eq!(stats.listed, 0, "в календаре нечего было читать");
+    assert_eq!(calendar.calls().puts, puts_before + 1, "ровно одна запись");
+    let uid = uid_for_task(task_id);
+    let ics = calendar
+        .contains(&uid)
+        .expect("событие создано в календаре");
+    assert!(
+        ics.contains("Задача отправляется в календарь"),
+        "в событии заголовок задачи: {ics}"
+    );
+    assert!(
+        ics.contains(TASK_MARKER),
+        "событие помечено маркером: {ics}"
+    );
+    let bindings = fixture.bindings(connection_id).await;
+    assert_eq!(bindings.len(), 1, "появилась строка привязки");
+    assert_eq!(bindings[0].0, uid);
+    assert!(
+        bindings[0].1.is_some(),
+        "сохранена версия, которую вернул провайдер"
+    );
+
+    // Повтор без изменений: событие уже в календаре, писать нечего.
+    let again = sync_connection(&fixture.pool, &calendar, None, connection_id).await?;
+    assert_eq!(again.pushed, 0, "повторный прогон: {again}");
+    assert_eq!(again.unchanged, 1, "событие узнано по версии: {again}");
+    assert_eq!(
+        calendar.calls().puts,
+        puts_before + 1,
+        "повторный прогон не пишет в календарь"
+    );
+    println!("новая задача: {stats}; повтор: {again}");
+    fixture.cleanup().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn local_edit_is_pushed_even_when_event_is_untouched() -> Result<(), Box<dyn Error>> {
+    let Some(fixture) = Fixture::new().await else {
+        return Ok(());
+    };
+    let connection_id = fixture.connect_caldav(true).await;
+    let task_id = fixture.task("Исходный заголовок").await;
+    let calendar = FakeCalendar::new();
+    // Первый прогон создаёт событие (задача появилась раньше первой синхронизации).
+    let first = sync_connection(&fixture.pool, &calendar, None, connection_id).await?;
+    assert_eq!(first.pushed, 1, "событие создано первым прогоном: {first}");
+    let uid = uid_for_task(task_id);
+    assert!(calendar.contains(&uid).is_some());
+
+    // Правим задачу: событие в календаре никто не трогал, его версия совпадает
+    // с сохранённой. Такую задачу pull не увидит как изменение — её обязан
+    // отправить push.
+    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    fixture.retitle(task_id, "Заголовок после правки").await;
+    let puts_before = calendar.calls().puts;
+
+    let stats = sync_connection(&fixture.pool, &calendar, None, connection_id).await?;
+
+    assert_eq!(stats.unchanged, 1, "pull писать нечего: {stats}");
+    assert_eq!(stats.pushed, 1, "правку отправил push: {stats}");
+    assert_eq!(calendar.calls().puts, puts_before + 1, "ровно одна запись");
+    let ics = calendar.contains(&uid).expect("событие на месте");
+    assert!(
+        ics.contains("Заголовок после правки"),
+        "в календаре новая формулировка: {ics}"
+    );
+    assert!(
+        !ics.contains("Исходный заголовок"),
+        "старой формулировки не осталось: {ics}"
+    );
+    println!("правка задачи: {stats}");
+    fixture.cleanup().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn local_and_remote_edit_give_exactly_one_write() -> Result<(), Box<dyn Error>> {
+    let Some(fixture) = Fixture::new().await else {
+        return Ok(());
+    };
+    let connection_id = fixture.connect_caldav(true).await;
+    let task_id = fixture.task("Правка с двух сторон").await;
+    let calendar = FakeCalendar::new();
+    sync_connection(&fixture.pool, &calendar, None, connection_id).await?;
+    let uid = uid_for_task(task_id);
+
+    // Одновременно: задача изменена локально, событие — в календаре.
+    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    fixture.retitle(task_id, "Локальная правка").await;
+    let remote = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:{UID}\r\n\
+                  SUMMARY:Правка из календаря\r\nDTSTART:20261012T100000Z\r\n\
+                  {MARKER}:{TASK}\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+        .replace("{UID}", &uid)
+        .replace("{TASK}", &task_id.to_string())
+        .replace("{MARKER}", TASK_MARKER);
+    calendar.edit_outside(&uid, &remote);
+    let puts_before = calendar.calls().puts;
+
+    let stats = sync_connection(&fixture.pool, &calendar, None, connection_id).await?;
+
+    assert_eq!(stats.overwritten, 1, "pull перезаписал событие: {stats}");
+    assert_eq!(stats.pushed, 0, "push не пишет второй раз: {stats}");
+    assert_eq!(stats.push_skipped, 1, "задача пропущена в push: {stats}");
+    assert_eq!(
+        calendar.calls().puts,
+        puts_before + 1,
+        "ровно одна запись за прогон"
+    );
+    let ics = calendar.contains(&uid).expect("событие на месте");
+    assert!(
+        ics.contains("Локальная правка"),
+        "в календаре формулировка задачи (task-wins): {ics}"
+    );
+    println!("правка с двух сторон: {stats}");
+    fixture.cleanup().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn event_deleted_in_calendar_is_restored() -> Result<(), Box<dyn Error>> {
+    let Some(fixture) = Fixture::new().await else {
+        return Ok(());
+    };
+    let connection_id = fixture.connect_caldav(true).await;
+    let task_id = fixture.task("Задача с удалённым событием").await;
+    let calendar = FakeCalendar::new();
+    sync_connection(&fixture.pool, &calendar, None, connection_id).await?;
+    let uid = uid_for_task(task_id);
+    assert!(calendar.remove(&uid), "событие было и удалено извне");
+    let puts_before = calendar.calls().puts;
+
+    let stats = sync_connection(&fixture.pool, &calendar, None, connection_id).await?;
+
+    assert_eq!(stats.listed, 0, "в календаре события нет: {stats}");
+    assert_eq!(stats.pushed, 1, "событие восстановлено: {stats}");
+    assert_eq!(calendar.calls().puts, puts_before + 1, "одна запись");
+    let ics = calendar
+        .contains(&uid)
+        .expect("событие вернулось в календарь");
+    assert!(
+        ics.contains("Задача с удалённым событием"),
+        "событие собрано из задачи: {ics}"
+    );
+    let bindings = fixture.bindings(connection_id).await;
+    assert_eq!(bindings.len(), 1, "привязка одна, версия обновлена");
+    assert!(bindings[0].1.is_some());
+
+    // И повтор: событие на месте, писать нечего.
+    let again = sync_connection(&fixture.pool, &calendar, None, connection_id).await?;
+    assert_eq!(again.pushed, 0, "повтор: {again}");
+    assert_eq!(calendar.calls().puts, puts_before + 1);
+    println!("восстановление события: {stats}; повтор: {again}");
     fixture.cleanup().await;
     Ok(())
 }
