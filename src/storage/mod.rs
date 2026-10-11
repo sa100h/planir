@@ -241,7 +241,10 @@ mod tests {
                 .await
                 .expect("запись проходит");
             assert_eq!(store.puts(), 1);
-            assert_eq!(store.get("k".to_owned()).await.expect("чтение"), b"body");
+            assert_eq!(
+                store.get("k".to_owned()).await.expect("чтение"),
+                b"body".to_vec()
+            );
             let meta = store
                 .head("k".to_owned())
                 .await
