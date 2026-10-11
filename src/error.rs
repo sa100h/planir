@@ -65,6 +65,19 @@ pub enum AppError {
     /// а не про его содержимое (webhook, P3-T1).
     #[error("некорректное тело запроса: {0}")]
     Malformed(String),
+    /// Аудио не принято приёмником (P4-T2): превышен размер/длительность или
+    /// недопустимый тип. Код и статус задаёт приёмник, чтобы клиент получил
+    /// машинную причину (`audio_too_large`, `audio_too_long`,
+    /// `audio_type_unsupported`), а не общее «bad_request».
+    #[error("аудио не принято: {code}")]
+    AudioRejected {
+        /// Машинный код причины — уходит клиенту как `error.code`.
+        code: &'static str,
+        /// HTTP-статус причины (413/415/422).
+        status: StatusCode,
+        /// Описание для лога; клиенту не отдаётся.
+        reason: String,
+    },
 }
 
 impl AppError {
@@ -84,6 +97,7 @@ impl AppError {
             Self::Forbidden(_) => StatusCode::FORBIDDEN,
             Self::Rejected(_) => StatusCode::FORBIDDEN,
             Self::Malformed(_) => StatusCode::BAD_REQUEST,
+            Self::AudioRejected { status, .. } => *status,
         }
     }
 
@@ -103,6 +117,7 @@ impl AppError {
             Self::Forbidden(_) => "forbidden",
             Self::Rejected(_) => "forbidden",
             Self::Malformed(_) => "malformed_body",
+            Self::AudioRejected { code, .. } => code,
         }
     }
 
@@ -119,6 +134,7 @@ impl AppError {
             Self::Forbidden(_) => "требуется согласие на обработку данных",
             Self::Rejected(_) => "доступ запрещён",
             Self::Malformed(_) => "некорректное тело запроса",
+            Self::AudioRejected { .. } => "аудио не принято: превышен лимит или недопустимый тип",
             Self::Database(_) | Self::Cache(_) | Self::Internal => "внутренняя ошибка сервиса",
         }
     }
@@ -144,6 +160,9 @@ impl AppError {
                 "превышен лимит запросов"
             ),
             Self::NotReady(reason) => tracing::warn!(reason, "сервис не готов"),
+            Self::AudioRejected { code, reason, .. } => {
+                tracing::warn!(code, reason = %reason, "аудио не принято приёмником")
+            }
             Self::Internal => tracing::error!("внутренняя ошибка без деталей"),
             other => tracing::warn!(error = %other, "запрос отклонён"),
         }

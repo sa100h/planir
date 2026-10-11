@@ -83,6 +83,10 @@ async fn fresh_pool() -> PgPool {
         .execute(&pool)
         .await
         .expect("drop pending_confirms");
+    sqlx::query("DROP TABLE IF EXISTS voice_uploads CASCADE")
+        .execute(&pool)
+        .await
+        .expect("drop voice_uploads");
     sqlx::query("DROP TABLE IF EXISTS tasks CASCADE")
         .execute(&pool)
         .await
@@ -124,6 +128,7 @@ async fn all_tables_and_indexes_exist() {
         "public.calendar_events",
         "public.jobs",
         "public.pending_confirms",
+        "public.voice_uploads",
         "public.audit_log",
     ];
     for t in tables {
@@ -147,6 +152,9 @@ async fn all_tables_and_indexes_exist() {
         "public.tasks_user_status_prior",
         "public.ce_task",
         "public.jobs_poll",
+        // P4-T2: идемпотентность приёма аудио + выборка по пользователю.
+        "public.voice_uploads_unique_file",
+        "public.voice_uploads_user",
     ];
     for idx in indexes {
         assert!(object_exists(&pool, idx).await, "индекс {idx} отсутствует");

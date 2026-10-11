@@ -113,6 +113,19 @@ pub struct Config {
     /// Зарегистрировать webhook в Telegram при старте (`setWebhook`) и работать.
     #[arg(long, env = "REGISTER_WEBHOOK", action = clap::ArgAction::SetTrue)]
     pub register_webhook: bool,
+
+    /// Адрес S3-совместимого хранилища (MinIO dev: `http://minio:9000`, P4-T2).
+    /// Без него (или без `S3_BUCKET`) приём аудио выключен.
+    #[arg(long, env = "S3_ENDPOINT_URL")]
+    pub s3_endpoint_url: Option<String>,
+
+    /// Регион S3 — значение уже закреплено в `deploy/compose.yaml` (`us-east-1`).
+    #[arg(long, env = "S3_REGION", default_value = "us-east-1")]
+    pub s3_region: String,
+
+    /// Имя **приватного** бакета для аудио (`deploy/compose.yaml`: `plannir-audio`).
+    #[arg(long, env = "S3_BUCKET")]
+    pub s3_bucket: Option<String>,
 }
 
 impl Config {
@@ -231,6 +244,26 @@ mod tests {
             !format!("{config:?}").contains("fixture-webhook-secret"),
             "секрет webhook-а не печатается в Debug"
         );
+    }
+
+    #[test]
+    fn s3_settings_are_read_from_args_and_default_region() {
+        let config = config_from(&[
+            "plannir",
+            "--database-url",
+            "postgres://localhost/db",
+            "--s3-endpoint-url",
+            "http://minio:9000",
+            "--s3-bucket",
+            "plannir-audio",
+        ]);
+        assert_eq!(config.s3_endpoint_url.as_deref(), Some("http://minio:9000"));
+        assert_eq!(config.s3_bucket.as_deref(), Some("plannir-audio"));
+        assert_eq!(config.s3_region, "us-east-1", "регион по умолчанию");
+
+        let bare = config_from(&["plannir", "--database-url", "postgres://localhost/db"]);
+        assert!(bare.s3_endpoint_url.is_none());
+        assert!(bare.s3_bucket.is_none());
     }
 
     /// Как и в `defaults_apply_in_clean_environment`: в CI переменные окружения
