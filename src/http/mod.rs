@@ -56,6 +56,7 @@ pub fn router(state: AppState) -> Router {
         .route("/readyz", get(readyz))
         .merge(routes::me::router())
         .merge(routes::tasks::router())
+        .merge(routes::calendars::router())
         .merge(routes::confirmations::router());
 
     // Webhook монтируется только при настроенном скрытом пути (P3-T1): без

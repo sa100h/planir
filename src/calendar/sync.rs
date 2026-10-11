@@ -135,6 +135,31 @@ pub async fn enqueue_sync(
         return Ok(SyncEnqueue::NoConnection);
     };
 
+    enqueue_sync_for(pool, user_id, connection_id, task_id).await
+}
+
+/// Ключ идемпотентности окна: `calendar.sync:{подключение}:{номер окна}`.
+///
+/// Один и тот же ключ используют постановка задачи и ответ
+/// `POST /calendars/{id}/sync`: клиент видит ровно то, что лежит в очереди.
+pub fn sync_window_key(connection_id: Uuid, now: DateTime<Utc>) -> String {
+    format!("{SYNC_JOB_KIND}:{connection_id}:{}", sync_window(now))
+}
+
+/// Поставить синхронизацию конкретного подключения.
+///
+/// Нужна там, где подключение уже выбрано и проверено (ручной запуск из Mini
+/// App, `POST /calendars/{id}/sync`), — в отличие от [`enqueue_sync`], которая
+/// сама ищет последнее активное подключение пользователя.
+///
+/// # Ошибки
+/// [`AppError::Database`] — сбой запроса.
+pub async fn enqueue_sync_for(
+    pool: &PgPool,
+    user_id: Uuid,
+    connection_id: Uuid,
+    task_id: Option<Uuid>,
+) -> Result<SyncEnqueue, AppError> {
     let now = Utc::now();
     let mut payload = json!({
         "connection_id": connection_id.to_string(),
@@ -142,9 +167,11 @@ pub async fn enqueue_sync(
     });
     // `job_id` — ключ идемпотентности окна; `task_id` оставлен справкой (по нему
     // голосовое подтверждение видит, что синхронизация поставлена).
-    let job = format!("{SYNC_JOB_KIND}:{connection_id}:{}", sync_window(now));
     if let Some(map) = payload.as_object_mut() {
-        map.insert("job_id".to_owned(), Value::String(job));
+        map.insert(
+            "job_id".to_owned(),
+            Value::String(sync_window_key(connection_id, now)),
+        );
         if let Some(task_id) = task_id {
             map.insert("task_id".to_owned(), Value::String(task_id.to_string()));
         }
@@ -156,6 +183,47 @@ pub async fn enqueue_sync(
             None => SyncEnqueue::AlreadyQueued,
         },
     )
+}
+
+/// Зашифровать параметры подключения в JSONB-конверт (P5-T6).
+///
+/// Формат — тот же, что читает [`params_from_config`]: закрытая часть лежит
+/// целиком в `blob` (`{base_url, username, secret}`), а `key_id` пишется
+/// открытым: это не секрет, по нему видно, каким ключом запись зашифрована
+/// (нужно при ротации).
+///
+/// # Ошибки
+/// [`SyncError::Crypto`] — ключ не принят шифром; [`SyncError::Config`] —
+/// параметры не сериализованы.
+pub fn secret_envelope(
+    keyring: &Keyring,
+    base_url: &str,
+    username: Option<&str>,
+    secret: Option<&str>,
+) -> Result<Value, SyncError> {
+    let mut plain = serde_json::Map::new();
+    plain.insert(KEY_BASE_URL.to_owned(), Value::String(base_url.to_owned()));
+    if let Some(username) = username {
+        plain.insert(KEY_USERNAME.to_owned(), Value::String(username.to_owned()));
+    }
+    if let Some(secret) = secret {
+        plain.insert(KEY_SECRET.to_owned(), Value::String(secret.to_owned()));
+    }
+    let bytes = serde_json::to_vec(&Value::Object(plain))
+        .map_err(|err| SyncError::Config(format!("параметры не сериализованы: {err}")))?;
+    let sealed = keyring.seal(&bytes)?;
+
+    let mut envelope = serde_json::Map::new();
+    envelope.insert(
+        KEY_ENVELOPE_VERSION.to_owned(),
+        Value::from(ENVELOPE_JSON_VERSION),
+    );
+    envelope.insert(
+        KEY_KEY_ID.to_owned(),
+        Value::String(keyring.primary_key_id().unwrap_or_default().to_owned()),
+    );
+    envelope.insert(KEY_BLOB.to_owned(), Value::String(BASE64.encode(sealed)));
+    Ok(Value::Object(envelope))
 }
 
 /// Поставить синхронизацию подключениям, которые сутки не сверялись (P5-T5c).
