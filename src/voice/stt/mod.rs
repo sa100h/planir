@@ -86,6 +86,7 @@ pub enum SttProviderKind {
 ///
 /// Статическая диспетчеризация: `Box<dyn VoiceTranscriber>` не строится,
 /// потому что AFIT с `dyn` несовместимы (см. ТЗ P4-T3, шаг 1).
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SttProvider {
     /// Локальный whisper-сервер.
     Local(LocalStt),
@@ -116,6 +117,14 @@ impl SttProvider {
         match self {
             Self::Local(_) => "local",
             Self::OpenAi(_) => "openai",
+        }
+    }
+
+    /// Вид провайдера по значению (`SttProviderKind`).
+    pub fn kind(&self) -> SttProviderKind {
+        match self {
+            Self::Local(_) => SttProviderKind::Local,
+            Self::OpenAi(_) => SttProviderKind::OpenAi,
         }
     }
 }
@@ -153,14 +162,13 @@ pub(crate) fn audio_part(mime: &str) -> Result<String, SttError> {
 }
 
 /// Общая обёртка ретраев: до `MAX_ATTEMPTS` попыток, пауза
-/// `RETRY_BASE_DELAY_MS * 2^attempt` перед повтором, повтор — только
+/// `RETRY_BASE_DELAY_MS * 2^n` перед повтором, повтор — только
 /// на [`SttError::Transient`]. Метрики пишутся в `tracing` после попытки.
-pub async fn transcribe_with_retry(
-    provider: &SttProvider,
+pub async fn transcribe_with_retry<T: VoiceTranscriber>(
+    provider: &T,
     audio: &[u8],
     mime: &str,
 ) -> Result<Transcript, SttError> {
-    let provider_name = provider.name();
     let mut last_err: Option<SttError> = None;
 
     for attempt in 0..MAX_ATTEMPTS {
@@ -168,7 +176,6 @@ pub async fn transcribe_with_retry(
             Ok(transcript) => {
                 tracing::info!(
                     audio_bytes = audio.len(),
-                    provider = provider_name,
                     attempts = attempt + 1,
                     duration_secs = transcript.duration_secs,
                     "stt: транскрипт получен"
@@ -179,7 +186,6 @@ pub async fn transcribe_with_retry(
                 let transient = err.is_transient();
                 tracing::warn!(
                     audio_bytes = audio.len(),
-                    provider = provider_name,
                     attempts = attempt + 1,
                     kind = if transient { "transient" } else { "permanent" },
                     error = %err,
