@@ -151,6 +151,31 @@ pub struct Config {
     /// Таймаут обращения к провайдеру, секунд.
     #[arg(long, env = "STT_TIMEOUT_SECS", default_value_t = 60u64)]
     pub stt_timeout_secs: u64,
+
+    /// Извлечение полей задачи: `none` (деградация до `title = текст`, дефолт)
+    /// или `llm` (внешняя модель по JSON-схеме).
+    #[arg(long, env = "EXTRACT_PROVIDER", default_value = "none")]
+    pub extract_provider: crate::voice::extract::ExtractProviderKind,
+
+    /// Ключ LLM-провайдера (обязателен для `llm`). Никогда не печатается.
+    #[arg(long, env = "EXTRACT_API_KEY", hide_env_values = true)]
+    pub extract_api_key: Option<Secret>,
+
+    /// Базовый адрес LLM (`/chat/completions` добавляется в код).
+    #[arg(
+        long,
+        env = "EXTRACT_BASE_URL",
+        default_value = "http://127.0.0.1:8082/v1"
+    )]
+    pub extract_base_url: String,
+
+    /// Имя модели для извлечения (передаётся провайдеру как есть).
+    #[arg(long, env = "EXTRACT_MODEL", default_value = "qwen2.5-7b-instruct")]
+    pub extract_model: String,
+
+    /// Таймаут обращения к модели, секунд.
+    #[arg(long, env = "EXTRACT_TIMEOUT_SECS", default_value_t = 30u64)]
+    pub extract_timeout_secs: u64,
 }
 
 impl Config {

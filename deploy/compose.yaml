@@ -34,6 +34,12 @@ services:
       STT_MODEL: whisper-1
       STT_LANGUAGE: ru
       STT_TIMEOUT_SECS: "60"
+      # Извлечение задачи (P4-T4): без LLM — деградация до title = текст.
+      EXTRACT_PROVIDER: none
+      EXTRACT_API_KEY: ""
+      EXTRACT_BASE_URL: "http://127.0.0.1:8082/v1"
+      EXTRACT_MODEL: qwen2.5-7b-instruct
+      EXTRACT_TIMEOUT_SECS: "30"
       # Webhook (P3-T1): без этих двух значений маршрут приёма апдейтов не
       # монтируется вовсе (404). Значения — заглушки для локального стеда.
       WEBHOOK_PATH_TOKEN: "0123456789ab"
