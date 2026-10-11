@@ -268,7 +268,10 @@ fn golden_corpus_accuracy_ge_90_percent() {
         if due == expected_due {
             matched += 1;
         } else {
-            failed.push(format!("due: «{}»", case.phrase));
+            failed.push(format!(
+                "due: «{}» (ож. {:?}, вышло {:?})",
+                case.phrase, expected_due, due
+            ));
         }
 
         total += 1;
