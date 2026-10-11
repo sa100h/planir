@@ -71,6 +71,9 @@ pub const RETRY_BASE_DELAY_MS: u64 = 500;
 pub trait VoiceTranscriber {
     /// Распознать `audio` (MIME `mime`). Возврат — [`Transcript`] или классифицированная [`SttError`].
     async fn transcribe(&self, audio: &[u8], mime: &str) -> Result<Transcript, SttError>;
+
+    /// Имя провайдера для метрик (`provider`).
+    fn provider_name(&self) -> &'static str;
 }
 
 /// Имя провайдера в конфиге (clap `ValueEnum`).
@@ -170,12 +173,14 @@ pub async fn transcribe_with_retry<T: VoiceTranscriber>(
     mime: &str,
 ) -> Result<Transcript, SttError> {
     let mut last_err: Option<SttError> = None;
+    let provider_name = provider.provider_name();
 
     for attempt in 0..MAX_ATTEMPTS {
         match provider.transcribe(audio, mime).await {
             Ok(transcript) => {
                 tracing::info!(
                     audio_bytes = audio.len(),
+                    provider = provider_name,
                     attempts = attempt + 1,
                     duration_secs = transcript.duration_secs,
                     "stt: транскрипт получен"
@@ -186,6 +191,7 @@ pub async fn transcribe_with_retry<T: VoiceTranscriber>(
                 let transient = err.is_transient();
                 tracing::warn!(
                     audio_bytes = audio.len(),
+                    provider = provider_name,
                     attempts = attempt + 1,
                     kind = if transient { "transient" } else { "permanent" },
                     error = %err,
