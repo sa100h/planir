@@ -1,0 +1,763 @@
+//! P5-T5 · синхронизация календаря (job `calendar.sync`): фаза pull.
+//!
+//! Проверяется поведение, а не «вызвался ли обработчик»:
+//! 1. **чужое событие** (нет маркера) не попадает ни в `calendar_events`, ни в
+//!    календарь — его не перезаписывают и не удаляют;
+//! 2. **своё событие** принимается: строка `calendar_events` появляется вместе
+//!    с `ETag` версии, которую вернул провайдер;
+//! 3. **повторный прогон** на неизменённых данных не пишет ничего: ни `put`, ни
+//!    `delete`, ни изменений задач (идемпотентность);
+//! 4. **изменение в календаре** события с маркером перезаписывается из задачи
+//!    (**task-wins**), сама задача не меняется;
+//! 5. **событие-сирота** (задачи больше нет) удаляется из календаря вместе со
+//!    строкой привязки;
+//! 6. отказы: выключенное подключение, чужой провайдер, `config` без секретов;
+//! 7. обработчик очереди: `payload` с `user_id` синхронизирует активное
+//!    подключение, `payload` без `user_id` — постоянный отказ.
+//!
+//! Провайдер — свой двойник трейта [`CalendarProvider`] в памяти: проверяются
+//! решения синхронизации (что писать и что не писать), а не транспорт — его
+//! закрывает `caldav_integration.rs` на живом Radicale. БД — живой PostgreSQL.
+//! Без `DATABASE_URL` испытания печатают причину и пропускаются (`#[ignore]` в
+//! репозитории запрещён).
+
+use std::error::Error;
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use chrono::{DateTime, Duration, Utc};
+use plannir::calendar::ics::{TASK_MARKER, event_from_task, uid_for_task};
+use plannir::calendar::provider::{
+    CalendarProvider, ConnectionParams, ProviderError, ProviderFuture, RemoteEvent,
+};
+use plannir::calendar::sync::{CalendarSyncHandler, SYNC_JOB_KIND, SyncError, sync_connection};
+use plannir::crypto::envelope::{EnvelopeKey, Keyring};
+use plannir::jobs::worker::JobHandler;
+use plannir::tasks::domain::NewTask;
+use plannir::tasks::repo as tasks_repo;
+use serde_json::{Value, json};
+use sqlx::{PgPool, Row as _, postgres::PgPoolOptions};
+use uuid::Uuid;
+
+/// Ключ конверта для испытаний (32 байта; секретов в репозитории нет).
+const TEST_KEY: [u8; 32] = [9u8; 32];
+
+/// Пул испытаний из `DATABASE_URL`.
+///
+/// `None` — переменной нет: испытание печатает причину и пропускается.
+async fn live_pool() -> Option<PgPool> {
+    let url = match std::env::var("DATABASE_URL") {
+        Ok(url) if !url.trim().is_empty() => url,
+        _ => {
+            eprintln!("[пропуск] DATABASE_URL не задан — синхронизация календаря не проверяется");
+            return None;
+        }
+    };
+
+    match PgPoolOptions::new()
+        .max_connections(4)
+        .acquire_timeout(std::time::Duration::from_secs(5))
+        .connect(&url)
+        .await
+    {
+        Ok(pool) => Some(pool),
+        Err(err) => {
+            eprintln!("[пропуск] PostgreSQL недоступен: {err}");
+            None
+        }
+    }
+}
+
+/// Одно событие в двойнике календаря.
+#[derive(Debug, Clone)]
+struct StoredEvent {
+    /// `UID` события.
+    uid: String,
+    /// Версия (`ETag`), как её отдал бы сервер.
+    etag: String,
+    /// iCalendar-текст.
+    ics: String,
+}
+
+/// Счётчики обращений к двойнику: ими меряется «писал ли прогон что-нибудь».
+#[derive(Debug, Default, Clone, Copy)]
+struct Calls {
+    /// `connect` — discovery/авторизация.
+    connects: usize,
+    /// `list` — листинг.
+    lists: usize,
+    /// `put` — создание/обновление события.
+    puts: usize,
+    /// `delete` — удаление события.
+    deletes: usize,
+}
+
+/// Двойник [`CalendarProvider`] в памяти.
+///
+/// `put` ведёт себя как CalDAV: обновление без совпадающего `ETag` → `Conflict`,
+/// создание поверх существующего `UID` → `Conflict`, а `delete` несуществующего
+/// события → `NotFound`. Без этой строгости «идемпотентность» проверялась бы на
+/// провайдере, который всё принимает.
+struct FakeCalendar {
+    /// Содержимое «календаря».
+    events: Mutex<Vec<StoredEvent>>,
+    /// Счётчики обращений.
+    calls: Mutex<Calls>,
+    /// Генератор версий.
+    version: AtomicU64,
+}
+
+impl FakeCalendar {
+    /// Пустой календарь.
+    fn new() -> Self {
+        Self {
+            events: Mutex::new(Vec::new()),
+            calls: Mutex::new(Calls::default()),
+            version: AtomicU64::new(0),
+        }
+    }
+
+    /// Положить событие в календарь (как будто оно пришло извне).
+    fn seed(&self, uid: &str, ics: &str) -> String {
+        let etag = self.bump();
+        let mut events = self.events.lock().expect("замок календаря");
+        events.push(StoredEvent {
+            uid: uid.to_owned(),
+            etag: etag.clone(),
+            ics: ics.to_owned(),
+        });
+        etag
+    }
+
+    /// Изменить событие извне (другая сторона): новый текст и новая версия.
+    fn edit_outside(&self, uid: &str, ics: &str) -> String {
+        let etag = self.bump();
+        let mut events = self.events.lock().expect("замок календаря");
+        let Some(event) = events.iter_mut().find(|item| item.uid == uid) else {
+            panic!("событие {uid} не найдено для внешней правки");
+        };
+        event.ics = ics.to_owned();
+        event.etag = etag.clone();
+        etag
+    }
+
+    /// Текст события в календаре (`None` — события нет).
+    fn contains(&self, uid: &str) -> Option<String> {
+        self.events
+            .lock()
+            .expect("замок календаря")
+            .iter()
+            .find(|item| item.uid == uid)
+            .map(|item| item.ics.clone())
+    }
+
+    /// Счётчики обращений.
+    fn calls(&self) -> Calls {
+        *self.calls.lock().expect("замок счётчиков")
+    }
+
+    /// Следующая версия события.
+    fn bump(&self) -> String {
+        let next = self.version.fetch_add(1, Ordering::SeqCst) + 1;
+        format!("etag-{next}")
+    }
+
+    /// Учесть обращение.
+    fn count(&self, pick: impl Fn(&mut Calls) -> &mut usize) {
+        let mut calls = self.calls.lock().expect("замок счётчиков");
+        *pick(&mut calls) += 1;
+    }
+}
+
+impl CalendarProvider for FakeCalendar {
+    fn connect<'a>(&'a self, _params: &'a ConnectionParams) -> ProviderFuture<'a, ()> {
+        Box::pin(async move {
+            self.count(|calls| &mut calls.connects);
+            Ok(())
+        })
+    }
+
+    fn list<'a>(
+        &'a self,
+        _params: &'a ConnectionParams,
+        _since: Option<DateTime<Utc>>,
+    ) -> ProviderFuture<'a, Vec<RemoteEvent>> {
+        Box::pin(async move {
+            self.count(|calls| &mut calls.lists);
+            let events = self.events.lock().expect("замок календаря");
+            Ok(events
+                .iter()
+                .map(|item| RemoteEvent {
+                    uid: item.uid.clone(),
+                    etag: Some(item.etag.clone()),
+                    ics: item.ics.clone(),
+                })
+                .collect())
+        })
+    }
+
+    fn put<'a>(
+        &'a self,
+        _params: &'a ConnectionParams,
+        event: &'a RemoteEvent,
+    ) -> ProviderFuture<'a, String> {
+        Box::pin(async move {
+            self.count(|calls| &mut calls.puts);
+            let etag = self.bump();
+            let mut events = self.events.lock().expect("замок календаря");
+
+            match events.iter_mut().find(|item| item.uid == event.uid) {
+                // Обновление: без совпадающего `ETag` — конфликт версий.
+                Some(stored) => {
+                    if event.etag.as_deref() != Some(stored.etag.as_str()) {
+                        return Err(ProviderError::Conflict {
+                            etag: Some(stored.etag.clone()),
+                        });
+                    }
+                    stored.ics = event.ics.clone();
+                    stored.etag = etag.clone();
+                }
+                // Создание: `ETag` передан — значит, мы думали, что событие есть.
+                None => {
+                    if event.etag.is_some() {
+                        return Err(ProviderError::NotFound);
+                    }
+                    events.push(StoredEvent {
+                        uid: event.uid.clone(),
+                        etag: etag.clone(),
+                        ics: event.ics.clone(),
+                    });
+                }
+            }
+
+            Ok(etag)
+        })
+    }
+
+    fn delete<'a>(
+        &'a self,
+        _params: &'a ConnectionParams,
+        uid: &'a str,
+        _etag: Option<&'a str>,
+    ) -> ProviderFuture<'a, ()> {
+        Box::pin(async move {
+            self.count(|calls| &mut calls.deletes);
+            let mut events = self.events.lock().expect("замок календаря");
+            let before = events.len();
+            events.retain(|item| item.uid != uid);
+            if events.len() == before {
+                return Err(ProviderError::NotFound);
+            }
+            Ok(())
+        })
+    }
+
+    fn pull<'a>(
+        &'a self,
+        _params: &'a ConnectionParams,
+        uid: &'a str,
+    ) -> ProviderFuture<'a, Option<RemoteEvent>> {
+        Box::pin(async move {
+            let events = self.events.lock().expect("замок календаря");
+            Ok(events
+                .iter()
+                .find(|item| item.uid == uid)
+                .map(|item| RemoteEvent {
+                    uid: item.uid.clone(),
+                    etag: Some(item.etag.clone()),
+                    ics: item.ics.clone(),
+                }))
+        })
+    }
+}
+
+/// Фикстура испытания: пользователь, подключение и задачи в живой БД.
+struct Fixture {
+    /// Пул PostgreSQL.
+    pool: PgPool,
+    /// Владелец данных.
+    user_id: Uuid,
+}
+
+impl Fixture {
+    /// Создать пользователя (уникальный отрицательный `tg_user_id`).
+    async fn new() -> Option<Self> {
+        let pool = live_pool().await?;
+        let tg_user_id = unique_tg_user_id();
+        let user_id: Uuid = sqlx::query(
+            "INSERT INTO users (tg_user_id, consent_at) VALUES ($1, now()) RETURNING id",
+        )
+        .bind(tg_user_id)
+        .fetch_one(&pool)
+        .await
+        .expect("пользователь испытания")
+        .try_get("id")
+        .expect("id пользователя");
+        Some(Self { pool, user_id })
+    }
+
+    /// Убрать данные испытания: строки пользователя уходят каскадом
+    /// (`tasks`, `calendar_connections`, `calendar_events`).
+    async fn cleanup(&self) {
+        sqlx::query("DELETE FROM users WHERE id = $1")
+            .bind(self.user_id)
+            .execute(&self.pool)
+            .await
+            .expect("уборка данных испытания");
+    }
+
+    /// Создать задачу со сроком.
+    async fn task(&self, title: &str) -> Uuid {
+        let mut new = NewTask::new(title);
+        new.due_at = Some(Utc::now() + Duration::hours(3));
+        tasks_repo::insert(&self.pool, self.user_id, &new, 60)
+            .await
+            .expect("задача испытания")
+            .id
+    }
+
+    /// Задача из БД (`None` — удалена).
+    async fn task_row(&self, task_id: Uuid) -> Option<plannir::tasks::domain::Task> {
+        tasks_repo::get(&self.pool, self.user_id, task_id)
+            .await
+            .expect("чтение задачи")
+    }
+
+    /// Удалить задачу (событие у провайдера при этом остаётся — так выглядит
+    /// удаление задачи со стороны календаря).
+    async fn delete_task(&self, task_id: Uuid) {
+        let removed = tasks_repo::delete(&self.pool, self.user_id, task_id)
+            .await
+            .expect("удаление задачи");
+        assert!(removed, "задача была и удалилась");
+    }
+
+    /// Активное подключение календаря с открытым (dev) `config`.
+    async fn connect_caldav(&self, active: bool) -> Uuid {
+        self.connection(
+            "caldav",
+            json!({"base_url": "https://caldav.test.invalid"}),
+            active,
+        )
+        .await
+    }
+
+    /// Подключение заданного провайдера.
+    async fn connection(&self, provider: &str, config: Value, active: bool) -> Uuid {
+        sqlx::query(
+            "INSERT INTO calendar_connections (user_id, provider, config, folder, active) \
+             VALUES ($1, $2, $3, '/tasks', $4) RETURNING id",
+        )
+        .bind(self.user_id)
+        .bind(provider)
+        .bind(config)
+        .bind(active)
+        .fetch_one(&self.pool)
+        .await
+        .expect("подключение календаря")
+        .try_get("id")
+        .expect("id подключения")
+    }
+
+    /// Строки `calendar_events` подключения.
+    async fn bindings(&self, connection_id: Uuid) -> Vec<(String, Option<String>, Option<Uuid>)> {
+        sqlx::query(
+            "SELECT remote_uid, e_tag, task_id FROM calendar_events \
+             WHERE connection_id = $1 ORDER BY remote_uid",
+        )
+        .bind(connection_id)
+        .fetch_all(&self.pool)
+        .await
+        .expect("строки привязки")
+        .into_iter()
+        .map(|row| {
+            (
+                row.try_get("remote_uid").expect("uid"),
+                row.try_get("e_tag").expect("etag"),
+                row.try_get("task_id").expect("task_id"),
+            )
+        })
+        .collect()
+    }
+
+    /// `last_sync_at` подключения.
+    async fn last_sync_at(&self, connection_id: Uuid) -> Option<DateTime<Utc>> {
+        sqlx::query_scalar("SELECT last_sync_at FROM calendar_connections WHERE id = $1")
+            .bind(connection_id)
+            .fetch_one(&self.pool)
+            .await
+            .expect("last_sync_at")
+    }
+}
+
+/// Событие «наше»: построено из задачи и помечено маркером.
+fn our_event(task: &plannir::tasks::domain::Task) -> String {
+    event_from_task(task).expect("событие из задачи")
+}
+
+/// Счётчик испытаний: делает `tg_user_id` уникальным даже внутри одной
+/// наносекунды (параллельные испытания стартуют одновременно).
+static SEQ: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(0);
+
+/// Уникальный отрицательный `tg_user_id` (настоящие id положительны).
+///
+/// Основа — наносекунды, сдвинутые в отрицательную область, плюс монотонный
+/// счётчик: одно и то же значение не выдаётся дважды, даже если два испытания
+/// стартовали в одну наносекунду (измерено: `rem_euclid` по микросекундам давал
+/// совпадения и вставка падала на уникальности `tg_user_id`).
+fn unique_tg_user_id() -> i64 {
+    use std::sync::atomic::Ordering as AtomicOrdering;
+    let nanos = Utc::now()
+        .timestamp_nanos_opt()
+        .unwrap_or_default()
+        .rem_euclid(1_000_000_000_000);
+    let step = SEQ.fetch_add(1, AtomicOrdering::SeqCst);
+    -(nanos + step + 1)
+}
+
+fn keyring() -> Keyring {
+    Keyring::new(EnvelopeKey::new("sync-test", &TEST_KEY).expect("ключ испытания"))
+}
+
+#[tokio::test]
+async fn foreign_events_are_ignored() -> Result<(), Box<dyn Error>> {
+    let Some(fixture) = Fixture::new().await else {
+        return Ok(());
+    };
+    let connection_id = fixture.connect_caldav(true).await;
+    let calendar = FakeCalendar::new();
+    let foreign = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:chuzhoe@example.com\r\n\
+                   SUMMARY:Чужое событие\r\nDTSTART:20261012T090000Z\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+    calendar.seed("chuzhoe@example.com", foreign);
+
+    let stats = sync_connection(&fixture.pool, &calendar, None, connection_id).await?;
+
+    assert_eq!(stats.ignored, 1, "чужое событие пропущено: {stats}");
+    assert_eq!(stats.listed, 1);
+    assert!(
+        fixture.bindings(connection_id).await.is_empty(),
+        "в calendar_events чужое событие не пишется"
+    );
+    assert_eq!(
+        calendar.calls().puts,
+        0,
+        "чужое событие не перезаписывается"
+    );
+    assert_eq!(calendar.calls().deletes, 0, "чужое событие не удаляется");
+    assert_eq!(
+        calendar.contains("chuzhoe@example.com").as_deref(),
+        Some(foreign),
+        "текст чужого события не изменён"
+    );
+    assert!(
+        fixture.last_sync_at(connection_id).await.is_some(),
+        "граница прогона записана"
+    );
+    println!(
+        "чужое событие: {stats}, put {}, delete {}",
+        calendar.calls().puts,
+        calendar.calls().deletes
+    );
+    fixture.cleanup().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn own_event_is_adopted_and_repeat_run_is_idempotent() -> Result<(), Box<dyn Error>> {
+    let Some(fixture) = Fixture::new().await else {
+        return Ok(());
+    };
+    let connection_id = fixture.connect_caldav(true).await;
+    let task_id = fixture.task("Задача с событием").await;
+    let task = fixture.task_row(task_id).await.expect("задача есть");
+    let calendar = FakeCalendar::new();
+    // Событие уже в календаре (например, его положил прошлый сеанс).
+    let seed_etag = calendar.seed(&uid_for_task(task_id), &our_event(&task));
+
+    let first = sync_connection(&fixture.pool, &calendar, None, connection_id).await?;
+    let after_first = calendar.calls();
+    let task_after_first = fixture.task_row(task_id).await.expect("задача есть");
+
+    assert_eq!(first.adopted, 1, "событие принято: {first}");
+    assert_eq!(first.overwritten, 0);
+    let bindings = fixture.bindings(connection_id).await;
+    assert_eq!(bindings.len(), 1, "строка привязки одна");
+    assert_eq!(bindings[0].0, uid_for_task(task_id));
+    assert_eq!(bindings[0].2, Some(task_id));
+    assert!(
+        bindings[0]
+            .1
+            .as_deref()
+            .is_some_and(|etag| etag != seed_etag),
+        "сохранён ETag новой версии, а не исходный"
+    );
+    assert_eq!(after_first.puts, 1, "первый прогон записал событие");
+
+    // Второй прогон: в календаре и в задачах ничего не менялось.
+    let second = sync_connection(&fixture.pool, &calendar, None, connection_id).await?;
+    let after_second = calendar.calls();
+
+    assert_eq!(second.unchanged, 1, "второй прогон: {second}");
+    assert_eq!(second.adopted, 0);
+    assert_eq!(second.overwritten, 0);
+    assert_eq!(second.deleted, 0);
+    assert_eq!(
+        after_second.puts, after_first.puts,
+        "второй прогон не пишет в календарь"
+    );
+    assert_eq!(after_second.deletes, after_first.deletes);
+    assert_eq!(
+        fixture
+            .task_row(task_id)
+            .await
+            .expect("задача есть")
+            .updated_at,
+        task_after_first.updated_at,
+        "задача не менялась: источник истины — она сама"
+    );
+    println!(
+        "первый прогон: {first} (put {}), второй: {second} (put {})",
+        after_first.puts, after_second.puts
+    );
+    fixture.cleanup().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn remote_change_of_marked_event_is_overwritten_from_task() -> Result<(), Box<dyn Error>> {
+    let Some(fixture) = Fixture::new().await else {
+        return Ok(());
+    };
+    let connection_id = fixture.connect_caldav(true).await;
+    let task_id = fixture.task("Правило task-wins").await;
+    let task = fixture.task_row(task_id).await.expect("задача есть");
+    let uid = uid_for_task(task_id);
+    let calendar = FakeCalendar::new();
+    calendar.seed(&uid, &our_event(&task));
+    sync_connection(&fixture.pool, &calendar, None, connection_id).await?;
+
+    // Кто-то поправил наше событие в календаре: заголовок и время.
+    let changed = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:\
+                   {UID}\r\nSUMMARY:Правка из календаря\r\nDTSTART:20261012T100000Z\r\n\
+                   {MARKER}:{TASK}\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+        .replace("{UID}", &uid)
+        .replace("{TASK}", &task_id.to_string())
+        .replace("{MARKER}", TASK_MARKER);
+    calendar.edit_outside(&uid, &changed);
+    let puts_before = calendar.calls().puts;
+
+    let stats = sync_connection(&fixture.pool, &calendar, None, connection_id).await?;
+
+    assert_eq!(
+        stats.overwritten, 1,
+        "правка календаря перекрыта задачей: {stats}"
+    );
+    assert_eq!(stats.unchanged, 0);
+    assert_eq!(
+        calendar.calls().puts,
+        puts_before + 1,
+        "ровно одна перезапись"
+    );
+    let in_calendar = calendar.contains(&uid).expect("событие на месте");
+    assert!(
+        in_calendar.contains("Правило task-wins"),
+        "в календаре снова задача: {in_calendar}"
+    );
+    assert!(
+        !in_calendar.contains("Правка из календаря"),
+        "правка из календаря не осталась"
+    );
+    let task_after = fixture.task_row(task_id).await.expect("задача есть");
+    assert_eq!(
+        task_after.title, task.title,
+        "задача не переписана календарём"
+    );
+    assert_eq!(
+        task_after.updated_at, task.updated_at,
+        "задача не менялась — правило task-wins"
+    );
+    println!(
+        "task-wins: {stats}, puts {puts_before} → {}",
+        calendar.calls().puts
+    );
+    fixture.cleanup().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn orphan_event_is_deleted_when_task_is_gone() -> Result<(), Box<dyn Error>> {
+    let Some(fixture) = Fixture::new().await else {
+        return Ok(());
+    };
+    let connection_id = fixture.connect_caldav(true).await;
+    let task_id = fixture.task("Удаляемая задача").await;
+    let task = fixture.task_row(task_id).await.expect("задача есть");
+    let uid = uid_for_task(task_id);
+    let calendar = FakeCalendar::new();
+    calendar.seed(&uid, &our_event(&task));
+    sync_connection(&fixture.pool, &calendar, None, connection_id).await?;
+    assert_eq!(fixture.bindings(connection_id).await.len(), 1);
+
+    // Задача удалена, событие в календаре осталось.
+    fixture.delete_task(task_id).await;
+
+    let stats = sync_connection(&fixture.pool, &calendar, None, connection_id).await?;
+
+    assert_eq!(stats.deleted, 1, "сирота удалена: {stats}");
+    assert!(
+        calendar.contains(&uid).is_none(),
+        "событие убрано из календаря"
+    );
+    assert!(
+        fixture.bindings(connection_id).await.is_empty(),
+        "строка привязки убрана"
+    );
+
+    // Повтор: удалять уже нечего, прогон ничего не пишет.
+    let again = sync_connection(&fixture.pool, &calendar, None, connection_id).await?;
+    assert_eq!(again.deleted, 0, "повторный прогон: {again}");
+    assert_eq!(again.listed, 0, "события в календаре больше нет");
+    println!("сирота: {stats}, повтор: {again}");
+    fixture.cleanup().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn marker_with_foreign_uid_is_never_deleted() -> Result<(), Box<dyn Error>> {
+    let Some(fixture) = Fixture::new().await else {
+        return Ok(());
+    };
+    let connection_id = fixture.connect_caldav(true).await;
+    let task_id = fixture.task("Задача с чужой копией").await;
+    let task = fixture.task_row(task_id).await.expect("задача есть");
+    // Маркер наш, `UID` — чужой: копию создал кто-то другой, хозяева не мы.
+    let foreign_uid = format!("{task_id}@example.com");
+    let ics = our_event(&task).replace(&uid_for_task(task_id), &foreign_uid);
+    let calendar = FakeCalendar::new();
+    calendar.seed(&foreign_uid, &ics);
+
+    let stats = sync_connection(&fixture.pool, &calendar, None, connection_id).await?;
+
+    assert_eq!(stats.ignored, 1, "чужой UID — пропуск: {stats}");
+    assert_eq!(calendar.calls().deletes, 0, "чужое событие не удаляем");
+    assert!(
+        calendar.contains(&foreign_uid).is_some(),
+        "событие чужого UID осталось в календаре"
+    );
+    assert!(fixture.bindings(connection_id).await.is_empty());
+    println!("чужой UID: {stats}");
+    fixture.cleanup().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn inactive_connection_and_foreign_provider_are_refused() -> Result<(), Box<dyn Error>> {
+    let Some(fixture) = Fixture::new().await else {
+        return Ok(());
+    };
+    let calendar = FakeCalendar::new();
+
+    let inactive = fixture.connect_caldav(false).await;
+    let err = sync_connection(&fixture.pool, &calendar, None, inactive)
+        .await
+        .expect_err("выключенное подключение");
+    assert!(matches!(err, SyncError::NotActive(_)), "отказ: {err}");
+
+    let google = fixture
+        .connection(
+            "google",
+            json!({"base_url": "https://google.test.invalid"}),
+            true,
+        )
+        .await;
+    let err = sync_connection(&fixture.pool, &calendar, None, google)
+        .await
+        .expect_err("провайдер v1.1");
+    assert!(
+        matches!(err, SyncError::UnsupportedProvider(_)),
+        "отказ: {err}"
+    );
+    assert_eq!(calendar.calls().connects, 0, "до провайдера дело не дошло");
+    println!("отказы: неактивное и google — как ожидалось");
+    fixture.cleanup().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn encrypted_config_needs_the_keyring() -> Result<(), Box<dyn Error>> {
+    let Some(fixture) = Fixture::new().await else {
+        return Ok(());
+    };
+    let inner = json!({"base_url": "https://caldav.test.invalid", "secret": "app-pass"});
+    let sealed = keyring()
+        .seal(serde_json::to_vec(&inner)?.as_slice())
+        .expect("шифрование");
+    let config = json!({
+        "v": 1,
+        "key_id": "sync-test",
+        "blob": base64::Engine::encode(
+            &base64::engine::general_purpose::STANDARD,
+            &sealed
+        ),
+    });
+    let connection_id = fixture.connection("caldav", config, true).await;
+    let calendar = FakeCalendar::new();
+
+    // Без ключа — явный отказ, а не «попробуем как открытый текст».
+    let err = sync_connection(&fixture.pool, &calendar, None, connection_id)
+        .await
+        .expect_err("конверт без ключа");
+    assert!(matches!(err, SyncError::Config(_)), "отказ: {err}");
+    assert_eq!(calendar.calls().connects, 0);
+
+    // С ключом — прогон проходит.
+    let stats = sync_connection(&fixture.pool, &calendar, Some(&keyring()), connection_id).await?;
+    assert_eq!(stats.listed, 0, "пустой календарь: {stats}");
+    assert_eq!(calendar.calls().connects, 1, "подключились один раз");
+    println!("конверт: без ключа отказ, с ключом прогон прошёл");
+    fixture.cleanup().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn handler_resolves_connection_by_payload_user_id() -> Result<(), Box<dyn Error>> {
+    let Some(fixture) = Fixture::new().await else {
+        return Ok(());
+    };
+    let connection_id = fixture.connect_caldav(true).await;
+    let task_id = fixture.task("Задача подтверждения").await;
+    let task = fixture.task_row(task_id).await.expect("задача есть");
+    let calendar = std::sync::Arc::new(FakeCalendar::new());
+    calendar.seed(&uid_for_task(task_id), &our_event(&task));
+
+    let handler = CalendarSyncHandler::new(fixture.pool.clone(), calendar.clone(), None);
+
+    // payload как у подтверждения голосовой задачи (P4-T5).
+    let payload = json!({
+        "job_id": format!("{SYNC_JOB_KIND}:{task_id}"),
+        "task_id": task_id.to_string(),
+        "user_id": fixture.user_id.to_string(),
+    });
+    JobHandler::handle(&handler, payload).await?;
+    assert_eq!(
+        fixture.bindings(connection_id).await.len(),
+        1,
+        "обработчик нашёл подключение по user_id и синхронизировал его"
+    );
+
+    // payload без user_id — постоянный отказ, а не молчаливый «успех».
+    let err = JobHandler::handle(
+        &handler,
+        json!({"job_id": "calendar.sync:без-пользователя"}),
+    )
+    .await
+    .expect_err("payload без user_id");
+    assert!(err.is_permanent(), "отказ постоянный: {err}");
+
+    // Пользователь без подключения — не отказ: синхронизировать нечего.
+    let stranger = Uuid::new_v4();
+    JobHandler::handle(&handler, json!({"user_id": stranger.to_string()})).await?;
+    println!("обработчик: синхронизация по user_id, отказ без user_id");
+    fixture.cleanup().await;
+    Ok(())
+}
