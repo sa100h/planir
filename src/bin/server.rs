@@ -80,16 +80,23 @@ async fn main() -> Result<(), Box<dyn Error>> {
 /// Состояние сервиса: с токеном бота подключаются команды (P3-T2), без токена
 /// апдейты только логируются — но принимаются и дедуплицируются одинаково.
 fn build_state(config: &Config, pool: sqlx::PgPool, redis: redis::Client) -> AppState {
+    // Объектное хранилище (P4-T2): одно на сервис — и HTTP-приём, и бот.
+    let store = plannir::storage::from_config(config);
+    if store.is_none() {
+        tracing::warn!("storage: S3 не сконфигурирован — приём аудио недоступен");
+    }
+
     let Some(token) = config.telegram_bot_token.clone() else {
         tracing::warn!(
             "бот: TELEGRAM_BOT_TOKEN не задан — команды не отвечают, апдейты только в логе"
         );
-        return AppState::new(config.clone(), pool, redis);
+        return AppState::new(config.clone(), pool, redis).with_storage(store);
     };
 
-    let dispatcher = Dispatcher::new(pool.clone(), plannir::bot::BotApi::new(token), config);
+    let dispatcher = Dispatcher::new(pool.clone(), plannir::bot::BotApi::new(token), config)
+        .with_storage(store.clone());
     tracing::info!("бот: команды включены (/start, /tasks, /settings, /calendar)");
-    AppState::with_updates(config.clone(), pool, redis, Arc::new(dispatcher))
+    AppState::with_updates(config.clone(), pool, redis, Arc::new(dispatcher)).with_storage(store)
 }
 
 /// Зарегистрировать webhook в Telegram (`setWebhook`) и показать состояние.

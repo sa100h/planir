@@ -18,6 +18,7 @@ pub mod calendar;
 pub mod db;
 pub mod http;
 pub mod jobs;
+pub mod storage;
 pub mod tasks;
 pub mod telemetry;
 pub mod users;
