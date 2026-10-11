@@ -55,7 +55,8 @@ pub fn router(state: AppState) -> Router {
         .route("/healthz", get(healthz))
         .route("/readyz", get(readyz))
         .merge(routes::me::router())
-        .merge(routes::tasks::router());
+        .merge(routes::tasks::router())
+        .merge(routes::confirmations::router());
 
     // Webhook монтируется только при настроенном скрытом пути (P3-T1): без
     // конфигурации маршрута нет вовсе, поэтому «включить» приём апдейтов
