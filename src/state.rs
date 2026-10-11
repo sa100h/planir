@@ -17,6 +17,7 @@ use crate::bot::webhook::{LoggingUpdateHandler, UpdateHandler};
 use crate::config::Config;
 use crate::error::AppError;
 use crate::shutdown::Shutdown;
+use crate::storage::ObjectStore;
 
 /// Таймаут проверок готовности (PG/Redis) для `/readyz`.
 pub const READINESS_TIMEOUT: Duration = Duration::from_secs(2);
@@ -33,6 +34,7 @@ struct Inner {
     redis: redis::Client,
     shutdown: Shutdown,
     updates: Arc<dyn UpdateHandler>,
+    storage: Option<Arc<dyn ObjectStore>>,
 }
 
 impl AppState {
@@ -57,8 +59,25 @@ impl AppState {
                 redis,
                 shutdown: Shutdown::new(),
                 updates,
+                storage: None,
             }),
         }
+    }
+
+    /// Подключить приватное объектное хранилище (P4-T2).
+    ///
+    /// Без хранилища приём аудио отвечает 503: независимые от него маршруты
+    /// работают как прежде.
+    pub fn with_storage(mut self, storage: Option<Arc<dyn ObjectStore>>) -> Self {
+        match Arc::get_mut(&mut self.inner) {
+            Some(inner) => inner.storage = storage,
+            // Состояние уже разделено — вернуть хранилище некуда: пишем в лог,
+            // а не паникуем (`expect` на живом пути запрещён).
+            None => tracing::warn!(
+                "storage: состояние уже разделено — объектное хранилище не подключено"
+            ),
+        }
+        self
     }
 
     /// Конфигурация сервиса.
@@ -84,6 +103,11 @@ impl AppState {
     /// Обработчик принятых апдейтов Telegram (P3-T1).
     pub fn updates(&self) -> &Arc<dyn UpdateHandler> {
         &self.inner.updates
+    }
+
+    /// Приватное объектное хранилище; `None` — не сконфигурировано (P4-T2).
+    pub fn storage(&self) -> Option<&Arc<dyn ObjectStore>> {
+        self.inner.storage.as_ref()
     }
 
     /// Соединение с Redis: создаётся по требованию, с таймаутом.
