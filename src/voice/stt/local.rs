@@ -22,7 +22,7 @@ struct Transcription {
 }
 
 /// Клиент локального whisper-сервера.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 pub struct LocalStt {
     pub http: reqwest::Client,
     pub base_url: String,
@@ -60,7 +60,6 @@ impl LocalStt {
 impl VoiceTranscriber for LocalStt {
     async fn transcribe(&self, audio: &[u8], mime: &str) -> Result<Transcript, SttError> {
         let file_name = audio_part(mime)?;
-
         let form = reqwest::multipart::Form::new()
             .part(
                 "file",
@@ -108,5 +107,9 @@ impl VoiceTranscriber for LocalStt {
             duration_secs: body.duration,
             provider: "local",
         })
+    }
+
+    fn provider_name(&self) -> &'static str {
+        "local"
     }
 }
