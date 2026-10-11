@@ -22,6 +22,7 @@ struct Transcription {
 }
 
 /// Клиент локального whisper-сервера.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LocalStt {
     http: reqwest::Client,
     base_url: String,
