@@ -51,7 +51,13 @@ const WARMUP_REQUESTS: usize = 3;
 const P95_BUDGET_MS: f64 = 50.0;
 
 fn redis_url() -> String {
-    std::env::var("REDIS_URL").unwrap_or_else(|_| "redis://127.0.0.1:1".to_owned())
+    // Пустое значение — это «не задано»: иначе Client::open("") падает
+    // с InvalidClientConfig и испытание валится вместо пропуска с причиной.
+    std::env::var("REDIS_URL")
+        .ok()
+        .map(|url| url.trim().to_owned())
+        .filter(|url| !url.is_empty())
+        .unwrap_or_else(|| "redis://127.0.0.1:1".to_owned())
 }
 
 fn database_url() -> String {
