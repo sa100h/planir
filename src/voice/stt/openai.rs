@@ -24,7 +24,7 @@ struct Transcription {
 }
 
 /// Клиент внешнего OpenAI-совместимого API.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 pub struct OpenAiStt {
     pub http: reqwest::Client,
     pub base_url: String,
@@ -128,5 +128,9 @@ impl VoiceTranscriber for OpenAiStt {
             duration_secs: body.duration,
             provider: "openai",
         })
+    }
+
+    fn provider_name(&self) -> &'static str {
+        "openai"
     }
 }
