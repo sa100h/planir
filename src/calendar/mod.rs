@@ -8,3 +8,4 @@
 pub mod caldav;
 pub mod ics;
 pub mod provider;
+pub mod sync;
