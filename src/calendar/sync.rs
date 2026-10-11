@@ -464,10 +464,7 @@ async fn push_changes(
     stats: &mut SyncStats,
 ) -> Result<(), SyncError> {
     let SyncTarget {
-        pool,
-        provider,
-        params,
-        connection,
+        pool, connection, ..
     } = *target;
     // Задачи, которые push уже записал в этом прогоне: второй записи не делаем.
     let mut recorded: Vec<Uuid> = Vec::new();
