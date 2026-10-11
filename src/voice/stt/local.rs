@@ -24,11 +24,11 @@ struct Transcription {
 /// Клиент локального whisper-сервера.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LocalStt {
-    http: reqwest::Client,
-    base_url: String,
-    model: String,
-    language: String,
-    timeout: Duration,
+    pub http: reqwest::Client,
+    pub base_url: String,
+    pub model: String,
+    pub language: String,
+    pub timeout: Duration,
 }
 
 impl LocalStt {
@@ -43,7 +43,6 @@ impl LocalStt {
     }
 
     /// Прямой конструктор (испытания — подстановка произвольного адреса).
-    #[allow(dead_code)]
     pub fn new(base_url: String, model: String, language: String, timeout: Duration) -> Self {
         Self {
             http: reqwest::Client::builder()

@@ -3,13 +3,14 @@
 //! Протокол — тот же, что у локального сервера:
 //! `POST {base_url}/audio/transcriptions` (multipart, поле `file`),
 //! плюс обязательный заголовок `Authorization: Bearer <ключ>`.
-//! Ключ берётся из `STT_API_KEY`; без ключа — `Permanent`-ошибка.
+//! Ключ берётся из `STT_API_KEY`; без ключа → `Permanent`-ошибка
+//! (без паники, ТЗ P4-T3 шаг 4).
 
 use std::time::Duration;
 
 use serde::Deserialize;
 
-use super::{SttError, Transcript, VoiceTranscriber};
+use super::{SttError, Transcript, VoiceTranscriber, audio_part, classify_status};
 use crate::config::{Config, Secret};
 
 /// Отвеченный JSON провайдера: `{text, language?, duration?}`.
@@ -23,39 +24,35 @@ struct Transcription {
 }
 
 /// Клиент внешнего OpenAI-совместимого API.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OpenAiStt {
-    http: reqwest::Client,
-    base_url: String,
-    model: String,
-    language: String,
-    api_key: Secret,
-    timeout: Duration,
+    pub http: reqwest::Client,
+    pub base_url: String,
+    pub model: String,
+    pub language: String,
+    pub api_key: Option<Secret>,
+    pub timeout: Duration,
 }
 
 impl OpenAiStt {
-    /// Конструктор из конфига (`STT_*`); без `STT_API_KEY` — паника
-    /// на старте процесса (нехватка секрета — ошибка развёртывания).
+    /// Конструктор из конфига (`STT_*`). Без `STT_API_KEY` ключ хранится
+    /// `None` — на запрос вернётся `Permanent("не задан STT_API_KEY")`, без паники.
     pub fn from_config(config: &Config) -> Self {
-        let api_key = config
-            .stt_api_key
-            .clone()
-            .unwrap_or_else(|| panic!("STT_PROVIDER=openai требует STT_API_KEY"));
         Self::new(
             config.stt_base_url.clone(),
             config.stt_model.clone(),
             config.stt_language.clone(),
-            api_key,
+            config.stt_api_key.clone(),
             Duration::from_secs(config.stt_timeout_secs),
         )
     }
 
     /// Прямой конструктор (испытания — подстановка произвольного адреса).
-    #[allow(dead_code)]
     pub fn new(
         base_url: String,
         model: String,
         language: String,
-        api_key: Secret,
+        api_key: Option<Secret>,
         timeout: Duration,
     ) -> Self {
         Self {
@@ -74,12 +71,12 @@ impl OpenAiStt {
 
 impl VoiceTranscriber for OpenAiStt {
     async fn transcribe(&self, audio: &[u8], mime: &str) -> Result<Transcript, SttError> {
-        let name = super::audio_part(mime)?;
+        let file_name = audio_part(mime)?;
 
         let form = reqwest::multipart::Form::new()
             .part(
                 "file",
-                reqwest::multipart::Part::bytes(audio.to_vec()).file_name(name),
+                reqwest::multipart::Part::bytes(audio.to_vec()).file_name(file_name),
             )
             .text("model", self.model.clone())
             .text("language", self.language.clone())
@@ -88,8 +85,16 @@ impl VoiceTranscriber for OpenAiStt {
         let request = self
             .http
             .post(format!("{}/audio/transcriptions", self.base_url))
-            .header("Authorization", format!("Bearer {}", self.api_key.expose()))
             .multipart(form);
+
+        let request = match self.api_key.as_ref() {
+            Some(key) => request.header("Authorization", format!("Bearer {}", key.expose())),
+            None => {
+                return Err(SttError::Permanent(
+                    "не задан STT_API_KEY".to_owned(),
+                ));
+            }
+        };
 
         let response = request.send().await.map_err(|err| {
             if err.is_timeout() {
@@ -104,7 +109,7 @@ impl VoiceTranscriber for OpenAiStt {
 
         let status = response.status();
         if !status.is_success() {
-            return Err(super::classify_status(status));
+            return Err(classify_status(status));
         }
 
         let body: Transcription = response.json().await.map_err(|err| {
