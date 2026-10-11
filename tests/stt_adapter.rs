@@ -331,3 +331,54 @@ async fn stt_provider_switches_by_config() {
         assert_eq!(default_provider.name(), "local");
     }
 }
+
+/// Ключ из конфига уходит заголовком `Authorization` и на локальном сервере
+/// (дефект, найденный живой приёмкой P4-T6: закрытый ключом whisper-сервис
+/// отвечал 401, потому что локальный провайдер не отправлял ключ вовсе).
+#[tokio::test]
+async fn stt_local_sends_configured_api_key() {
+    let server = MockServer::start();
+    let mock = server.mock(|when, then| {
+        when.method(POST)
+            .path("/audio/transcriptions")
+            .header("authorization", "Bearer fixture-key");
+        then.status(200)
+            .header("content-type", "application/json")
+            .body(r#"{"text":"с ключом"}"#);
+    });
+
+    let provider =
+        local_provider(&server.base_url(), 60).with_api_key(Some(Secret::new("fixture-key")));
+    let transcript = transcribe_with_retry(&provider, &audio_fixture(), "audio/wav")
+        .await
+        .expect("успешная транскрипция с ключом");
+
+    assert_eq!(transcript.text, "с ключом");
+    mock.assert_hits(1);
+}
+
+/// Связка ключа в конструкторе из конфига: задан — `Some`, не задан — `None`.
+#[test]
+fn stt_local_api_key_wiring_from_config() {
+    let with_key = Config::parse_from([
+        "plannir",
+        "--database-url",
+        "postgres://127.0.0.1:1/planner",
+        "--stt-api-key",
+        "fixture-key",
+    ]);
+    assert!(
+        LocalStt::from_config(&with_key).api_key.is_some(),
+        "STT_API_KEY задан — ключ обязан попасть в провайдер"
+    );
+
+    let without_key = Config::parse_from([
+        "plannir",
+        "--database-url",
+        "postgres://127.0.0.1:1/planner",
+    ]);
+    assert!(
+        LocalStt::from_config(&without_key).api_key.is_none(),
+        "без STT_API_KEY заголовок не отправляется"
+    );
+}
