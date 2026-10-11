@@ -114,11 +114,10 @@ fn relative_local_date(tokens: &[&str], today: NaiveDate) -> Option<NaiveDate> {
 
     if let Some(i) = tokens.iter().position(|token| *token == "через") {
         let value_pos = (i + 1..tokens.len()).find(|&j| {
-            word_number(&tokens[j]).is_some()
-                || parse_u16(&tokens[j]).map_or(false, |v| v > 0)
+            word_number(&tokens[j]).is_some() || parse_u16(&tokens[j]).map_or(false, |v| v > 0)
         })?;
-        let value =
-            word_number(&tokens[value_pos]).or_else(|| parse_u16(&tokens[value_pos]))?;
+        let value = word_number(&tokens[value_pos])
+            .or_else(|| parse_u16(&tokens[value_pos]).map(u32::from))?;
         let unit = tokens.get(value_pos + 1)?;
         let days = if unit.contains("недел") {
             (value * 7) as i64
@@ -136,13 +135,13 @@ fn relative_local_date(tokens: &[&str], today: NaiveDate) -> Option<NaiveDate> {
         .map(|weekday| {
             let today_num = today.weekday().number_from_monday() as i32; // 1 = понедельник … 7 = воскресенье
             let delta = (weekday - today_num + 7) % 7;
-            today + Duration::days(delta)
+            today + Duration::days(delta as i64)
         })
 }
 
 /// Время в фразе: явное «ЧЧ:ММ» приоритетнее слов («утром/днём/вечером»).
 fn time_phrase(tokens: &[&str]) -> Option<(u32, u32)> {
-    if let Some(hm) = tokens.iter().find_map(clock_word) {
+    if let Some(hm) = tokens.iter().find_map(|token: &&str| clock_word(*token)) {
         return Some(hm);
     }
     tokens.iter().find_map(|token| {
@@ -160,9 +159,11 @@ fn time_phrase(tokens: &[&str]) -> Option<(u32, u32)> {
 fn clock_word(token: &str) -> Option<(u32, u32)> {
     let colon = token.find(':')?;
     let hours = parse_u16(&token[..colon])?;
-    let minutes = token
-        .get(colon + 1..)
-        .and_then(|rest| rest.trim_end_matches(['.', ',', '!', '?']).parse::<u16>().ok())?;
+    let minutes = token.get(colon + 1..).and_then(|rest| {
+        rest.trim_end_matches(['.', ',', '!', '?'])
+            .parse::<u16>()
+            .ok()
+    })?;
     if hours <= 23 && minutes <= 59 {
         Some((hours as u32, minutes as u32))
     } else {
@@ -235,11 +236,7 @@ impl PhraseExt for str {
         self.split_whitespace()
             .map(|token| {
                 let trimmed = token.trim_matches(|c: char| !c.is_alphanumeric() && c != ':');
-                if trimmed.is_empty() {
-                    token
-                } else {
-                    trimmed
-                }
+                if trimmed.is_empty() { token } else { trimmed }
             })
             .collect()
     }
@@ -251,7 +248,9 @@ mod tests {
 
     fn parser(now: &str, tz: i32) -> DateParser {
         DateParser {
-            now: chrono::DateTime::parse_from_rfc3339(now).expect("константа в тесте"),
+            now: chrono::DateTime::parse_from_rfc3339(now)
+                .expect("константа в тесте")
+                .with_timezone(&chrono::Utc),
             tz_offset_minutes: tz,
         }
     }
@@ -358,10 +357,7 @@ mod tests {
     fn time_only_today_or_tomorrow() {
         let p = parser("2026-10-11T09:00:00Z", 180);
         // 15:00 местное = 12:00Z > now → сегодня.
-        assert_eq!(
-            p.parse_due("Встреча в 15:00"),
-            Some(z("2026-10-11T12:00Z"))
-        );
+        assert_eq!(p.parse_due("Встреча в 15:00"), Some(z("2026-10-11T12:00Z")));
         // 08:00 местное = 05:00Z < now → завтра.
         assert_eq!(
             p.parse_due("Передать ключи в 08:00"),
@@ -388,15 +384,9 @@ mod tests {
     #[test]
     fn remind_offset_minutes_hours_and_words() {
         let p = parser("2026-10-11T09:00:00Z", 180);
-        assert_eq!(
-            p.parse_remind_offset("напомни за 15 минут"),
-            Some(15)
-        );
+        assert_eq!(p.parse_remind_offset("напомни за 15 минут"), Some(15));
         assert_eq!(p.parse_remind_offset("напомни за час"), Some(60));
-        assert_eq!(
-            p.parse_remind_offset("напомни за 2 часа"),
-            Some(120)
-        );
+        assert_eq!(p.parse_remind_offset("напомни за 2 часа"), Some(120));
         assert_eq!(p.parse_remind_offset("завтра за час"), Some(60));
         assert_eq!(
             p.parse_remind_offset("напомнить за две недели"),
