@@ -39,7 +39,13 @@ fn database_url() -> String {
 
 /// Адрес Redis для испытаний (по умолчанию — локальный).
 fn redis_url() -> String {
-    std::env::var("REDIS_URL").unwrap_or_else(|_| "redis://127.0.0.1:6379".to_string())
+    // Пустое значение — это «не задано»: иначе Client::open("") падает
+    // с InvalidClientConfig и испытание валится вместо пропуска с причиной.
+    std::env::var("REDIS_URL")
+        .ok()
+        .map(|url| url.trim().to_owned())
+        .filter(|url| !url.is_empty())
+        .unwrap_or_else(|| "redis://127.0.0.1:6379".to_string())
 }
 
 fn config(database_url: &str, redis_url: &str) -> Config {

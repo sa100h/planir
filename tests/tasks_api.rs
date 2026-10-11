@@ -43,7 +43,13 @@ const TOKEN: &str = "123456:TEST-FIXTURE-TOKEN";
 /// поднят (как в CI), используем его — тогда путь через состояние проверен
 /// целиком.
 fn redis_url() -> String {
-    std::env::var("REDIS_URL").unwrap_or_else(|_| "redis://127.0.0.1:1".to_owned())
+    // Пустое значение — это «не задано»: иначе Client::open("") падает
+    // с InvalidClientConfig и испытание валится вместо пропуска с причиной.
+    std::env::var("REDIS_URL")
+        .ok()
+        .map(|url| url.trim().to_owned())
+        .filter(|url| !url.is_empty())
+        .unwrap_or_else(|| "redis://127.0.0.1:1".to_owned())
 }
 
 /// Строка подключения из `DATABASE_URL`, с фоллбеком на локальный `planner`.
