@@ -1,7 +1,8 @@
 # Планир — локальный стэнд (podman-compose)
 
-Локальный деплой «Планир»: PostgreSQL 18, Redis 7, MinIO (object storage)
-и контейнер приложения `app`, поднимаемые одной командой `podman-compose`.
+Локальный деплой «Планир»: PostgreSQL 18, Redis 7, MinIO (object storage),
+локальный whisper для распознавания речи (P4-T6) и контейнер приложения `app`,
+поднимаемые одной командой `podman-compose`.
 
 > Замечание по среде: локальный PostgreSQL слушает `127.0.0.1:5432`, поэтому
 > пробрасывать порт БД на хост нельзя — будет коллизия `address already in use`.
@@ -43,6 +44,8 @@ podman-compose down -v
 - `db` — `pg_isready` отвечает (`SELECT 1` ок);
 - `redis` — `redis-cli ping` → `PONG`;
 - `minio` — HTTP-проверка на `:9001`;
+- `whisper` — `GET /health` → `{"status":"ok","model":"small"}` (первый старт
+  скачивает модель, поэтому `start_period` 120 с — это нормально);
 - `app` — поднят, прошёл depends_on проверки.
 
 Созданный bucket `plannir-audio` **PRIVATE** (никакого anonymous-доступа).
@@ -64,6 +67,45 @@ podman run --rm --network planner-net docker.io/minio/mc:latest \
 > (на GitHub-раннерах и в проде MinIO доступен), но локально их запуск
 > **не подтверждён** — см. `docs/tasks/P0-T4.md`, раздел «Незакрытые пункты».
 
+## Whisper-sidecar (STT, P4-T6)
+
+В минимальный стенд входит сервис `whisper` — локальный распознаватель речи
+(образ `docker.io/hwdsl2/whisper-server`, faster-whisper). Приложение ходит в
+него по внутренней сети: `STT_BASE_URL=http://whisper:9000/v1`. API
+OpenAI-совместимый (`POST /v1/audio/transcriptions`, multipart `file` + `model`
+→ `{"text": "..."}`), авторизация — `Bearer $STT_API_KEY`; сервис получает
+`WHISPER_API_KEY` из той же переменной, поэтому ключи не расходятся.
+
+Модель скачивается при первом старте и живёт в томе `whisper-data`, поэтому
+повторный старт стенда мгновенный:
+
+- `base` — ~150 МБ на томе, ~700 МБ RAM: минимум ресурсов, качество ниже;
+- `small` (по умолчанию) — ~464 МБ, ~720 МБ RAM: замерено 2.1–2.4 с на фразу
+  ~3 с (4 потока, int8);
+- `medium` — ~1.5 ГБ, ~2.5 ГБ RAM: если качество важнее скорости;
+- `large-v3-turbo` — ~1.6 ГБ, ~2.5 ГБ RAM: лучший компромисс качество/скорость,
+  но на CPU заметно медленнее `small`.
+
+Переключение модели — `WHISPER_MODEL=medium` в `.env` и
+`podman-compose up -d whisper`. Наружу сервис не смотрит: порт опубликован
+только на loopback (`127.0.0.1:8081` → контейнерные `9000`) и нужен лишь
+приёмочным прогонам с хоста — тот же приём, что у профиля `https` с Caddy.
+
+Офлайн-нода (нет доступа к HuggingFace): положить модель заранее и запретить
+скачивание — `podman exec whisper whisper_manage --downloadmodel small`, затем
+`WHISPER_MODEL=small` и `WHISPER_LOCAL_ONLY=1` в `.env`.
+
+Внешний STT вместо sidecar: задать `STT_BASE_URL` (полный адрес до `/v1`) и
+`STT_API_KEY` в `.env` — сервис `whisper` можно не поднимать
+(`podman-compose up -d db redis minio minio-setup`).
+
+Приёмка на реальной русской речи (фикстура — `deploy/fixtures/`):
+
+```bash
+podman-compose up -d whisper
+just stt-live          # настоящий SttProvider (P4-T3) против сервиса стенда
+```
+
 ## Экология секретов
 
 Секреты в `compose.yaml` **не** дублируются (см. `..` `.gitignore`).
@@ -76,4 +118,11 @@ TELEGRAM_BOT_TOKEN) — дефы для dev-среды; для prod их пер�
 
 - `postgres:18` — в точности как сервис в CI (`.github/workflows/ci.yml`);
 - `redis:7` — соответствует ТЗ (`redis >= 6.2`);
-- `minio/minio` — object storage для голосовых вложений.
+- `minio/minio` — object storage для голосовых вложений;
+- `hwdsl2/whisper-server` — локальный STT (P4-T6). Версионных тегов у образа
+  нет (только `latest` и `cuda`), поэтому зафиксирован дайджест
+  `sha256:a602f05d7dcbd2fb3dd3b0ef930c723ac2723471fa45832a8907245f3169bd17`
+  (сборка 2026-10-08, revision `97a21dca`): при обновлении образа дайджест
+  сверять и обновлять в `compose.yaml`, здесь и в отчёте карты;
+- сам файл стенда проверяется в CI: `docker compose -f deploy/compose.yaml
+  config -q` в джобе `docker`.

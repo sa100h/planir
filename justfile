@@ -25,6 +25,10 @@ check:
 test:
 	cargo test --workspace
 
+## Живая приёмка STT на реальной русской речи (нужен поднятый whisper стенда)
+stt-live:
+	STT_LIVE_BASE_URL=$${STT_LIVE_BASE_URL:-http://127.0.0.1:8081/v1} cargo test --test stt_live -- --nocapture
+
 ## Собрать Cargo.lock (версии зафиксированы в Cargo.toml)
 lock:
 	cargo generate-lockfile
