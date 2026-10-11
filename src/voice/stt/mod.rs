@@ -64,6 +64,10 @@ pub const RETRY_BASE_DELAY_MS: u64 = 500;
 
 /// Трейт распознавания. Статическая диспетчеризация (AFIT) — `dyn`-объект
 /// из него не делают; выбор провайдера — через [`SttProvider`].
+///
+/// `Send`-рантайм и авто-трэиты на будущие future не фиксируются
+/// (внутренний трейт, только свои реализации).
+#[allow(async_fn_in_trait)]
 pub trait VoiceTranscriber {
     /// Распознать `audio` (MIME `mime`). Возврат — [`Transcript`] или классифицированная [`SttError`].
     async fn transcribe(&self, audio: &[u8], mime: &str) -> Result<Transcript, SttError>;
@@ -102,12 +106,8 @@ impl SttProvider {
     /// Построить провайдер из конфига (ключ `STT_PROVIDER` выбирает ветку).
     pub fn from_config(config: &Config) -> Self {
         match config.stt_provider {
-            SttProviderKind::Local => {
-                Self::Local(LocalStt::from_config(config))
-            }
-            SttProviderKind::OpenAi => {
-                Self::OpenAi(OpenAiStt::from_config(config))
-            }
+            SttProviderKind::Local => Self::Local(LocalStt::from_config(config)),
+            SttProviderKind::OpenAi => Self::OpenAi(OpenAiStt::from_config(config)),
         }
     }
 
@@ -176,21 +176,22 @@ pub async fn transcribe_with_retry(
                 return Ok(transcript);
             }
             Err(err) => {
+                let transient = err.is_transient();
                 tracing::warn!(
                     audio_bytes = audio.len(),
                     provider = provider_name,
                     attempts = attempt + 1,
-                    kind = if err.is_transient() { "transient" } else { "permanent" },
+                    kind = if transient { "transient" } else { "permanent" },
                     error = %err,
                     "stt: попытка не удалась"
                 );
                 last_err = Some(err);
-                if !err.is_transient() {
-                    return Err(err);
+                if !transient {
+                    let fatal = last_err.take().expect("ошибка сохранена выше в этой ветке");
+                    return Err(fatal);
                 }
                 if attempt + 1 < MAX_ATTEMPTS {
-                    let delay_ms =
-                        RETRY_BASE_DELAY_MS * 2u64.pow(u32::try_from(attempt).unwrap_or(0));
+                    let delay_ms = RETRY_BASE_DELAY_MS * 2u64.pow(u32::from(attempt));
                     sleep(Duration::from_millis(delay_ms)).await;
                 }
             }
