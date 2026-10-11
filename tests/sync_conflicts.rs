@@ -22,6 +22,7 @@
 //! репозитории запрещён).
 
 use std::error::Error;
+use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -30,9 +31,12 @@ use plannir::calendar::ics::{TASK_MARKER, event_from_task, uid_for_task};
 use plannir::calendar::provider::{
     CalendarProvider, ConnectionParams, ProviderError, ProviderFuture, RemoteEvent,
 };
-use plannir::calendar::sync::{CalendarSyncHandler, SYNC_JOB_KIND, SyncError, sync_connection};
+use plannir::calendar::sync::{
+    AlertFuture, CalendarSyncHandler, NotifyAlert, SYNC_DEBOUNCE_WINDOW_SECS, SYNC_JOB_KIND,
+    SyncEnqueue, SyncError, enqueue_sync, realign_connections, sync_connection,
+};
 use plannir::crypto::envelope::{EnvelopeKey, Keyring};
-use plannir::jobs::worker::JobHandler;
+use plannir::jobs::worker::{JobError, JobHandler};
 use plannir::tasks::domain::{NewTask, TaskPatch};
 use plannir::tasks::repo as tasks_repo;
 use serde_json::{Value, json};
@@ -967,6 +971,333 @@ async fn event_deleted_in_calendar_is_restored() -> Result<(), Box<dyn Error>> {
     assert_eq!(again.pushed, 0, "повтор: {again}");
     assert_eq!(calendar.calls().puts, puts_before + 1);
     println!("восстановление события: {stats}; повтор: {again}");
+    fixture.cleanup().await;
+    Ok(())
+}
+
+/// Провайдер, который всегда отказывает: нужен для алерта о серии неудач.
+struct BrokenCalendar;
+
+impl CalendarProvider for BrokenCalendar {
+    fn connect<'a>(&'a self, _params: &'a ConnectionParams) -> ProviderFuture<'a, ()> {
+        Box::pin(async move {
+            Err(ProviderError::Transport(
+                "нет связи с календарём".to_owned(),
+            ))
+        })
+    }
+
+    fn list<'a>(
+        &'a self,
+        _params: &'a ConnectionParams,
+        _since: Option<DateTime<Utc>>,
+    ) -> ProviderFuture<'a, Vec<RemoteEvent>> {
+        Box::pin(async move {
+            Err(ProviderError::Transport(
+                "нет связи с календарём".to_owned(),
+            ))
+        })
+    }
+
+    fn put<'a>(
+        &'a self,
+        _params: &'a ConnectionParams,
+        _event: &'a RemoteEvent,
+    ) -> ProviderFuture<'a, String> {
+        Box::pin(async move {
+            Err(ProviderError::Transport(
+                "нет связи с календарём".to_owned(),
+            ))
+        })
+    }
+
+    fn delete<'a>(
+        &'a self,
+        _params: &'a ConnectionParams,
+        _uid: &'a str,
+        _etag: Option<&'a str>,
+    ) -> ProviderFuture<'a, ()> {
+        Box::pin(async move {
+            Err(ProviderError::Transport(
+                "нет связи с календарём".to_owned(),
+            ))
+        })
+    }
+
+    fn pull<'a>(
+        &'a self,
+        _params: &'a ConnectionParams,
+        _uid: &'a str,
+    ) -> ProviderFuture<'a, Option<RemoteEvent>> {
+        Box::pin(async move {
+            Err(ProviderError::Transport(
+                "нет связи с календарём".to_owned(),
+            ))
+        })
+    }
+}
+
+/// Запись отправленных алертов вместо телеграма.
+#[derive(Default)]
+struct AlertRecorder {
+    /// Что отправлено: получатель и текст.
+    sent: Mutex<Vec<(i64, String)>>,
+}
+
+impl AlertRecorder {
+    fn sent(&self) -> Vec<(i64, String)> {
+        self.sent.lock().expect("замок записей").clone()
+    }
+}
+
+impl NotifyAlert for AlertRecorder {
+    fn alert<'a>(&'a self, tg_user_id: i64, _user_id: Uuid, text: String) -> AlertFuture<'a> {
+        Box::pin(async move {
+            self.sent
+                .lock()
+                .expect("замок записей")
+                .push((tg_user_id, text));
+            Ok(())
+        })
+    }
+}
+
+#[tokio::test]
+async fn debounce_collapses_three_triggers_into_one_job() -> Result<(), Box<dyn Error>> {
+    let Some(fixture) = Fixture::new().await else {
+        return Ok(());
+    };
+    let connection_id = fixture.connect_caldav(true).await;
+    // Три подтверждения подряд: три задачи, три триггера синхронизации.
+    let first = fixture.task("Первая за окно").await;
+    let second = fixture.task("Вторая за окно").await;
+    let third = fixture.task("Третья за окно").await;
+
+    let a = enqueue_sync(&fixture.pool, fixture.user_id, Some(first)).await?;
+    let b = enqueue_sync(&fixture.pool, fixture.user_id, Some(second)).await?;
+    let c = enqueue_sync(&fixture.pool, fixture.user_id, Some(third)).await?;
+
+    assert!(
+        matches!(a, SyncEnqueue::Queued(_)),
+        "первый триггер ставит задачу: {a:?}"
+    );
+    assert_eq!(
+        b,
+        SyncEnqueue::AlreadyQueued,
+        "второй триггер окна строки не создаёт"
+    );
+    assert_eq!(
+        c,
+        SyncEnqueue::AlreadyQueued,
+        "третий триггер окна строки не создаёт"
+    );
+    assert!(
+        c.has_connection(),
+        "для текста подтверждения подключение считается активным"
+    );
+
+    // Нет подключения — ставить нечего, и об этом честно сказано вызывающему.
+    let stranger = Uuid::new_v4();
+    assert_eq!(
+        enqueue_sync(&fixture.pool, stranger, None).await?,
+        SyncEnqueue::NoConnection
+    );
+
+    let rows: Vec<(i64, String, DateTime<Utc>)> = sqlx::query_as(
+        "SELECT id, payload->>'job_id', scheduled_at FROM jobs \
+         WHERE kind = 'calendar.sync' AND payload->>'connection_id' = $1",
+    )
+    .bind(connection_id.to_string())
+    .fetch_all(&fixture.pool)
+    .await?;
+    assert_eq!(rows.len(), 1, "одна строка очереди на окно: {rows:?}");
+    let (_, job_id, scheduled_at) = &rows[0];
+    assert!(
+        job_id.contains(&connection_id.to_string()),
+        "ключ окна привязан к подключению: {job_id}"
+    );
+    // Ключ окна = номер окна, в которое триггер попал; запуск — на его конец,
+    // то есть на (номер + 1) * окно.
+    assert_eq!(
+        scheduled_at.timestamp() % SYNC_DEBOUNCE_WINDOW_SECS,
+        0,
+        "запуск назначен ровно на границу окна: {scheduled_at}"
+    );
+    assert!(
+        job_id.ends_with(&format!(
+            ":{}",
+            scheduled_at.timestamp() / SYNC_DEBOUNCE_WINDOW_SECS - 1
+        )),
+        "ключ окна содержит номер окна: {job_id}"
+    );
+    let now = Utc::now();
+    assert!(
+        *scheduled_at > now,
+        "запуск отложен на конец окна: {scheduled_at}"
+    );
+    assert!(
+        (*scheduled_at - now).num_seconds() <= SYNC_DEBOUNCE_WINDOW_SECS,
+        "ждать больше окна нечего: {} с",
+        (*scheduled_at - now).num_seconds()
+    );
+    println!("дебаунс: 3 триггера → 1 строка {job_id}, запуск в {scheduled_at}");
+    fixture.cleanup().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn realign_queues_stale_connection_once_a_day() -> Result<(), Box<dyn Error>> {
+    let Some(fixture) = Fixture::new().await else {
+        return Ok(());
+    };
+    // Подключение, которое ни разу не синхронизировалось.
+    let connection_id = fixture.connect_caldav(true).await;
+
+    realign_connections(&fixture.pool).await?;
+    let first: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM jobs WHERE kind = 'calendar.sync' \
+         AND payload->>'connection_id' = $1 AND payload->>'job_id' LIKE '%realign%'",
+    )
+    .bind(connection_id.to_string())
+    .fetch_one(&fixture.pool)
+    .await?;
+    assert_eq!(first, 1, "подключение без синхронизации выравнивается");
+
+    // Повторный тик в те же сутки — второй строки нет.
+    realign_connections(&fixture.pool).await?;
+    let again: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM jobs WHERE kind = 'calendar.sync' \
+         AND payload->>'connection_id' = $1 AND payload->>'job_id' LIKE '%realign%'",
+    )
+    .bind(connection_id.to_string())
+    .fetch_one(&fixture.pool)
+    .await?;
+    assert_eq!(again, 1, "повторный тик строки не плодит");
+
+    // Свежая синхронизация — выравнивать нечего.
+    sqlx::query("UPDATE calendar_connections SET last_sync_at = now() WHERE id = $1")
+        .bind(connection_id)
+        .execute(&fixture.pool)
+        .await?;
+    realign_connections(&fixture.pool).await?;
+    let after_sync: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM jobs WHERE kind = 'calendar.sync' \
+         AND payload->>'connection_id' = $1 AND payload->>'job_id' LIKE '%realign%'",
+    )
+    .bind(connection_id.to_string())
+    .fetch_one(&fixture.pool)
+    .await?;
+    assert_eq!(
+        after_sync, 1,
+        "свежее подключение не выравнивается повторно"
+    );
+
+    // Выключенное подключение выравниванию не подлежит.
+    sqlx::query("UPDATE calendar_connections SET active = false WHERE id = $1")
+        .bind(connection_id)
+        .execute(&fixture.pool)
+        .await?;
+    realign_connections(&fixture.pool).await?;
+    let after_off: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM jobs WHERE kind = 'calendar.sync' \
+         AND payload->>'connection_id' = $1 AND payload->>'job_id' LIKE '%realign%'",
+    )
+    .bind(connection_id.to_string())
+    .fetch_one(&fixture.pool)
+    .await?;
+    assert_eq!(after_off, 1, "выключенное подключение не синхронизируется");
+    println!("realign: строк для подключения — {first} / {again} / {after_sync} / {after_off}");
+    fixture.cleanup().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn alert_after_three_failures_is_sent_exactly_once() -> Result<(), Box<dyn Error>> {
+    let Some(fixture) = Fixture::new().await else {
+        return Ok(());
+    };
+    // Подключение нужно: без него `enqueue_sync` задачу не ставит.
+    fixture.connect_caldav(true).await;
+    let job_id = match enqueue_sync(&fixture.pool, fixture.user_id, None).await? {
+        SyncEnqueue::Queued(id) => id,
+        other => panic!("задача синхронизации поставлена, а её нет: {other:?}"),
+    };
+    let payload: Value = sqlx::query_scalar("SELECT payload FROM jobs WHERE id = $1")
+        .bind(job_id)
+        .fetch_one(&fixture.pool)
+        .await?;
+
+    let recorder = Arc::new(AlertRecorder::default());
+    let handler = CalendarSyncHandler::new(fixture.pool.clone(), Arc::new(BrokenCalendar), None)
+        .with_notifier(Some(recorder.clone()));
+
+    // Попытки считает очередь: обработчик видит `attempts` строки.
+    let set_attempts = |attempts: i32| {
+        let pool = fixture.pool.clone();
+        async move {
+            sqlx::query("UPDATE jobs SET attempts = $2 WHERE id = $1")
+                .bind(job_id)
+                .bind(attempts)
+                .execute(&pool)
+                .await
+                .expect("счётчик попыток");
+        }
+    };
+
+    set_attempts(2).await;
+    let err = JobHandler::handle(&handler, payload.clone())
+        .await
+        .expect_err("провайдер недоступен");
+    assert!(
+        matches!(err, JobError::Transient { .. }),
+        "отказ временный: {err}"
+    );
+    assert!(
+        recorder.sent().is_empty(),
+        "на второй попытке алерта нет: {:?}",
+        recorder.sent()
+    );
+
+    set_attempts(3).await;
+    JobHandler::handle(&handler, payload.clone())
+        .await
+        .expect_err("провайдер недоступен");
+    let sent = recorder.sent();
+    assert_eq!(
+        sent.len(),
+        1,
+        "на третьей попытке алерт отправлен: {sent:?}"
+    );
+    let tg_user_id: i64 = sqlx::query_scalar("SELECT tg_user_id FROM users WHERE id = $1")
+        .bind(fixture.user_id)
+        .fetch_one(&fixture.pool)
+        .await?;
+    assert_eq!(sent[0].0, tg_user_id, "алерт ушёл владельцу подключения");
+    assert!(
+        sent[0].1.contains("3 неудачные попытки"),
+        "в тексте названо число попыток: {}",
+        sent[0].1
+    );
+    assert!(
+        !sent[0].1.contains("app-pass") && !sent[0].1.contains("base_url"),
+        "в алерте нет ни секрета, ни параметров подключения: {}",
+        sent[0].1
+    );
+
+    // Четвёртая попытка (повторный claim) второго алерта не даёт.
+    set_attempts(4).await;
+    JobHandler::handle(&handler, payload)
+        .await
+        .expect_err("провайдер недоступен");
+    assert_eq!(
+        recorder.sent().len(),
+        1,
+        "об одной и той же серии неудач сообщаем один раз"
+    );
+    println!(
+        "алерт: попытки 2 → 0 сообщений, 3 → 1, 4 → 1; текст: {}",
+        sent[0].1.replace('\n', " ")
+    );
     fixture.cleanup().await;
     Ok(())
 }
