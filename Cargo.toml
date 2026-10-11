@@ -23,7 +23,7 @@ path = "src/bin/seed.rs"
 [dependencies]
 # --- §4 ТЗ: стек закреплен в декомпозиции P0-T1 ---
 teloxide = { version = "0.17", default-features = false, features = ["rustls", "rustls-native-roots", "webhooks-axum"] }
-axum = "0.8"
+axum = { version = "0.8", features = ["multipart"] }
 tower-http = { version = "0.6", features = ["timeout", "trace", "limit", "cors"] }
 sqlx = { version = "0.8", features = ["postgres", "runtime-tokio-rustls", "macros", "chrono", "uuid"] }
 redis = { version = "0.27", features = ["tokio-comp"] }

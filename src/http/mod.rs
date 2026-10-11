@@ -30,13 +30,26 @@ use tower_http::trace::TraceLayer;
 use crate::bot::webhook::WebhookSettings;
 use crate::error::AppError;
 use crate::state::AppState;
+use crate::voice::intake::MAX_AUDIO_BYTES;
 
 /// Максимальный размер тела запроса — 128 КБ (P0-T5).
 pub const BODY_LIMIT_BYTES: usize = 128 * 1024;
 
+/// Запас на multipart-обёртку (границы и заголовки частей), байты.
+pub const VOICE_MULTIPART_OVERHEAD_BYTES: usize = 1024 * 1024;
+
+/// Предел тела `POST /api/v1/voice`: аудио ≤ 50 МБ плюс запас (P4-T2).
+///
+/// Голосовая группа несёт свой `RequestBodyLimitLayer` и `DefaultBodyLimit`,
+/// поэтому тела остальных маршрутов по-прежнему ограничены
+/// [`BODY_LIMIT_BYTES`], а webhook вдобавок читает тело явным `to_bytes`.
+pub const VOICE_BODY_LIMIT_BYTES: usize = MAX_AUDIO_BYTES as usize + VOICE_MULTIPART_OVERHEAD_BYTES;
+
 /// Собрать роутер приложения.
 ///
 /// Порядок слоёв: снаружи — лимит тела, затем трейсинг, затем request-id.
+/// Лимиты тела применяются к группам маршрутов **до** их слияния, поэтому у
+/// голосового приёма предел свой (50 МБ), а у остальных — каркасный 128 КБ.
 pub fn router(state: AppState) -> Router {
     let mut app = Router::new()
         .route("/healthz", get(healthz))
@@ -62,12 +75,21 @@ pub fn router(state: AppState) -> Router {
         }
     }
 
-    app.layer(axum::middleware::from_fn(
-        middleware::request_id::request_id,
-    ))
-    .layer(TraceLayer::new_for_http())
-    .layer(RequestBodyLimitLayer::new(BODY_LIMIT_BYTES))
-    .with_state(state)
+    // Группа каркаса и прикладных маршрутов: тело ≤ 128 КБ.
+    let base = app.layer(RequestBodyLimitLayer::new(BODY_LIMIT_BYTES));
+
+    // Приём аудио (P4-T2): своё ограничение тела — `DefaultBodyLimit` для
+    // extractor'а `Multipart` и `RequestBodyLimitLayer` для потока запроса.
+    let voice = routes::voice::router()
+        .layer(axum::extract::DefaultBodyLimit::max(VOICE_BODY_LIMIT_BYTES))
+        .layer(RequestBodyLimitLayer::new(VOICE_BODY_LIMIT_BYTES));
+
+    base.merge(voice)
+        .layer(axum::middleware::from_fn(
+            middleware::request_id::request_id,
+        ))
+        .layer(TraceLayer::new_for_http())
+        .with_state(state)
 }
 
 /// Liveness: процесс жив, зависимости не проверяются.
