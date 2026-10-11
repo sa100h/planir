@@ -14,6 +14,11 @@
 use crate::tasks::domain;
 use chrono::{DateTime, Utc};
 
+pub mod dates;
+
+/// Парсер с фиксированным сдвигом таймзоны.
+pub use dates::DateParser;
+
 /// Извлечённые поля задачи. Интерфейс фиксирован — его зовёт P4-T5.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ExtractedTask {
