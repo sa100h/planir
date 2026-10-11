@@ -14,7 +14,7 @@
 //! - «на следующей неделе» в v1 не поддерживается → `None` (решение карты,
 //!   зафиксировано в отчёте `docs/tasks/P4-T4.md`).
 
-use chrono::{Datelike, Duration, FixedOffset, NaiveDate, NaiveDateTime, Utc};
+use chrono::{Datelike, Duration, FixedOffset, NaiveDate, NaiveDateTime, TimeZone as _, Utc};
 
 /// Детерминированный парсер дат: `now` — «сейчас» (инъекция),
 /// `tz_offset_minutes` — фиксированный сдвиг таймзоны (дефолт +180, MSK).
@@ -57,7 +57,7 @@ impl DateParser {
         if due <= self.now {
             due = due + Duration::days(1);
         }
-        Some(due)
+        Some(due.with_timezone(&Utc))
     }
 
     /// Разобрать «напоминание»: «за N минут/часов», «за час» → минуты до
@@ -91,14 +91,15 @@ impl DateParser {
 
 /// Форматированный явный день в фразе: `ДД.ММ.ГГГГ` или `ГГГГ-ММ-ДД`.
 fn explicit_local_date(tokens: &[&str]) -> Option<NaiveDate> {
-    tokens
-        .iter()
-        .find_map(|token| {
-            NaiveDate::parse_from_str(token, "%d.%m.%Y")
-                .or_else(|_| NaiveDate::parse_from_str(token, "%Y-%m-%d"))
-                .ok()
-        })
-        .copied()
+    for token in tokens {
+        if let Ok(date) = NaiveDate::parse_from_str(token, "%d.%m.%Y") {
+            return Some(date);
+        }
+        if let Ok(date) = NaiveDate::parse_from_str(token, "%Y-%m-%d") {
+            return Some(date);
+        }
+    }
+    None
 }
 
 /// Относительный день: «послезавтра», «завтра», «через N дней/недель»,
@@ -120,9 +121,9 @@ fn relative_local_date(tokens: &[&str], today: NaiveDate) -> Option<NaiveDate> {
             word_number(&tokens[value_pos]).or_else(|| parse_u16(&tokens[value_pos]))?;
         let unit = tokens.get(value_pos + 1)?;
         let days = if unit.contains("недел") {
-            value * 7
+            (value * 7) as i64
         } else if unit.contains("дн") {
-            value
+            value as i64
         } else {
             return None;
         };
@@ -131,9 +132,9 @@ fn relative_local_date(tokens: &[&str], today: NaiveDate) -> Option<NaiveDate> {
 
     tokens
         .iter()
-        .find_map(weekday_number)
+        .find_map(|token: &&str| weekday_number(*token))
         .map(|weekday| {
-            let today_num = today.weekday().number(); // 1 = понедельник … 7 = воскресенье
+            let today_num = today.weekday().number_from_monday() as i32; // 1 = понедельник … 7 = воскресенье
             let delta = (weekday - today_num + 7) % 7;
             today + Duration::days(delta)
         })
@@ -161,8 +162,7 @@ fn clock_word(token: &str) -> Option<(u32, u32)> {
     let hours = parse_u16(&token[..colon])?;
     let minutes = token
         .get(colon + 1..)
-        .and_then(|rest| rest.split(['.', ',', '!', '?', ']').next())
-        .and_then(parse_u16)?;
+        .and_then(|rest| rest.trim_end_matches(['.', ',', '!', '?']).parse::<u16>().ok())?;
     if hours <= 23 && minutes <= 59 {
         Some((hours as u32, minutes as u32))
     } else {
