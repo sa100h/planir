@@ -17,9 +17,13 @@
 //! | `tk:d:<uuid>` | удаление задачи |
 //! | `st:n:on` / `st:n:off` | напоминания вкл/выкл |
 //! | `st:o:<минуты>` | смещение напоминания |
+//! | `cf:c:<uuid>` | подтверждение голосовой задачи (P4-T5) |
+//! | `cf:e:<uuid>` | правка полей голосовой задачи |
+//! | `cf:x:<uuid>` | отмена голосовой задачи |
 //!
 //! Ограничение Telegram — 64 байта на `callback_data`; самое длинное значение
-//! (`tk:s:<uuid>:canceled`) — 52 байта, что проверяется испытанием.
+//! (`tk:s:<uuid>:canceled` — 50 байт, `cf:c:<uuid>` — 41 байт) проверяется
+//! испытанием.
 
 use std::str::FromStr as _;
 
@@ -34,6 +38,9 @@ pub const CONSENT_ACCEPT: &str = "c:ok";
 
 /// К списку задач (возврат из подробностей).
 pub const TASK_LIST: &str = "tk:l";
+
+/// Префикс кнопок подтверждения голосовой задачи (P4-T5).
+pub const CONFIRM_PREFIX: &str = "cf";
 
 /// Предел Telegram на длину `callback_data`.
 pub const MAX_CALLBACK_DATA: usize = 64;
@@ -57,6 +64,12 @@ pub enum CallbackAction {
     SettingsNotify { enabled: bool },
     /// Смещение напоминания, минуты.
     SettingsOffset { minutes: i32 },
+    /// Подтвердить голосовую задачу (P4-T5).
+    ConfirmCreate { pending_id: Uuid },
+    /// Изменить поля голосовой задачи (следующий текст — новая формулировка).
+    ConfirmEdit { pending_id: Uuid },
+    /// Отменить голосовую задачу: задача не создаётся.
+    ConfirmCancel { pending_id: Uuid },
 }
 
 impl CallbackAction {
@@ -80,6 +93,9 @@ impl CallbackAction {
                 }
             }
             Self::SettingsOffset { minutes } => format!("st:o:{minutes}"),
+            Self::ConfirmCreate { pending_id } => format!("{CONFIRM_PREFIX}:c:{pending_id}"),
+            Self::ConfirmEdit { pending_id } => format!("{CONFIRM_PREFIX}:e:{pending_id}"),
+            Self::ConfirmCancel { pending_id } => format!("{CONFIRM_PREFIX}:x:{pending_id}"),
         }
     }
 }
@@ -116,6 +132,17 @@ pub fn parse(data: &str) -> Option<CallbackAction> {
                 .contains(&minutes)
                 .then_some(CallbackAction::SettingsOffset { minutes })
         }
+        // Кнопки подтверждения: только точная форма «cf:<действие>:<uuid>»,
+        // `pending_id` — из данных клиента, право проверяется по БД (P4-T5).
+        [CONFIRM_PREFIX, "c", id] => Some(CallbackAction::ConfirmCreate {
+            pending_id: Uuid::parse_str(id).ok()?,
+        }),
+        [CONFIRM_PREFIX, "e", id] => Some(CallbackAction::ConfirmEdit {
+            pending_id: Uuid::parse_str(id).ok()?,
+        }),
+        [CONFIRM_PREFIX, "x", id] => Some(CallbackAction::ConfirmCancel {
+            pending_id: Uuid::parse_str(id).ok()?,
+        }),
         _ => None,
     }
 }
@@ -162,6 +189,15 @@ mod tests {
             CallbackAction::SettingsOffset { minutes: 30 },
             CallbackAction::SettingsOffset {
                 minutes: MAX_REMINDER_OFFSET_MIN,
+            },
+            CallbackAction::ConfirmCreate {
+                pending_id: sample_id(),
+            },
+            CallbackAction::ConfirmEdit {
+                pending_id: sample_id(),
+            },
+            CallbackAction::ConfirmCancel {
+                pending_id: sample_id(),
             },
         ];
         for action in variants {
@@ -210,6 +246,13 @@ mod tests {
             "st:o:999999".to_owned(),
             "ст:o:30".to_owned(),
             "x".repeat(MAX_CALLBACK_DATA + 1),
+            // Кнопки подтверждения: чужая/испорченная форма — отказ (P4-T5).
+            "cf".to_owned(),
+            "cf:c".to_owned(),
+            "cf:c:не-uuid".to_owned(),
+            "cf:z:6f1a1c9e-3b1e-4a5a-9c7d-2b0f4e6a8c11".to_owned(),
+            format!("cf:c:{id}:лишнее"),
+            format!("st:c:{id}"),
         ];
         for data in broken {
             assert_eq!(parse(&data), None, "«{data}» обязан быть отвергнут");
