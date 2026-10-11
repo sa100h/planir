@@ -85,18 +85,30 @@ fn build_state(config: &Config, pool: sqlx::PgPool, redis: redis::Client) -> App
     if store.is_none() {
         tracing::warn!("storage: S3 не сконфигурирован — приём аудио недоступен");
     }
+    // Ключи конверта календаря (P5-T6): без них создание подключения из Mini App
+    // отвечает 503 — пароль приложения открытым текстом не пишется.
+    let keyring = plannir::calendar::keyring_from_env();
+    if keyring.is_none() {
+        tracing::warn!(
+            "календарь: CALENDAR_ENCRYPTION_KEY не задан — подключение из Mini App недоступно"
+        );
+    }
 
     let Some(token) = config.telegram_bot_token.clone() else {
         tracing::warn!(
             "бот: TELEGRAM_BOT_TOKEN не задан — команды не отвечают, апдейты только в логе"
         );
-        return AppState::new(config.clone(), pool, redis).with_storage(store);
+        return AppState::new(config.clone(), pool, redis)
+            .with_storage(store)
+            .with_calendar_keyring(keyring);
     };
 
     let dispatcher = Dispatcher::new(pool.clone(), plannir::bot::BotApi::new(token), config)
         .with_storage(store.clone());
     tracing::info!("бот: команды включены (/start, /tasks, /settings, /calendar)");
-    AppState::with_updates(config.clone(), pool, redis, Arc::new(dispatcher)).with_storage(store)
+    AppState::with_updates(config.clone(), pool, redis, Arc::new(dispatcher))
+        .with_storage(store)
+        .with_calendar_keyring(keyring)
 }
 
 /// Зарегистрировать webhook в Telegram (`setWebhook`) и показать состояние.
