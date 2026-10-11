@@ -41,46 +41,211 @@ struct Case {
 
 const CASES: [Case; 34] = [
     // — «завтра», «послезавтра», явные даты —
-    Case { phrase: "Позвонить маме завтра в 18:00", due: Some("2026-10-12T15:00Z"), remind: None, keyword: "маме" },
-    Case { phrase: "Сдать отчёт 12.10.2026 18:00", due: Some("2026-10-12T15:00Z"), remind: None, keyword: "отчёт" },
-    Case { phrase: "Купить билеты 2026-10-25", due: Some("2026-10-25T06:00Z"), remind: None, keyword: "билеты" },
-    Case { phrase: "Напомнить завтра утром про почту", due: Some("2026-10-12T06:00Z"), remind: None, keyword: "почту" },
-    Case { phrase: "Передать документы послезавтра", due: Some("2026-10-13T06:00Z"), remind: None, keyword: "документы" },
-    Case { phrase: "Погасить кредит 20.10.2026", due: Some("2026-10-20T06:00Z"), remind: None, keyword: "кредит" },
-    Case { phrase: "Собрать вещи завтра в 12:00", due: Some("2026-10-12T09:00Z"), remind: None, keyword: "вещи" },
-    Case { phrase: "Оплатить страховку 28.10.2026 10:00", due: Some("2026-10-28T07:00Z"), remind: None, keyword: "страховку" },
-    Case { phrase: "Заказать торт 15.10.2026 13:00", due: Some("2026-10-15T10:00Z"), remind: None, keyword: "торт" },
-    Case { phrase: "Оплатить абонемент 30.10.2026", due: Some("2026-10-30T06:00Z"), remind: None, keyword: "абонемент" },
-    Case { phrase: "Оплатить ЖКХ 03.11.2026", due: Some("2026-11-03T06:00Z"), remind: None, keyword: "ЖКХ" },
+    Case {
+        phrase: "Позвонить маме завтра в 18:00",
+        due: Some("2026-10-12T15:00Z"),
+        remind: None,
+        keyword: "маме",
+    },
+    Case {
+        phrase: "Сдать отчёт 12.10.2026 18:00",
+        due: Some("2026-10-12T15:00Z"),
+        remind: None,
+        keyword: "отчёт",
+    },
+    Case {
+        phrase: "Купить билеты 2026-10-25",
+        due: Some("2026-10-25T06:00Z"),
+        remind: None,
+        keyword: "билеты",
+    },
+    Case {
+        phrase: "Напомнить завтра утром про почту",
+        due: Some("2026-10-12T06:00Z"),
+        remind: None,
+        keyword: "почту",
+    },
+    Case {
+        phrase: "Передать документы послезавтра",
+        due: Some("2026-10-13T06:00Z"),
+        remind: None,
+        keyword: "документы",
+    },
+    Case {
+        phrase: "Погасить кредит 20.10.2026",
+        due: Some("2026-10-20T06:00Z"),
+        remind: None,
+        keyword: "кредит",
+    },
+    Case {
+        phrase: "Собрать вещи завтра в 12:00",
+        due: Some("2026-10-12T09:00Z"),
+        remind: None,
+        keyword: "вещи",
+    },
+    Case {
+        phrase: "Оплатить страховку 28.10.2026 10:00",
+        due: Some("2026-10-28T07:00Z"),
+        remind: None,
+        keyword: "страховку",
+    },
+    Case {
+        phrase: "Заказать торт 15.10.2026 13:00",
+        due: Some("2026-10-15T10:00Z"),
+        remind: None,
+        keyword: "торт",
+    },
+    Case {
+        phrase: "Оплатить абонемент 30.10.2026",
+        due: Some("2026-10-30T06:00Z"),
+        remind: None,
+        keyword: "абонемент",
+    },
+    Case {
+        phrase: "Оплатить ЖКХ 03.11.2026",
+        due: Some("2026-11-03T06:00Z"),
+        remind: None,
+        keyword: "ЖКХ",
+    },
     // — дни недели —
-    Case { phrase: "Встретиться с Анной в пятницу", due: Some("2026-10-16T06:00Z"), remind: None, keyword: "Анной" },
-    Case { phrase: "Сдать справку в пятницу вечером", due: Some("2026-10-16T15:00Z"), remind: None, keyword: "справку" },
-    Case { phrase: "Вымыть окна в субботу утром", due: Some("2026-10-17T06:00Z"), remind: None, keyword: "окна" },
+    Case {
+        phrase: "Встретиться с Анной в пятницу",
+        due: Some("2026-10-16T06:00Z"),
+        remind: None,
+        keyword: "Анной",
+    },
+    Case {
+        phrase: "Сдать справку в пятницу вечером",
+        due: Some("2026-10-16T15:00Z"),
+        remind: None,
+        keyword: "справку",
+    },
+    Case {
+        phrase: "Вымыть окна в субботу утром",
+        due: Some("2026-10-17T06:00Z"),
+        remind: None,
+        keyword: "окна",
+    },
     // — время дня —
-    Case { phrase: "Принести воду вечером", due: Some("2026-10-11T15:00Z"), remind: None, keyword: "воду" },
-    Case { phrase: "Приготовить ужин вечером", due: Some("2026-10-11T15:00Z"), remind: None, keyword: "ужин" },
-    Case { phrase: "Заехать за подарком завтра вечером", due: Some("2026-10-12T15:00Z"), remind: None, keyword: "подарком" },
+    Case {
+        phrase: "Принести воду вечером",
+        due: Some("2026-10-11T15:00Z"),
+        remind: None,
+        keyword: "воду",
+    },
+    Case {
+        phrase: "Приготовить ужин вечером",
+        due: Some("2026-10-11T15:00Z"),
+        remind: None,
+        keyword: "ужин",
+    },
+    Case {
+        phrase: "Заехать за подарком завтра вечером",
+        due: Some("2026-10-12T15:00Z"),
+        remind: None,
+        keyword: "подарком",
+    },
     // — «через N» —
-    Case { phrase: "Созвон с командой через 2 дня", due: Some("2026-10-13T06:00Z"), remind: None, keyword: "командой" },
-    Case { phrase: "Сдать проект через неделю", due: Some("2026-10-18T06:00Z"), remind: None, keyword: "проект" },
-    Case { phrase: "Выезд на дачу через 3 дня в 10:00", due: Some("2026-10-14T07:00Z"), remind: None, keyword: "дачу" },
-    Case { phrase: "Собрать рюкзак через 5 дней", due: Some("2026-10-16T06:00Z"), remind: None, keyword: "рюкзак" },
+    Case {
+        phrase: "Созвон с командой через 2 дня",
+        due: Some("2026-10-13T06:00Z"),
+        remind: None,
+        keyword: "командой",
+    },
+    Case {
+        phrase: "Сдать проект через неделю",
+        due: Some("2026-10-18T06:00Z"),
+        remind: None,
+        keyword: "проект",
+    },
+    Case {
+        phrase: "Выезд на дачу через 3 дня в 10:00",
+        due: Some("2026-10-14T07:00Z"),
+        remind: None,
+        keyword: "дачу",
+    },
+    Case {
+        phrase: "Собрать рюкзак через 5 дней",
+        due: Some("2026-10-16T06:00Z"),
+        remind: None,
+        keyword: "рюкзак",
+    },
     // — «в ЧЧ:ММ» (время без даты) —
-    Case { phrase: "Встреча в 15:00", due: Some("2026-10-11T12:00Z"), remind: None, keyword: "Встреча" },
-    Case { phrase: "Позвонить заказчику в 20:30", due: Some("2026-10-11T17:30Z"), remind: None, keyword: "заказчику" },
-    Case { phrase: "Принести цветы в 17:00", due: Some("2026-10-11T14:00Z"), remind: None, keyword: "цветы" },
-    Case { phrase: "Передать ключи в 08:00", due: Some("2026-10-12T05:00Z"), remind: None, keyword: "ключи" }, // 08:00 уже прошло → завтра
-    Case { phrase: "Передать отчёт в 13:00", due: Some("2026-10-11T10:00Z"), remind: None, keyword: "отчёт" },
-    Case { phrase: "Запись к врачу 2026-10-30 14:30", due: Some("2026-10-30T11:30Z"), remind: None, keyword: "врачу" },
+    Case {
+        phrase: "Встреча в 15:00",
+        due: Some("2026-10-11T12:00Z"),
+        remind: None,
+        keyword: "Встреча",
+    },
+    Case {
+        phrase: "Позвонить заказчику в 20:30",
+        due: Some("2026-10-11T17:30Z"),
+        remind: None,
+        keyword: "заказчику",
+    },
+    Case {
+        phrase: "Принести цветы в 17:00",
+        due: Some("2026-10-11T14:00Z"),
+        remind: None,
+        keyword: "цветы",
+    },
+    Case {
+        phrase: "Передать ключи в 08:00",
+        due: Some("2026-10-12T05:00Z"),
+        remind: None,
+        keyword: "ключи",
+    }, // 08:00 уже прошло → завтра
+    Case {
+        phrase: "Передать отчёт в 13:00",
+        due: Some("2026-10-11T10:00Z"),
+        remind: None,
+        keyword: "отчёт",
+    },
+    Case {
+        phrase: "Запись к врачу 2026-10-30 14:30",
+        due: Some("2026-10-30T11:30Z"),
+        remind: None,
+        keyword: "врачу",
+    },
     // — дата + «за N» (напоминание) —
-    Case { phrase: "Созвон завтра в 19:00, напомни за час", due: Some("2026-10-12T16:00Z"), remind: Some(60), keyword: "напомни" },
-    Case { phrase: "Передать документы завтра за 15 минут", due: Some("2026-10-12T06:00Z"), remind: Some(15), keyword: "документы" },
-    Case { phrase: "Пополнить карту 25.10.2026 за 2 часа", due: Some("2026-10-25T06:00Z"), remind: Some(120), keyword: "карту" },
+    Case {
+        phrase: "Созвон завтра в 19:00, напомни за час",
+        due: Some("2026-10-12T16:00Z"),
+        remind: Some(60),
+        keyword: "напомни",
+    },
+    Case {
+        phrase: "Передать документы завтра за 15 минут",
+        due: Some("2026-10-12T06:00Z"),
+        remind: Some(15),
+        keyword: "документы",
+    },
+    Case {
+        phrase: "Пополнить карту 25.10.2026 за 2 часа",
+        due: Some("2026-10-25T06:00Z"),
+        remind: Some(120),
+        keyword: "карту",
+    },
     // — без даты → None —
-    Case { phrase: "Написать письмо", due: None, remind: None, keyword: "письмо" },
-    Case { phrase: "Поправить код и прогнать тесты", due: None, remind: None, keyword: "код" },
+    Case {
+        phrase: "Написать письмо",
+        due: None,
+        remind: None,
+        keyword: "письмо",
+    },
+    Case {
+        phrase: "Поправить код и прогнать тесты",
+        due: None,
+        remind: None,
+        keyword: "код",
+    },
     // — не поддерживаем в v1 (фиксация решения): «на следующей неделе» —
-    Case { phrase: "Позвонить в поддержку на следующей неделе", due: None, remind: None, keyword: "поддержку" },
+    Case {
+        phrase: "Позвонить в поддержку на следующей неделе",
+        due: None,
+        remind: None,
+        keyword: "поддержку",
+    },
 ];
 
 /// Тест точности: доля совпавших полей ≥ 0.9. Поля на строку: due, remind,
@@ -129,14 +294,15 @@ fn golden_corpus_accuracy_ge_90_percent() {
     }
 
     let ratio = matched as f32 / total as f32;
-    eprintln!(
-        "golden: точность {matched}/{total} = {ratio:.4} (порог 0.90); неудачи: {failed:?}"
-    );
+    eprintln!("golden: точность {matched}/{total} = {ratio:.4} (порог 0.90); неудачи: {failed:?}");
     assert!(
         ratio >= 0.9,
         "точность {ratio:.4} ниже порога 0.9: {failed:?}"
     );
-    assert!(CASES.len() >= 30, "корпус должен содержать не менее 30 фраз");
+    assert!(
+        CASES.len() >= 30,
+        "корпус должен содержать не менее 30 фраз"
+    );
 }
 
 /// Детерминированность: два независимых прогона дают идентичный результат.
@@ -147,7 +313,12 @@ fn golden_corpus_is_deterministic() {
         (p.parse_due(phrase), p.parse_remind_offset(phrase))
     };
     for case in CASES {
-        assert_eq!(run(case.phrase), run(case.phrase), "нет детерминированности: {}", case.phrase);
+        assert_eq!(
+            run(case.phrase),
+            run(case.phrase),
+            "нет детерминированности: {}",
+            case.phrase
+        );
     }
 }
 
