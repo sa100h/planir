@@ -77,11 +77,17 @@ pub trait VoiceTranscriber {
 }
 
 /// Имя провайдера в конфиге (clap `ValueEnum`).
+///
+/// Каноническое значение `openai` задано явно: без атрибута clap выводил бы
+/// `open-ai` из имени варианта, и `STT_PROVIDER=openai` (значение из
+/// `.env.example`, `deploy/compose.yaml` и спецификации карты) отвергалось бы
+/// с `invalid value`. Дефисная форма оставлена синонимом.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
 pub enum SttProviderKind {
     /// Локальный whisper-сервер (дефолт).
     Local,
     /// Внешний OpenAI-совместимый API.
+    #[value(name = "openai", alias = "open-ai")]
     OpenAi,
 }
 
