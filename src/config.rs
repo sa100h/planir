@@ -126,6 +126,31 @@ pub struct Config {
     /// Имя **приватного** бакета для аудио (`deploy/compose.yaml`: `plannir-audio`).
     #[arg(long, env = "S3_BUCKET")]
     pub s3_bucket: Option<String>,
+
+    /// STT-провайдер: `local` (whisper-сервер, дефолт) или `openai` (внешний API).
+    #[arg(long, env = "STT_PROVIDER", default_value = "local")]
+    pub stt_provider: crate::voice::stt::SttProviderKind,
+
+    /// Ключ STT-провайдера (обязателен для `openai`; `local` обычно без ключа).
+    /// Никогда не печатается: `Secret` в `Debug`/`Display` даёт `[REDACTED]`.
+    #[arg(long, env = "STT_API_KEY", hide_env_values = true)]
+    pub stt_api_key: Option<Secret>,
+
+    /// Базовый адрес STT-провайдера (`/audio/transcriptions` добавляется в код).
+    #[arg(long, env = "STT_BASE_URL", default_value = "http://127.0.0.1:8081/v1")]
+    pub stt_base_url: String,
+
+    /// Имя модели (применяется к вышестоящему провайдеру как есть).
+    #[arg(long, env = "STT_MODEL", default_value = "whisper-1")]
+    pub stt_model: String,
+
+    /// Язык распознавания.
+    #[arg(long, env = "STT_LANGUAGE", default_value = "ru")]
+    pub stt_language: String,
+
+    /// Таймаут обращения к провайдеру, секунд.
+    #[arg(long, env = "STT_TIMEOUT_SECS", default_value_t = 60u64)]
+    pub stt_timeout_secs: u64,
 }
 
 impl Config {
