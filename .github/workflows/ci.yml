@@ -173,6 +173,11 @@ jobs:
           else
             echo "exists=no" >> "$GITHUB_OUTPUT"
           fi
+      # Стенд (P4-T6): конфигурация compose должна разбираться — иначе
+      # разворачивание проекта на новой ноде падает ещё до запуска сервисов.
+      # Только валидация файла: образы здесь не скачиваются.
+      - name: Проверить конфигурацию стенда (compose config)
+        run: docker compose -f deploy/compose.yaml config -q
       - name: Build plansrv image (no push)
         if: steps.dockerfile.outputs.exists == 'yes'
         run: docker build -t plansrv:ci . --file Dockerfile --no-cache
