@@ -1,0 +1,26 @@
+# P5-T3: конфигурация CalDAV-стенда (Radicale) для приёмочных прогонов
+# `cargo test --test caldav_integration`.
+#
+# Стенд локальный: пароль лежит открытым текстом, порт опубликован только на
+# loopback (127.0.0.1) и наружу не выставляется. Реальные календари (iCloud,
+# Fastmail) подключаются паролем приложения, который хранится в БД
+# зашифрованным (P5-T2), а не в этом файле.
+#
+# Права `owner_only` требуют, чтобы коллекция лежала под домашним путём
+# пользователя (`/planner/...`) — на этом стоит стенд и испытания.
+# `MKCALENDAR` по уже существующей коллекции отвечает `409`, и провайдер
+# считает это успехом (`create_calendar`).
+
+[server]
+hosts = 0.0.0.0:5232
+
+[auth]
+type = htpasswd
+htpasswd_filename = /config/users
+htpasswd_encryption = plain
+
+[rights]
+type = owner_only
+
+[storage]
+filesystem_folder = /data/collections
