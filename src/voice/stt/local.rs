@@ -8,11 +8,10 @@ use std::time::Duration;
 
 use serde::Deserialize;
 
-use super::{SttError, Transcript, VoiceTranscriber};
-use crate::config::{Config, Secret};
-use crate::voice::intake::AudioFormat;
+use super::{SttError, Transcript, VoiceTranscriber, audio_part, classify_status};
+use crate::config::Config;
 
-/// Отвеченный JSON провайдера: `{text, language?, duration?}`.
+/// Ответ провайдера: `{text, language?, duration?}`.
 #[derive(Debug, Deserialize)]
 struct Transcription {
     text: String,
@@ -44,12 +43,7 @@ impl LocalStt {
 
     /// Прямой конструктор (испытания — подстановка произвольного адреса).
     #[allow(dead_code)]
-    pub fn new(
-        base_url: String,
-        model: String,
-        language: String,
-        timeout: Duration,
-    ) -> Self {
+    pub fn new(base_url: String, model: String, language: String, timeout: Duration) -> Self {
         Self {
             http: reqwest::Client::builder()
                 .timeout(timeout)
@@ -65,10 +59,13 @@ impl LocalStt {
 
 impl VoiceTranscriber for LocalStt {
     async fn transcribe(&self, audio: &[u8], mime: &str) -> Result<Transcript, SttError> {
-        let (name, content_type) = audio_part(mime)?;
+        let file_name = audio_part(mime)?;
 
         let form = reqwest::multipart::Form::new()
-            .part("file", reqwest::multipart::Part::bytes(audio.to_vec()).file_name(name))
+            .part(
+                "file",
+                reqwest::multipart::Part::bytes(audio.to_vec()).file_name(file_name),
+            )
             .text("model", self.model.clone())
             .text("language", self.language.clone())
             .text("response_format", "json");
@@ -105,7 +102,6 @@ impl VoiceTranscriber for LocalStt {
             ));
         }
 
-        let _ = content_type; // MIME в заголовке поля не фиксируем: имя файла из типа.
         Ok(Transcript {
             text: body.text,
             language: body.language,
@@ -114,53 +110,3 @@ impl VoiceTranscriber for LocalStt {
         })
     }
 }
-
-/// Классификация HTTP-статуса провайдера.
-pub(super) fn classify_status(status: axum::http::StatusCode) -> SttError {
-    let code = status.as_u16();
-    if code == 401 || code == 403 || (400..404).contains(&code) {
-        // Неверный ключ/маршрут — ретраем не лечится.
-        SttError::Permanent(format!("провайдер вернул {code}"))
-    } else {
-        // 429, 408, 5xx — временные.
-        SttError::Transient(format!("провайдер вернул {code}"))
-    }
-}
-
-/// Имя файла поля `file` (из MIME, не из данных) и его Content-Type.
-fn audio_part(mime: &str) -> Result<(&'static str, &'static str), SttError> {
-    let mime = mime
-        .split(';')
-        .next()
-        .unwrap_or_default()
-        .trim()
-        .to_ascii_lowercase();
-    match mime.as_str() {
-        "audio/ogg" => {
-            let f = AudioFormat::from_mime("audio/ogg").expect("белый список: audio/ogg");
-            Ok(("audio.ogg", f.content_type()))
-        }
-        "audio/mpeg" => {
-            let f = AudioFormat::from_mime("audio/mpeg").expect("белый список: audio/mpeg");
-            Ok(("audio.mp3", f.content_type()))
-        }
-        "audio/mp4" | "audio/x-m4a" => {
-            let f = AudioFormat::from_mime("audio/mp4").expect("белый список: audio/mp4");
-            Ok(("audio.m4a", f.content_type()))
-        }
-        "audio/wav" => {
-            let f = AudioFormat::from_mime("audio/wav").expect("белый список: audio/wav");
-            Ok(("audio.wav", f.content_type()))
-        }
-        "audio/webm" => {
-            let f = AudioFormat::from_mime("audio/webm").expect("белый список: audio/webm");
-            Ok(("audio.webm", f.content_type()))
-        }
-        _ => Err(SttError::Permanent(format!(
-            "MIME-тип {mime} не поддерживается STT"
-        ))),
-    }
-}
-
-/// Ключ STT-провайдера как `Option<Secret>` — не печатается (ТЗ §12).
-pub(super) type KeyRef = Option<Secret>;
