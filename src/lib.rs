@@ -15,6 +15,7 @@ pub mod state;
 pub mod auth;
 pub mod bot;
 pub mod calendar;
+pub mod crypto;
 pub mod db;
 pub mod http;
 pub mod jobs;
