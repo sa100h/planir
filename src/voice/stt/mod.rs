@@ -89,7 +89,8 @@ pub enum SttProviderKind {
 ///
 /// Статическая диспетчеризация: `Box<dyn VoiceTranscriber>` не строится,
 /// потому что AFIT с `dyn` несовместимы (см. ТЗ P4-T3, шаг 1).
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// `reqwest::Client` не даёт `Eq`, поэтому `PartialEq`/`Eq` на обёртке не
+/// выводятся; сравнение в испытаниях — по поведению.
 pub enum SttProvider {
     /// Локальный whisper-сервер.
     Local(LocalStt),
@@ -97,12 +98,13 @@ pub enum SttProvider {
     OpenAi(OpenAiStt),
 }
 
-impl VoiceTranscriber for SttProvider {
-    async fn transcribe(&self, audio: &[u8], mime: &str) -> Result<Transcript, SttError> {
-        match self {
-            Self::Local(inner) => inner.transcribe(audio, mime).await,
-            Self::OpenAi(inner) => inner.transcribe(audio, mime).await,
-        }
+impl std::fmt::Debug for SttProvider {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_tuple(match self {
+            Self::Local(_) => "SttProvider::Local",
+            Self::OpenAi(_) => "SttProvider::OpenAi",
+        })
+        .finish()
     }
 }
 
@@ -129,6 +131,19 @@ impl SttProvider {
             Self::Local(_) => SttProviderKind::Local,
             Self::OpenAi(_) => SttProviderKind::OpenAi,
         }
+    }
+}
+
+impl VoiceTranscriber for SttProvider {
+    async fn transcribe(&self, audio: &[u8], mime: &str) -> Result<Transcript, SttError> {
+        match self {
+            Self::Local(inner) => inner.transcribe(audio, mime).await,
+            Self::OpenAi(inner) => inner.transcribe(audio, mime).await,
+        }
+    }
+
+    fn provider_name(&self) -> &'static str {
+        self.name()
     }
 }
 
