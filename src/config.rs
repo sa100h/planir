@@ -137,15 +137,15 @@ pub struct Config {
     pub stt_api_key: Option<Secret>,
 
     /// Базовый адрес STT-провайдера (`/audio/transcriptions` добавляется в код).
-    #[arg(long, env = "STT_BASE_URL", default_value = "http://127.0.0.1:9001")]
+    #[arg(long, env = "STT_BASE_URL", default_value = "http://127.0.0.1:8081/v1")]
     pub stt_base_url: String,
 
     /// Имя модели (применяется к вышестоящему провайдеру как есть).
     #[arg(long, env = "STT_MODEL", default_value = "whisper-1")]
     pub stt_model: String,
 
-    /// Язык по умолчанию (`auto` — определять).
-    #[arg(long, env = "STT_LANGUAGE", default_value = "auto")]
+    /// Язык распознавания.
+    #[arg(long, env = "STT_LANGUAGE", default_value = "ru")]
     pub stt_language: String,
 
     /// Таймаут обращения к провайдеру, секунд.
