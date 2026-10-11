@@ -43,7 +43,7 @@ impl DateParser {
             .or_else(|| relative_local_date(&tokens, today))
             .unwrap_or(today);
 
-        let (hour, minute) = time_phrase(&tokens).unwrap_or((12, 0));
+        let (hour, minute) = time_phrase(&tokens).unwrap_or((9, 0));
 
         let naive = NaiveDateTime::new(
             local_date,
@@ -64,13 +64,14 @@ impl DateParser {
     /// события. Остальные формы («за две недели») — `None`.
     pub fn parse_remind_offset(&self, phrase: &str) -> Option<i32> {
         let lower = phrase.to_lowercase();
-        let tokens: Vec<&str> = lower.split_whitespace().collect();
-        let za_pos = tokens.iter().position(|token| *token == "за")?;
-        let idx = za_pos + 1;
-        let first = tokens
-            .get(idx)
+        let tokens: Vec<&str> = phrase.tokens();
+        let lower_tokens: Vec<&str> = tokens
+            .iter()
             .map(|token| token.trim_matches(|c: char| !c.is_alphanumeric()))
-            .unwrap_or("");
+            .collect();
+        let za_pos = lower_tokens.iter().position(|token| *token == "за")?;
+        let idx = za_pos + 1;
+        let first = lower_tokens.get(idx).unwrap_or(&"");
 
         // «за час» — подразумеваемое «за 1 час».
         if matches!(first, "час" | "часа" | "часов") {
