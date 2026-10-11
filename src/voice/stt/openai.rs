@@ -88,7 +88,7 @@ impl VoiceTranscriber for OpenAiStt {
         let request = self
             .http
             .post(format!("{}/audio/transcriptions", self.base_url))
-            .header("Authorization", format!("Bearer {}", self.api_key.as_str()))
+            .header("Authorization", format!("Bearer {}", self.api_key.expose()))
             .multipart(form);
 
         let response = request.send().await.map_err(|err| {
