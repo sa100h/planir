@@ -42,10 +42,10 @@ use crate::error::AppError;
 use crate::http::dto::task::{
     CreateTaskRequest, StatusChangeRequest, TaskListQuery, TaskListResponse, UpdateTaskRequest,
 };
+use crate::http::routes::consented_profile;
 use crate::state::AppState;
 use crate::tasks::domain::{DomainError, Task};
 use crate::tasks::repo::{self, TaskRepoError};
-use crate::users::repo::UserProfile;
 
 /// Группа маршрутов задач (P2-T2).
 pub fn router() -> Router<AppState> {
@@ -211,16 +211,6 @@ async fn delete_task(
 ///
 /// # Ошибки
 /// `AppError::Forbidden` — согласия нет; `AppError::Database` — сбой БД.
-async fn consented_profile(state: &AppState, user: &AuthUser) -> Result<UserProfile, AppError> {
-    let profile = crate::users::repo::ensure_user(state.pool(), user.id).await?;
-    if profile.has_consent() {
-        return Ok(profile);
-    }
-    Err(AppError::Forbidden(
-        "согласие на обработку ПДн не дано".to_owned(),
-    ))
-}
-
 /// Разобрать id задачи из пути.
 ///
 /// # Ошибки

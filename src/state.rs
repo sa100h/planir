@@ -15,6 +15,7 @@ use sqlx::PgPool;
 
 use crate::bot::webhook::{LoggingUpdateHandler, UpdateHandler};
 use crate::config::Config;
+use crate::crypto::envelope::Keyring;
 use crate::error::AppError;
 use crate::shutdown::Shutdown;
 use crate::storage::ObjectStore;
@@ -35,6 +36,9 @@ struct Inner {
     shutdown: Shutdown,
     updates: Arc<dyn UpdateHandler>,
     storage: Option<Arc<dyn ObjectStore>>,
+    /// Ключи конверта секретов календаря (P5-T6); `None` — создание
+    /// подключения из Mini App отвечает 503, а не пишет пароль открытым текстом.
+    calendar_keyring: Option<Keyring>,
 }
 
 impl AppState {
@@ -60,6 +64,7 @@ impl AppState {
                 shutdown: Shutdown::new(),
                 updates,
                 storage: None,
+                calendar_keyring: None,
             }),
         }
     }
@@ -83,6 +88,27 @@ impl AppState {
     /// Конфигурация сервиса.
     pub fn config(&self) -> &Config {
         &self.inner.config
+    }
+
+    /// Подключить ключи конверта секретов календаря (P5-T6).
+    ///
+    /// Без них создание подключения отвечает 503: сохранить пароль приложения
+    /// можно только конвертом AES-256-GCM.
+    pub fn with_calendar_keyring(mut self, keyring: Option<Keyring>) -> Self {
+        match Arc::get_mut(&mut self.inner) {
+            Some(inner) => inner.calendar_keyring = keyring,
+            // Состояние уже разделено — вернуть ключи некуда: пишем в лог, а не
+            // паникуем (`expect` на живом пути запрещён).
+            None => {
+                tracing::warn!("календарь: состояние уже разделено — ключи конверта не подключены")
+            }
+        }
+        self
+    }
+
+    /// Ключи конверта секретов календаря; `None` — не сконфигурированы (P5-T6).
+    pub fn calendar_keyring(&self) -> Option<&Keyring> {
+        self.inner.calendar_keyring.as_ref()
     }
 
     /// Пул PostgreSQL.
