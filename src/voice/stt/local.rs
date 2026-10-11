@@ -2,14 +2,19 @@
 //!
 //! Протокол: `POST {base_url}/audio/transcriptions` (multipart),
 //! поля `file` / `model` / `language` / `response_format=json`.
-//! Ключ не обязателен.
+//!
+//! Ключ не обязателен, но если `STT_API_KEY` задан — уходит заголовком
+//! `Authorization: Bearer …`. Так стенд (P4-T6) держит whisper-сервис
+//! закрытым ключом, а «голый» локальный сервер продолжает работать без него
+//! (живая приёмка `tests/stt_live.rs` поймала этот случай: сервис отвечал 401,
+//! потому что провайдер не отправлял настроенный ключ).
 
 use std::time::Duration;
 
 use serde::Deserialize;
 
 use super::{SttError, Transcript, VoiceTranscriber, audio_part, classify_status};
-use crate::config::Config;
+use crate::config::{Config, Secret};
 
 /// Ответ провайдера: `{text, language?, duration?}`.
 #[derive(Debug, Deserialize)]
@@ -28,6 +33,8 @@ pub struct LocalStt {
     pub base_url: String,
     pub model: String,
     pub language: String,
+    /// Ключ заголовка `Authorization`; `None` — запрос без заголовка.
+    pub api_key: Option<Secret>,
     pub timeout: Duration,
 }
 
@@ -40,9 +47,11 @@ impl LocalStt {
             config.stt_language.clone(),
             Duration::from_secs(config.stt_timeout_secs),
         )
+        .with_api_key(config.stt_api_key.clone())
     }
 
     /// Прямой конструктор (испытания — подстановка произвольного адреса).
+    /// Ключа нет; для закрытого сервера — [`LocalStt::with_api_key`].
     pub fn new(base_url: String, model: String, language: String, timeout: Duration) -> Self {
         Self {
             http: reqwest::Client::builder()
@@ -52,8 +61,15 @@ impl LocalStt {
             base_url: base_url.trim_end_matches('/').to_owned(),
             model,
             language,
+            api_key: None,
             timeout,
         }
+    }
+
+    /// Ключ для заголовка `Authorization` (значение не логируется).
+    pub fn with_api_key(mut self, api_key: Option<Secret>) -> Self {
+        self.api_key = api_key;
+        self
     }
 }
 
@@ -73,6 +89,12 @@ impl VoiceTranscriber for LocalStt {
             .http
             .post(format!("{}/audio/transcriptions", self.base_url))
             .multipart(form);
+
+        // Ключ отправляем только если он настроен: ключ в лог не попадает.
+        let request = match self.api_key.as_ref() {
+            Some(key) => request.header("Authorization", format!("Bearer {}", key.expose())),
+            None => request,
+        };
 
         let response = request.send().await.map_err(|err| {
             if err.is_timeout() {
