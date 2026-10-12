@@ -210,16 +210,28 @@ jobs:
       # не скачиваются, проверяется только разбор файла.
       - name: Проверить конфигурацию стенда (podman-compose config)
         run: podman-compose -f deploy/compose.yaml config -q
-      # Сборка образа **с кэшем слоёв** (без `--no-cache`). Замерено на карте
-      # P6-T1b: с `--no-cache` джоба шла 5.5–5.6 минуты и добавляла ~5.2 ГБ
-      # (3.43 + 1.74 + 0.08) слоёв на каждый прогон, то есть заново ставила
-      # cargo-chef и пересобирала все зависимости — при том что Dockerfile ради
-      # этого кэша и написан (stage `chef` + `cargo chef cook`). Кэш слоёв — он же
-      # и главный смысл self-hosted раннера; `time` ниже печатает длительность,
-      # чтобы это было видно в логе.
+      # Сборка образа **с кэшем слоёв** (без `--no-cache`) — карта P6-T1b: с
+      # `--no-cache` джоба шла 5.5–5.6 минуты и добавляла ~5.2 ГБ слоёв за прогон.
+      # Карта P7-T1 показала обратную сторону: если кэш слоёв пропал (например
+      # его снёс `podman image prune -f`), сборка идёт **вхолодную** — замерено
+      # 4:47 и ~9 ГБ слоёв, и на этой ноде (диск 77 ГБ, свободно 5–9 ГБ) она
+      # падает с `no space left on device` ещё до конца шага `cargo chef cook`.
+      # Поэтому: сначала пробуем как есть (тёплая сборка — 8 с и ~0 ГБ), а при
+      # отказе один раз освобождаем место (`prune` висячих слоёв) и повторяем.
+      # Молча пропустить сборку нельзя — «пропуск неотличим от успеха».
       - name: Build plansrv image (no push, podman)
         if: steps.dockerfile.outputs.exists == 'yes'
         run: |
           df -h /home | tail -1
-          time podman build -t plansrv:ci . --file Dockerfile
+          podman system df || true
+          start=$(date +%s)
+          if podman build -t plansrv:ci . --file Dockerfile; then
+            echo "сборка прошла за $(( $(date +%s) - start )) с (кэш слоёв тёплый)"
+          else
+            echo "сборка не прошла — освобождаю висячие слои podman и повторяю один раз"
+            podman image prune -f || true
+            df -h /home | tail -1
+            podman build -t plansrv:ci . --file Dockerfile
+            echo "повторная (холодная) сборка прошла за $(( $(date +%s) - start )) с"
+          fi
           df -h /home | tail -1
