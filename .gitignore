@@ -19,3 +19,7 @@
 
 # — Рабочие деревья сабагентов (kanban) —
 /.worktrees/
+
+# — Mini App (web/): устанавливаемые пакеты и собранная статика —
+/web/node_modules/
+/web/dist/
