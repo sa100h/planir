@@ -161,6 +161,7 @@ mod tests {
             tg_user_id: 42,
             first_name: Some("Ильдар".to_owned()),
             consent_at,
+            cross_border_consent_at: consent_at,
             reminder_offset_min: 60,
             notify_enabled: true,
         }

@@ -188,6 +188,7 @@ mod tests {
             tg_user_id: 42,
             first_name: None,
             consent_at: Some(chrono::Utc::now()),
+            cross_border_consent_at: Some(chrono::Utc::now()),
             reminder_offset_min: offset,
             notify_enabled,
         }
