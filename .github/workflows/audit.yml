@@ -16,19 +16,17 @@ on:
 jobs:
   audit:
     name: audit
-    runs-on: ubuntu-latest
-    permissions:
-      contents: read
-      issues: write
-      checks: write
+    # Локальный раннер хоста стенда: GitHub-hosted джобы не стартуют после
+    # исчерпания минут (см. комментарий в ci.yml).
+    runs-on: [self-hosted, linux]
     steps:
       - name: Checkout
         uses: actions/checkout@v4
       # cargo-audit читает ignore-список из .cargo/audit.toml (D12/D13).
       # Известные unmaintained-крейты (async-std, proc-macro-error2) — не
       # уязвимости; глушить уязвимости запрещено, только unmaintained.
-      # rustsec/audit-check требует вход `token` (создаёт issue при находках).
-      - name: cargo audit (rustsec/audit-check)
-        uses: rustsec/audit-check@v2
-        with:
-          token: ${{ secrets.GITHUB_TOKEN }}
+      # На хосте раннера cargo-audit установлен (0.22.2), отдельное действие не
+      # нужно: находки видны как падение джобы (issue автоматически не создаётся —
+      # осознанный размен при переезде с GitHub-hosted).
+      - name: cargo audit
+        run: cargo audit
