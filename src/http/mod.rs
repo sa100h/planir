@@ -62,7 +62,10 @@ pub fn router(state: AppState) -> Router {
         // страница политики `/privacy-policy`. Метод `delete` на `me` не
         // конфликтует с `get`/`put` группы профиля: axum сливает
         // method-роутеры одного пути.
-        .merge(routes::privacy::router());
+        .merge(routes::privacy::router())
+        // P8-T2: админ-маршруты (`src/admin/routes.rs`) — доступ по allowlist'у
+        // из конфигурации, каждый вход (и отказ) ложится в `audit_log`.
+        .merge(crate::admin::routes::router());
 
     // Webhook монтируется только при настроенном скрытом пути (P3-T1): без
     // конфигурации маршрута нет вовсе, поэтому «включить» приём апдейтов
