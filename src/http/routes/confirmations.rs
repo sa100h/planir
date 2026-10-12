@@ -105,8 +105,13 @@ async fn job_state(
     let profile = users_repo::ensure_user(state.pool(), user.id).await?;
     require_consent(&profile)?;
 
+    // Загрузку ищем двумя ключами: `file_unique_id` (путь бота) и `id` — именно
+    // идентификатор строки возвращает `POST /api/v1/voice`, и другого значения
+    // Mini App не знает. Без второй ветки опрос состояния всегда отвечал 404 на
+    // собственный идентификатор загрузки (найдено живой проверкой карты P7-T3).
     let upload = sqlx::query(
-        "SELECT id FROM voice_uploads WHERE file_unique_id = $1 AND user_id = $2 \
+        "SELECT id, file_unique_id FROM voice_uploads \
+         WHERE user_id = $2 AND (file_unique_id = $1 OR id::text = $1) \
          ORDER BY created_at DESC LIMIT 1",
     )
     .bind(&job_id)
@@ -118,13 +123,16 @@ async fn job_state(
         return Err(AppError::NotFound);
     };
     let upload_id: Uuid = upload.try_get("id")?;
+    // Ключ задачи `voice.process` — `file_unique_id` из `voice_uploads`
+    // (`uidemp` очереди), а не то, чем спросили состояние.
+    let upload_key: String = upload.try_get("file_unique_id")?;
 
     let job = sqlx::query(
         "SELECT status, last_error FROM jobs \
          WHERE kind = 'voice.process' AND payload->>'job_id' = $1 \
          ORDER BY created_at DESC LIMIT 1",
     )
-    .bind(&job_id)
+    .bind(&upload_key)
     .fetch_optional(state.pool())
     .await?;
     let (status, error) = match job {
