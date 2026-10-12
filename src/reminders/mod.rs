@@ -11,8 +11,14 @@
 //! очереди, а старая снимается тем же вызовом — иначе пользователь получил бы
 //! напоминание по старому сроку.
 
+pub mod dispatch;
 pub mod schedule;
 
+pub use dispatch::{
+    DEPTH_ALERT_THRESHOLD, DEPTH_TICK_SECS, DISPATCH_JITTER_SECS, DepthReport, DispatchOutcome,
+    ReminderDispatchHandler, SkipReason, check_depth, dispatch_jitter, reminder_depth,
+    reminder_text,
+};
 pub use schedule::{
     REMINDER_JOB_KIND, ReminderOutcome, cancel, cancel_logged, remind_at_for, reminder_key,
     reschedule, reschedule_logged,

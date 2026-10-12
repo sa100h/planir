@@ -122,6 +122,30 @@ pub async fn cancel_pending_for_task(
 /// # Ошибки
 /// [`AppError::Database`] — сбой запроса.
 pub async fn claim(pool: &PgPool, limit: i64, lease: Duration) -> Result<Vec<Job>, AppError> {
+    claim_kinds(pool, &[], limit, lease).await
+}
+
+/// Как [`claim`], но только для перечисленных видов задач.
+///
+/// Пустой список — все виды: так работает воркер в проде (один процесс на всю
+/// очередь). Испытаниям фильтр нужен потому, что таблица `jobs` общая на весь
+/// прогон `cargo test --workspace`: неотфильтрованный тик забирал бы строки
+/// соседних наборов, а неизвестный обработчику вид помечается `failed` — чужая
+/// задача была бы испорчена, а её набор краснел бы не по своей вине.
+///
+/// # Ошибки
+/// [`AppError::Database`] — сбой запроса.
+pub async fn claim_kinds(
+    pool: &PgPool,
+    kinds: &[String],
+    limit: i64,
+    lease: Duration,
+) -> Result<Vec<Job>, AppError> {
+    let kinds = if kinds.is_empty() {
+        None
+    } else {
+        Some(kinds.to_vec())
+    };
     let sql = concat!(
         "UPDATE jobs SET \
            status = 'running', \
@@ -130,8 +154,9 @@ pub async fn claim(pool: &PgPool, limit: i64, lease: Duration) -> Result<Vec<Job
            last_error = NULL \
          WHERE id IN ( \
            SELECT id FROM jobs \
-           WHERE (status = 'pending' AND scheduled_at <= now()) \
-              OR (status = 'running' AND lease_until IS NOT NULL AND lease_until <= now()) \
+           WHERE ((status = 'pending' AND scheduled_at <= now()) \
+              OR (status = 'running' AND lease_until IS NOT NULL AND lease_until <= now())) \
+             AND ($3::text[] IS NULL OR kind = ANY($3)) \
            ORDER BY scheduled_at ASC, id ASC \
            LIMIT $1 \
            FOR UPDATE SKIP LOCKED \
@@ -143,6 +168,7 @@ pub async fn claim(pool: &PgPool, limit: i64, lease: Duration) -> Result<Vec<Job
     let rows = sqlx::query(sql)
         .bind(limit)
         .bind(lease.as_secs_f64())
+        .bind(kinds)
         .fetch_all(pool)
         .await?;
 
@@ -287,6 +313,26 @@ pub async fn depth(pool: &PgPool) -> Result<i64, AppError> {
     let count = sqlx::query_scalar::<_, i64>("SELECT count(*) FROM jobs WHERE status = 'pending'")
         .fetch_one(pool)
         .await?;
+
+    Ok(count)
+}
+
+/// Сколько задач **этого вида** ждёт выполнения (`pending`).
+///
+/// Отличие от [`depth`]: та считает всю очередь (метрика «сколько всего не
+/// сделано»), эта — один вид. Нужна там, где интересен один поток работ
+/// (напоминания, синхронизация) и там, где по общей таблице нельзя утверждать
+/// точное число: испытания соседних наборов пишут в `jobs` параллельно.
+///
+/// # Ошибки
+/// [`AppError::Database`] — сбой запроса.
+pub async fn depth_of_kind(pool: &PgPool, kind: &str) -> Result<i64, AppError> {
+    let count = sqlx::query_scalar::<_, i64>(
+        "SELECT count(*) FROM jobs WHERE status = 'pending' AND kind = $1",
+    )
+    .bind(kind)
+    .fetch_one(pool)
+    .await?;
 
     Ok(count)
 }
