@@ -16,6 +16,7 @@ use uuid::Uuid;
 use super::callbacks::CallbackAction;
 use super::{Dispatcher, Links, TASKS_IN_LIST};
 use crate::error::AppError;
+use crate::reminders;
 use crate::tasks::repo::{self, TaskFilter, TaskRepoError};
 use crate::tasks::{Task, TaskStatus};
 use crate::users::UserProfile;
@@ -268,7 +269,16 @@ impl Dispatcher {
         };
 
         match repo::set_status(&self.pool, profile.id, task_id, status).await {
-            Ok(Some(_)) => {
+            Ok(Some(updated)) => {
+                // P6-T1: напоминание живёт вместе со статусом задачи.
+                reminders::reschedule_logged(
+                    &self.pool,
+                    profile.id,
+                    &updated,
+                    profile.reminder_offset_min,
+                    profile.notify_enabled,
+                )
+                .await;
                 let toast = format!("Статус: {}", status_ru(status));
                 self.api
                     .answer_callback_query(callback_id, Some(&toast), false)

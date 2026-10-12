@@ -18,6 +18,7 @@ use std::time::Duration;
 use chrono::{DateTime, Utc};
 use serde_json::Value;
 use sqlx::postgres::PgPool;
+use uuid::Uuid;
 
 use crate::error::AppError;
 use crate::jobs::{Job, JobStatus, job_columns, job_from_row};
@@ -78,6 +79,36 @@ pub async fn enqueue(
         .await?;
 
     Ok(id)
+}
+
+/// Снять ожидающие задачи вида `kind` по `task_id` из `payload`-а.
+///
+/// `keep` — ключ идемпотентности, который снимать не надо (`None` — снимать
+/// все): повторное сохранение задачи не должно сбрасывать счётчик попыток уже
+/// стоящей строки. Выполняющиеся строки (`status = 'running'`) не трогаются:
+/// снять их безопасно нельзя, поэтому потребитель проверяет задачу заново
+/// перед работой (напоминания — P6-T1).
+///
+/// # Ошибки
+/// [`AppError::Database`] — сбой запроса.
+pub async fn cancel_pending_for_task(
+    pool: &PgPool,
+    kind: &str,
+    task_id: Uuid,
+    keep: Option<&str>,
+) -> Result<u64, AppError> {
+    let deleted = sqlx::query(
+        "DELETE FROM jobs WHERE kind = $1 AND status = 'pending' \
+         AND payload->>'task_id' = $2 \
+         AND ($3::text IS NULL OR payload->>'job_id' <> $3)",
+    )
+    .bind(kind)
+    .bind(task_id.to_string())
+    .bind(keep)
+    .execute(pool)
+    .await?
+    .rows_affected();
+    Ok(deleted)
 }
 
 /// Взять до `limit` задач под аренду на `lease`.

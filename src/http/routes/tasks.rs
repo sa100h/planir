@@ -43,6 +43,7 @@ use crate::http::dto::task::{
     CreateTaskRequest, StatusChangeRequest, TaskListQuery, TaskListResponse, UpdateTaskRequest,
 };
 use crate::http::routes::consented_profile;
+use crate::reminders;
 use crate::state::AppState;
 use crate::tasks::domain::{DomainError, Task};
 use crate::tasks::repo::{self, TaskRepoError};
@@ -98,6 +99,15 @@ async fn create_task(
     )
     .await
     .map_err(task_error)?;
+    // P6-T1: у задачи появилось напоминание (или не появилось — решает планирование).
+    reminders::reschedule_logged(
+        state.pool(),
+        profile.id,
+        &task,
+        profile.reminder_offset_min,
+        profile.notify_enabled,
+    )
+    .await;
     Ok((StatusCode::CREATED, Json(task)))
 }
 
@@ -159,6 +169,15 @@ async fn update_task(
     .await
     .map_err(task_error)?
     .ok_or(AppError::NotFound)?;
+    // P6-T1: перенос срока снимает старое напоминание и ставит новое.
+    reminders::reschedule_logged(
+        state.pool(),
+        profile.id,
+        &task,
+        profile.reminder_offset_min,
+        profile.notify_enabled,
+    )
+    .await;
     Ok(Json(task))
 }
 
@@ -180,6 +199,15 @@ async fn change_status(
         .await
         .map_err(task_error)?
         .ok_or(AppError::NotFound)?;
+    // P6-T1: `done`/`canceled` снимают напоминание, возврат в работу — ставит вновь.
+    reminders::reschedule_logged(
+        state.pool(),
+        profile.id,
+        &task,
+        profile.reminder_offset_min,
+        profile.notify_enabled,
+    )
+    .await;
     Ok(Json(task))
 }
 
@@ -201,6 +229,8 @@ async fn delete_task(
     if !deleted {
         return Err(AppError::NotFound);
     }
+    // P6-T1: задача исчезла — напоминание о ней не должно пережить её.
+    reminders::cancel_logged(state.pool(), task_id).await;
     Ok(StatusCode::NO_CONTENT)
 }
 
