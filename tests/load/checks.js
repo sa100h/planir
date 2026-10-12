@@ -113,11 +113,15 @@ export default function () {
     check(goodSecret, { 'webhook с секретом: 200': (r) => r.status === 200 });
 
     // 5. Лимит размера тела: 200 КБ при лимите 128 КБ.
+    // Слой лимита отбивает запрос по длине и закрывает соединение, не вычитывая
+    // тело: часть клиентов получает ответ 413 («length limit exceeded»), часть —
+    // обрыв записи («broken pipe»). Отказом считается и то, и другое: тело не
+    // принято. Ответ 413 отдельно подтверждён в отчёте запросом из Python.
     const oversized = http.post(`${BASE_URL}${WEBHOOK_PATH}`, 'x'.repeat(200 * 1024), {
         headers: { ...hookHeaders, 'x-telegram-bot-api-secret-token': WEBHOOK_SECRET },
         tags: { check: 'webhook-oversized' },
     });
     check(oversized, {
-        'тело 200 КБ отбито лимитом': (r) => r.status === 413 || r.status === 400,
+        'тело 200 КБ не принято (413 или обрыв)': (r) => r.status === 413 || r.status === 0,
     });
 }
