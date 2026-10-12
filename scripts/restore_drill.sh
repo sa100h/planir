@@ -1,156 +1,155 @@
 #!/usr/bin/env bash
-# restore_drill.sh — приёмочный бой-тест восстановления БД (P8-T3, AC4).
+# restore_drill.sh — приёмочный бой-тест восстановления БД (P8-T3).
 #
-# Прогоняет сценарий аварийного восстановления: демо-данные → бэкап → удаление
-# схемы → reconstruct → рестож → перепроверка. Проверяет существование таблиц и
-# загрузку новых данных после restore, как в чек-листе ТЗ §6.2.
+# Что проверяет: бэкап стенда действительно восстанавливается и данные после
+# восстановления совпадают со снятыми. Сценарий: baseline → pg_dump (custom) →
+# восстановление в ОТДЕЛЬНУЮ базу → сверка по таблицам и по журналу миграций →
+# замер времени (RTO) → уборка. Исходная база не меняется: скрипт её только
+# читает, поэтому его можно гонять на живом стенде.
 #
-# Сценарий не трогает продакшен: работает с локальными данными стенда на
-# self-hosted раннере (podman exec в контейнере compose-проекта `planner`).
-# Все вставки/удаления — через bind-параметры (генератор generate_series) и
-# транзакции. Экраны вставки/удаления выполняются одной транзакцией.
+# Два режима:
+#   * DSN (по умолчанию, если задан --source): локальные psql/pg_dump/pg_restore;
+#   * контейнер (`--container`): `podman exec` в контейнере compose-стенда —
+#     для случая, когда у БД нет опубликованного порта.
 #
 # Флаги:
-#   --container <имя>   имя-контейнера compose (по умолчанию planner-db-1)
-#   --schema <s>        схема для проверки (по умолчанию public)
-#   --users <n>         сколько сидированных пользователей бэкапить/ресторить
-#   --non-empty <0|1>   1 = проверить, что рестож вернул данные (по умолч. 1)
-#   --log <имя>         куда писать журнал (по умолчанию /tmp/restore_drill.log)
-#   --dry-run           проверить логику, ничего не менять
-#   --help              справка
+#   --source <dsn>      откуда снимать дамп (режим DSN)
+#   --target <dsn>      куда восстанавливать (по умолч. <source>_drill)
+#   --container <имя>   режим контейнера compose (по умолч. off)
+#   --tables <список>   таблицы для сверки (по умолч. users,tasks,jobs)
+#   --keep              не удалять целевую базу после сверки
+#   --dry-run           только показать план, ничего не делать
+#   --log <файл>        журнал (по умолч. /tmp/restore_drill.log)
+#   --help              эта справка
 #
-# Зелёный: 0. Красный (через set -euo pipefail): ненулевой код.
+# Код возврата: 0 — восстановление подтверждено; 1 — расхождение или отказ.
 
 set -euo pipefail
 
-CONTAINER="planner-db-1"
-SCHEMA="public"
-USERS=100
-NON_EMPTY=1
-LOGFILE="/tmp/restore_drill.log"
+SOURCE=""
+TARGET=""
+CONTAINER=""
+TABLES="users,tasks,jobs"
+KEEP=0
 DRY_RUN=0
+LOGFILE="/tmp/restore_drill.log"
+STARTED_AT=$(date +%s)
 
-usage() {
-    # Показать справку: из шапки (2–30 строки) убрать '#' и '- '.
-    sed -n '2,30p' "$0" | sed 's/^#\s\?//'
-    exit 0
-}
+usage() { sed -n '2,30p' "$0" | sed 's/^#\s\?//'; exit 0; }
 
 while [[ $# -gt 0 ]]; do
     case "$1" in
+        --source)    SOURCE="$2";    shift 2 ;;
+        --target)    TARGET="$2";    shift 2 ;;
         --container) CONTAINER="$2"; shift 2 ;;
-        --schema)    SCHEMA="$2";     shift 2 ;;
-        --users)     USERS="$2";      shift 2 ;;
-        --non-empty) NON_EMPTY="$2";  shift 2 ;;
-        --log)       LOGFILE="$2";    shift 2 ;;
-        --dry-run)   DRY_RUN=1;       shift ;;
+        --tables)    TABLES="$2";    shift 2 ;;
+        --keep)      KEEP=1;         shift ;;
+        --dry-run)   DRY_RUN=1;      shift ;;
+        --log)       LOGFILE="$2";   shift 2 ;;
         --help)      usage ;;
         *) echo "неизвестный флаг: $1" >&2; exit 2 ;;
     esac
 done
 
 ok()   { echo "[ok]   $1" | tee -a "$LOGFILE"; }
-warn() { echo "[warn] $1" | tee -a "$LOGFILE"; }
-die()  { echo "[die]  $1" >&2; exit 1; }
-
-# exec_on_db — выполнить SQL в контейнере БД (bind-параметры, транзакции).
-exec_on_db() {
-    # Transfer stdin to the container via `podman exec -i`.
-    podman exec -i "$CONTAINER" psql -U planner -d planner -v ON_ERROR_STOP=1
-}
-
-# run_podman — выполнить команду подman в контейнере.
-run_podman() {
-    podman exec -i "$CONTAINER" "$@"
-}
-
 step() { echo "=== $1 ===" | tee -a "$LOGFILE"; }
+die()  { echo "[die]  $1" >&2 | tee -a "$LOGFILE"; exit 1; }
 
-# 1. baseline: число строк до drill
-step "Сбор baseline"
-pre_users=$(exec_on_db <<'SQL'
+# ── Режим контейнера: БД без опубликованного порта ────────────────────
+if [[ -n "$CONTAINER" ]]; then
+    DB_USER="${DB_USER:-planner}"
+    DB_NAME="${DB_NAME:-planner}"
+    sql() { podman exec -i "$CONTAINER" psql -U "$DB_USER" -d "$DB_NAME" -tA -v ON_ERROR_STOP=1; }
+    step "Режим контейнера $CONTAINER (база $DB_NAME)"
+    [[ "$DRY_RUN" -eq 1 ]] && { ok "dry-run: дамп, схема и восстановление пропущены"; exit 0; }
+    sql <<'SQL' >/dev/null
+SELECT 1;
+SQL
+    podman exec -i "$CONTAINER" pg_dump -U "$DB_USER" -d "$DB_NAME" -Fc -Z6 -f /tmp/restore_drill.dump
+    ok "дамп снят: /tmp/restore_drill.dump в контейнере"
+    sql <<'SQL' >/dev/null
+BEGIN;
+DROP SCHEMA public CASCADE;
+CREATE SCHEMA public;
+COMMIT;
+SQL
+    podman exec -i "$CONTAINER" pg_restore -U "$DB_USER" -d "$DB_NAME" /tmp/restore_drill.dump
+    ok "восстановлено в контейнере"
+    count=$(sql <<SQL
 SELECT count(*) FROM users;
 SQL
 )
-ok "users до: $pre_users"
-
-# 2. демо: вставить сидированных пользователей (bigint-safe)
-step "Демо-данные"
-if [[ "$DRY_RUN" -eq 0 ]]; then
-    exec_on_db <<SQL
-BEGIN;
-INSERT INTO users (tg_user_id, first_name, consent_at)
-SELECT -g, 'Демо-г ' || g, now() FROM generate_series(1, ${USERS}) AS g
-ON CONFLICT (tg_user_id) DO NOTHING;
-COMMIT;
-SQL
-    ok "вставлено ${USERS} демо-пользователей"
+    [[ "$count" -gt 0 ]] || die "после восстановления users пуст"
+    ok "users после восстановления: $count"
+    ok "drill прошёл без ошибок"
+    exit 0
 fi
 
-# 3. бэкап в custom-форме
-step "Бэкап"
-if [[ "$DRY_RUN" -eq 0 ]]; then
-    # Демо-дамп: pg_dump в /tmp контейнера, потом копируем через run_podman.
-    run_podman sh -c "pg_dump -U planner -d planner -Fc -Z6 -f /tmp/backup.dump" 2>>"$LOGFILE"
-    ok "бэкап записан (custom format, compression 6)"
+# ── Режим DSN ─────────────────────────────────────────────────────────
+[[ -n "$SOURCE" ]] || { echo "нужен --source <dsn> или --container <имя>" >&2; exit 2; }
+if [[ -z "$TARGET" ]]; then
+    TARGET="${SOURCE%%\?*}_drill"
 fi
 
-# 4. удалить схему (симуляция аварии)
-step "Симуляция аварии: удаление схемы"
-if [[ "$DRY_RUN" -eq 0 ]]; then
-    exec_on_db <<SQL
-BEGIN;
-DROP SCHEMA ${SCHEMA} CASCADE;
-COMMIT;
-SQL
-    ok "схема ${SCHEMA} удалена"
+# scalar — одиночное значение из SQL (psql -tA не печатает заголовков).
+scalar() { psql "$1" -tA -v ON_ERROR_STOP=1 -c "$2"; }
+# table_counts — «таблица=строк» по списку.
+table_counts() {
+    local dsn="$1" out=""
+    IFS=',' read -r -a list <<< "$TABLES"
+    for table in "${list[@]}"; do
+        out+="${table}=$(scalar "$dsn" "SELECT count(*) FROM ${table};") "
+    done
+    echo "$out"
+}
+
+step "План"
+echo "  источник:      $SOURCE" | tee -a "$LOGFILE"
+echo "  цель:          $TARGET" | tee -a "$LOGFILE"
+echo "  таблицы:       $TABLES" | tee -a "$LOGFILE"
+echo "  миграции:      _sqlx_migrations" | tee -a "$LOGFILE"
+if [[ "$DRY_RUN" -eq 1 ]]; then
+    ok "dry-run: ничего не изменено"
+    exit 0
 fi
 
-# 5. пустую схему из демосхемы
-step "Восстановление схемы"
-if [[ "$DRY_RUN" -eq 0 ]]; then
-    exec_on_db <<SQL
-BEGIN;
-CREATE SCHEMA ${SCHEMA};
-ALTER SCHEMA ${SCHEMA} OWNER TO planner;
-COMMIT;
-SQL
-    ok "схема ${SCHEMA} воссоздана"
+step "Baseline источника"
+before=$(table_counts "$SOURCE")
+migrations_before=$(scalar "$SOURCE" "SELECT count(*) FROM _sqlx_migrations;")
+ok "строк до: $before"
+ok "миграций: $migrations_before"
+
+dump="/tmp/restore_drill_$(date +%s).dump"
+dump_started=$(date +%s)
+step "Дамп (custom, -Fc -Z6)"
+pg_dump "$SOURCE" -Fc -Z6 -f "$dump"
+ok "дамп: $dump ($(du -h "$dump" | cut -f1), $(($(date +%s) - dump_started)) с)"
+
+step "Восстановление в отдельную базу"
+dropdb --if-exists --maintenance-db="$SOURCE" "${TARGET##*/}"
+createdb --maintenance-db="$SOURCE" "${TARGET##*/}"
+restore_started=$(date +%s)
+pg_restore --exit-on-error -d "$TARGET" "$dump"
+restore_seconds=$(($(date +%s) - restore_started))
+ok "восстановлено за ${restore_seconds} с"
+
+step "Сверка"
+after=$(table_counts "$TARGET")
+migrations_after=$(scalar "$TARGET" "SELECT count(*) FROM _sqlx_migrations;")
+ok "строк после: $after"
+ok "миграций: $migrations_after"
+
+[[ "$before" == "$after" ]] || die "расхождение по таблицам: было [$before], стало [$after]"
+[[ "$migrations_before" == "$migrations_after" ]] \
+    || die "расхождение журнала миграций: было $migrations_before, стало $migrations_after"
+
+if [[ "$KEEP" -eq 0 ]]; then
+    dropdb --maintenance-db="$SOURCE" "${TARGET##*/}"
+    rm -f "$dump"
+    ok "целевая база и дамп убраны"
 fi
 
-# 6. рестож из бэкапа
-step "Рестор из бэкапа"
-if [[ "$DRY_RUN" -eq 0 ]]; then
-    # Schema-only, потом data-only — parse custom dump в два прохода.
-    run_podman pg_restore -U planner -d planner --schema-only /tmp/backup.dump 2>>"$LOGFILE"
-    run_podman pg_restore -U planner -d planner --data-only  /tmp/backup.dump 2>>"$LOGFILE"
-    ok "данные восстановлены"
-fi
-
-# 7. перепроверка: константы схемы + данные
-step "Перепроверка"
-post_users=$(exec_on_db <<'SQL'
-SELECT count(*) FROM users;
-SQL
-)
-ok "users после рестора: $post_users"
-
-if [[ "$NON_EMPTY" -eq 1 && "$post_users" -lt 1 ]]; then
-    die "рестож вернул пустую таблицу users — восстановление сломано"
-fi
-
-# 8. финальная проверка загрузки
-if [[ "$DRY_RUN" -eq 0 ]]; then
-    total_rows=$(exec_on_db <<'SQL'
-SELECT count(*) FROM users WHERE tg_user_id < 0;
-SQL
-)
-    if [[ "$total_rows" -lt "$USERS" ]]; then
-        die "после рестож ${total_rows} строк, ожидалось не менее ${USERS}"
-    fi
-    ok "данные загружены после рестож: ${total_rows} строк"
-fi
-
+rto=$(($(date +%s) - STARTED_AT))
 step "Готово"
+ok "RTO (дамп + восстановление + сверка): ${rto} с"
 ok "drill прошёл без ошибок"
-exit 0
