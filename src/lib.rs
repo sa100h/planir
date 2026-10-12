@@ -19,6 +19,7 @@ pub mod crypto;
 pub mod db;
 pub mod http;
 pub mod jobs;
+pub mod reminders;
 pub mod storage;
 pub mod tasks;
 pub mod telemetry;

@@ -47,6 +47,7 @@ use crate::bot::send::{SendQueue, SendRequest, dedup_key};
 use crate::config::Config;
 use crate::error::AppError;
 use crate::jobs::worker::{JobError, JobFuture, JobHandler};
+use crate::reminders;
 use crate::storage::{ObjectStore, StorageError};
 use crate::tasks::domain::{NewTask, TaskStatus};
 use crate::tasks::repo as tasks_repo;
@@ -450,14 +451,16 @@ pub async fn confirm_pending(
         };
     }
 
-    let profile = sqlx::query("SELECT reminder_offset_min FROM users WHERE id = $1")
-        .bind(user_id)
-        .fetch_optional(pool)
-        .await?;
+    let profile =
+        sqlx::query("SELECT reminder_offset_min, notify_enabled FROM users WHERE id = $1")
+            .bind(user_id)
+            .fetch_optional(pool)
+            .await?;
     let Some(profile) = profile else {
         return Ok(ConfirmOutcome::NotFound);
     };
     let offset_min: i32 = profile.try_get("reminder_offset_min")?;
+    let notify_enabled: bool = profile.try_get("notify_enabled")?;
 
     let new_task = task_from_payload(&pending.payload)?;
     let task = tasks_repo::insert(pool, user_id, &new_task, offset_min)
@@ -471,6 +474,9 @@ pub async fn confirm_pending(
             },
             tasks_repo::TaskRepoError::Database(err) => AppError::Database(err),
         })?;
+
+    // P6-T1: задача из голосового подтверждения тоже получает напоминание.
+    reminders::reschedule_logged(pool, user_id, &task, offset_min, notify_enabled).await;
 
     let mark = json!({ KEY_CONSUMED: true, KEY_TASK_ID: task.id.to_string() });
     sqlx::query("UPDATE pending_confirms SET payload = payload || $2::jsonb WHERE id = $1")
