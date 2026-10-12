@@ -983,7 +983,7 @@ async fn mini_app_reports_state_and_confirms_idempotently() -> Result<(), Box<dy
     stand.stt_mock(TRANSCRIPT);
     stand.llm_mock(TRANSCRIPT, "Позвонить маме");
 
-    let (job_id, _) = stand.accept_voice().await;
+    let (job_id, upload_id) = stand.accept_voice().await;
     stand
         .run_pipeline(stand.queued_payload(&job_id).await)
         .await;
@@ -1016,6 +1016,26 @@ async fn mini_app_reports_state_and_confirms_idempotently() -> Result<(), Box<dy
         "Mini App видит живое подтверждение: {state}"
     );
     assert_eq!(state["fields"]["title"], "Позвонить маме");
+
+    // Опрос тем же значением, что вернул `POST /api/v1/voice`: Mini App знает
+    // только идентификатор строки `voice_uploads`, а не `file_unique_id`
+    // (регресс, найденный живой проверкой карты P7-T3: 404 на свой же id).
+    let by_id: Value = client
+        .get(http.url(&format!("/api/v1/voice/jobs/{upload_id}")))
+        .header(INIT_DATA_HEADER, &init_data)
+        .send()
+        .await?
+        .json()
+        .await?;
+    assert_eq!(
+        by_id["status"], "pending",
+        "опрос по id загрузки из POST /voice: {by_id}"
+    );
+    assert_eq!(
+        by_id["pendingId"].as_str(),
+        Some(pending_id.to_string().as_str()),
+        "то же подтверждение по id загрузки: {by_id}"
+    );
 
     // Без авторизации — 401 до обращения к БД.
     let unauthorized = client
