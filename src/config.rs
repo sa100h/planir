@@ -110,6 +110,12 @@ pub struct Config {
     #[arg(long, env = "MINI_APP_URL")]
     pub mini_app_url: Option<String>,
 
+    /// Telegram-чат оператора для служебных алертов (P6-T1b: переполнение
+    /// очереди напоминаний). Не задан — алерт остаётся только в логе: молчаливое
+    /// «отправлять некуда» лучше, чем падение.
+    #[arg(long, env = "ADMIN_TG_ID")]
+    pub admin_tg_id: Option<i64>,
+
     /// Зарегистрировать webhook в Telegram при старте (`setWebhook`) и работать.
     #[arg(long, env = "REGISTER_WEBHOOK", action = clap::ArgAction::SetTrue)]
     pub register_webhook: bool,
