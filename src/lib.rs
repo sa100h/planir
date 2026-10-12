@@ -12,6 +12,7 @@ pub mod shutdown;
 pub mod state;
 
 // --- Функциональные модули (список зафиксирован в ТЗ §3, П0-Т1) ---
+pub mod admin;
 pub mod auth;
 pub mod bot;
 pub mod calendar;
