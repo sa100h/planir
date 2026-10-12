@@ -13,14 +13,16 @@
       Единственная точка входа — модуль обвязки tma.js: он инициализирует SDK,
       показывает состояние запуска и проверяет сквозной путь до сервера.
     -->
+    <link rel="stylesheet" href="./src/styles.css" />
     <script type="module" src="./src/tma.js"></script>
   </head>
   <body>
     <main>
       <h1>Планир</h1>
-      <p>Каркас Mini App (P7-T1). Экраны — следующие задачи волны P7.</p>
       <!-- Текст ставит src/tma.js через textContent (без innerHTML). -->
       <p id="app-status">запуск…</p>
+      <!-- Экран задач рисует src/screens/backlog/index.js (P7-T2). -->
+      <div id="app"></div>
     </main>
   </body>
 </html>
