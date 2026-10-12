@@ -19,18 +19,15 @@ import {
   init,
   isTMA,
   miniApp,
-  mockTelegramEnv,
   retrieveRawInitData,
   themeParams,
   viewport,
 } from '@tma.js/sdk';
 import { createApiClient, DEFAULT_BASE_URL } from './api.js';
+import { createBacklogScreen } from './screens/backlog/index.js';
 
 /** Имя параметра строки запроса для локального `initData` (только dev). */
 export const DEV_INIT_DATA_PARAM = 'initData';
-
-/** Версия клиента, которой «представляемся» при локальной подмене окружения. */
-const DEV_CLIENT_VERSION = '8.0';
 
 /** Идёт ли сборка в режиме разработки (в Node/SSR — false). */
 const IS_DEV = import.meta.env?.DEV === true;
@@ -46,7 +43,22 @@ export function inTelegram() {
  * @returns {string|null} строка запуска или `null`, если её нет (вне Telegram и
  *   без локальной подмены).
  */
+/// Отладочный `initData`, переданный аргументом `initTelegram({ devInitData })`.
+/// Живёт только в dev-сборке (ветка с `import.meta.env.DEV` вырезается в проде).
+let devInitDataOverride = null;
+
 export function getInitData() {
+  // Локальная отладка: `?initData=` (только dev-сборка) имеет приоритет над SDK.
+  // Так сделано после проверки на карте P7-T2: `mockTelegramEnv` из @tma.js/sdk
+  // 3.3.0 **отвергает** собранную строку запуска (`InvalidLaunchParamsError`,
+  // «The value doesn't match required schema») даже на примере из своей же
+  // документации, и dev-режим в браузере не запускался вовсе. Для запросов к
+  // серверу нужна ровно та строка, которую прислал бы Telegram, поэтому в dev
+  // берём её из строки запроса напрямую, а SDK остаётся для «настоящего» пути.
+  const dev = devInitDataOverride ?? devInitDataFromLocation();
+  if (dev) {
+    return dev;
+  }
   try {
     return retrieveRawInitData() ?? null;
   } catch {
@@ -57,6 +69,9 @@ export function getInitData() {
 
 /**
  * `initData` из строки запроса — **только в dev-сборке**.
+ *
+ * Значение из строки запроса возвращается в том виде, в каком его отдал бы клиент
+ * Telegram: percent-encoded строку (`user=%7B...%7D`).
  *
  * @returns {string|null}
  */
@@ -76,16 +91,11 @@ export function devInitDataFromLocation() {
  * @returns {Promise<{cleanup: Function, inTelegram: boolean, hasInitData: boolean}>}
  */
 export async function initTelegram({ devInitData = null } = {}) {
-  const fallback = (IS_DEV && (devInitData ?? devInitDataFromLocation())) || null;
-  if (fallback && !inTelegram()) {
-    // Локальная отладка: SDK думает, что мы в Telegram, и отдаёт `initData` как обычно.
-    mockTelegramEnv({
-      launchParams: {
-        tgWebAppData: fallback,
-        tgWebAppVersion: DEV_CLIENT_VERSION,
-        tgWebAppPlatform: 'tdesktop',
-      },
-    });
+  // Локальная отладка: `devInitData` (или `?initData=`) отдаётся напрямую через
+  // `getInitData()`, без mock-окружения SDK — почему так, сказано в `getInitData()`.
+  // Аргумент `devInitData` перекрывает параметр строки запроса.
+  if (IS_DEV && devInitData && !inTelegram()) {
+    devInitDataOverride = devInitData;
   }
 
   let cleanup = () => {};
@@ -174,9 +184,9 @@ export function theme() {
 
 // ── Запуск страницы ────────────────────────────────────────────────────────
 //
-// Каркас (экраны — задача P7-T2): показать состояние запуска и проверить
-// сквозной путь «Mini App → сервер с initData». Разметка берётся из `index.html`,
-// текст ставится через `textContent` (никакого `innerHTML` с внешними данными —
+// Запуск страницы: показать состояние (Telegram/initData/профиль) и смонтировать
+// экран задач (P7-T2) в узел `#app`. Разметка берётся из `index.html`, текст
+// ставится через `textContent` (никакого `innerHTML` с внешними данными —
 // требование по XSS из ТЗ).
 
 /** Показать состояние запуска на странице каркаса. */
@@ -205,11 +215,22 @@ async function bootstrapPage() {
   // и **не** требует согласия (в отличие от `/api/v1/me`, который до согласия
   // отдаёт 403 со ссылкой на политику — это отдельная ветка интерфейса, P8-T1).
   const client = createClient();
+  // Экран доступен из консоли разработчика и автотестов: `plannir.screen.reload()`.
+  let screen = null;
   try {
     const profile = await client.post('/auth/whoami');
     const consent = profile?.consentAt ? 'дано' : 'не дано (нужен экран согласия)';
     lines(`${parts.join(' · ')} · сервер: профиль получен, согласие ${consent}`);
-    globalThis.plannir = { client }; // отладка из консоли разработчика
+    globalThis.plannir = { client, screen: null };
+
+    const app = document.querySelector('#app');
+    if (app) {
+      // Согласие проверяет сервер: без него список ответит 403 со ссылкой на
+      // политику, и экран покажет это человеку (см. `components/states.js`).
+      screen = createBacklogScreen({ client, container: app });
+      globalThis.plannir.screen = screen;
+      await screen.mount();
+    }
   } catch (error) {
     // При 401 клиент уже позвал `onUnauthorized` (перезагрузку Mini App),
     // поэтому здесь остаётся только показать состояние.
