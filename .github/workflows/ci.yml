@@ -1,13 +1,29 @@
 name: CI
 
-# CI — единственный источник правды по сборке и тестам (docs/decisions.md D5).
+# CI выполняется на локальном (self-hosted) раннере, зарегистрированном на хосте
+# стенда. Причина переезда: у приватного репозитория включено 2000 минут
+# GitHub-hosted раннеров, и после их исчерпания джобы не стартуют вовсе
+# («The job was not started because recent account payments have failed or your
+# spending limit needs to be increased»). Self-hosted раннеры не тарифицируются —
+# проверено живым прогоном: workflow `self-hosted check` на раннере
+# `ci-host-planner` прошёл полностью (6 шагов, success) в том же пуше, где
+# все джобы ubuntu-latest упали с нулём выполненных шагов.
+#
+# Раннер видит живой стенд хоста (PostgreSQL 18 по unix-сокету, Redis на 6379),
+# поэтому сервисные контейнеры в джобе `test` больше не поднимаются: это те же
+# сервисы, на которых работает локальный гейт `scripts/gate.sh`.
+#
+# Настройка хоста (одноразово, вне репозитория): rustup 1.99.0 с clippy и rustfmt,
+# `cargo-audit` 0.22.2, `cargo-deny` 0.20.2 (политика `deny.toml` проверена именно
+# на 0.20.2), `podman-compose`, `psql`. В `.env` раннера — PATH с `~/.cargo/bin`
+# и `~/.local/bin`.
 #
 # Запускается:
 #   - push на любую ветку (включая рабочие ветки задач — по карте P0-T2a);
 #   - pull_request;
 #   - кнопка «Run workflow» в веб-интерфейсе.
 #
-# Секреты: в этом файле их нет — только `${{ secrets.* }}`, если понадобится.
+# Секреты: в этом файле их нет.
 
 on:
   push:
@@ -15,149 +31,111 @@ on:
   workflow_dispatch:
 
 # Отменяем новые прогоны, если запуск в той же ветке выше в очереди.
-# Не секреты и не рабочий код — только управление очередью.
 concurrency:
   group: ci-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
+env:
+  CARGO_TERM_COLOR: always
+  # Кэш сборки — общий с рабочим чекаутом: артефакты зависимостей переиспользуются,
+  # холодная сборка не нужна. Две сборки в одном каталоге cargo выстраивает в
+  # очередь сам (блокировка каталога) — данные не портятся, только ждут.
+  CARGO_TARGET_DIR: /home/dev/projects/planner/target
+  # Стенд — на том же хосте, что раннер: PostgreSQL по unix-сокету
+  # (peer-аутентификация для пользователя раннера), Redis на 6379. База — та же,
+  # что у разработки: испытания работают на своих фикстурах и не считают
+  # абсолютные числа в общих таблицах (AGENTS.md), миграции идемпотентны.
+  DATABASE_URL: postgres:///planner?host=/var/run/postgresql&user=planner
+  REDIS_URL: redis://127.0.0.1:6379
+
 # Darwin (macOS) в CI специально не тестируем — см. docs/decisions.md D2.
 # Linux — единственная CI-среда.
-#
-# Тулчейн: единый во всех джобах — dtolnay/rust-toolchain@1.99.0
-# (версия 1.99.0 + rustfmt/clippy уже зафиксированы в rust-toolchain.toml).
 jobs:
   fmt:
     name: fmt
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, linux]
     steps:
       - name: Checkout
         uses: actions/checkout@v4
-      - name: Set up Rust toolchain (1.99.0)
-        uses: dtolnay/rust-toolchain@1.99.0
-        with:
-          components: rustfmt, clippy
+      # Тулчейн зафиксирован rust-toolchain.toml (1.99.0) и уже стоит на хосте
+      # раннера — отдельный шаг установки не нужен.
       - name: cargo fmt --check
         run: cargo fmt --check
 
   clippy:
     name: clippy
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, linux]
     steps:
       - name: Checkout
         uses: actions/checkout@v4
-      - name: Set up Rust toolchain (1.99.0)
-        uses: dtolnay/rust-toolchain@1.99.0
-        with:
-          components: rustfmt, clippy
-      - name: Cache cargo build artifacts
-        uses: Swatinem/rust-cache@v2
       - name: cargo clippy --all-targets -- -D warnings
         run: cargo clippy --all-targets -- -D warnings
 
   test:
     name: test
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, linux]
     needs: [fmt, clippy]
-    services:
-      postgres:
-        image: postgres:18
-        env:
-          POSTGRES_USER: planner
-          POSTGRES_PASSWORD: planner
-          POSTGRES_DB: planner
-        options: >-
-          --health-cmd pg_isready
-          --health-interval 10s
-          --health-timeout 5s
-          --health-retries 5
-        ports:
-          - 5432:5432
-      redis:
-        image: redis:7
-        options: >-
-          --health-cmd "redis-cli ping"
-          --health-interval 10s
-          --health-timeout 5s
-          --health-retries 5
-        ports:
-          - 6379:6379
     steps:
       - name: Checkout
         uses: actions/checkout@v4
-      - name: Set up Rust toolchain (1.99.0 + rustfmt + clippy, по rust-toolchain.toml)
-        uses: dtolnay/rust-toolchain@1.99.0
-      - name: Cache cargo build artifacts
-        uses: Swatinem/rust-cache@v2
-      # Видимое доказательство в логе: версии сервисов, поднятых в job.
-      # redis-cli в образе раннера нет — проверяем Redis по протоколу RESP
-      # через python3 (он в образе есть), чтобы шаг не падал на отсутствии CLI.
-      - name: Show services (postgres:18, redis:7)
+      # Видимое доказательство в логе: живые сервисы, на которых идут испытания.
+      # redis-cli на хосте нет — проверяем Redis по протоколу RESP через python3.
+      - name: Show services (postgres 18, redis)
         run: |
-          psql "postgres://planner:planner@localhost:5432/planner" -Atc "SELECT version();"
+          psql -d planner -Atc "SELECT version();"
           python3 - <<'PY'
           import socket
           s = socket.create_connection(("127.0.0.1", 6379), timeout=10)
-          s.sendall(b"*2\r\n$4\r\nINFO\r\n$6\r\nserver\r\n")
-          data = s.recv(4096).decode("utf-8", "replace")
+          s.sendall(b"*1\r\n$4\r\nPING\r\n")
+          print("redis:", s.recv(64).decode().strip())
           s.close()
-          for line in data.splitlines():
-              if line.startswith("redis_version") or line.startswith("redis_mode"):
-                  print("redis:", line.strip())
           PY
-      - name: cargo test --workspace
-        run: cargo test --workspace
-        env:
-          DATABASE_URL: postgres://planner:planner@localhost:5432/planner
-          REDIS_URL: redis://localhost:6379
+      # Пропуск неотличим от успеха: без живой БД испытания печатают [пропуск] и
+      # не падают. Прогон и подсчёт — в одном шаге, красный вердикт при пропуске.
+      - name: cargo test --workspace (пропусков быть не должно)
+        run: |
+          set -o pipefail
+          cargo test --workspace 2>&1 | tee /tmp/ci-test.log
+          skips=$(grep -c '\[пропуск\]' /tmp/ci-test.log || true)
+          echo "пропусков стенда: $skips"
+          test "$skips" -eq 0
 
   audit:
     name: audit
-    runs-on: ubuntu-latest
-    permissions:
-      contents: read
-      issues: write
-      checks: write
+    runs-on: [self-hosted, linux]
     steps:
       - name: Checkout
         uses: actions/checkout@v4
       # cargo-audit читает ignore-список из .cargo/audit.toml (D12/D13).
-      # rustsec/audit-check требует вход `token` и право checks:write —
-      # он публикует результат проверки как check-run.
-      - name: cargo audit (rustsec/audit-check)
-        uses: rustsec/audit-check@v2
-        with:
-          token: ${{ secrets.GITHUB_TOKEN }}
+      - name: cargo audit
+        run: cargo audit
 
   deny:
     name: deny
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, linux]
     steps:
       - name: Checkout
         uses: actions/checkout@v4
       # Версия закреплена: политика deny.toml проверена именно на 0.20.2 (D12).
-      - name: cargo deny check (EmbarkStudios/cargo-deny-action)
-        uses: EmbarkStudios/cargo-deny-action@v2
-        with:
-          tool-version: '0.20.2'
+      - name: cargo deny check (0.20.2)
+        run: |
+          cargo deny --version
+          cargo deny check
 
   build-release:
     name: build-release
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, linux]
     needs: [fmt, clippy, test, audit, deny]
     steps:
       - name: Checkout
         uses: actions/checkout@v4
-      - name: Set up Rust toolchain (1.99.0 + rustfmt + clippy, по rust-toolchain.toml)
-        uses: dtolnay/rust-toolchain@1.99.0
-      - name: Cache cargo build artifacts
-        uses: Swatinem/rust-cache@v2
       # Тяжёлая релизная сборка с LTO живёт только в CI (D5) — отключать LTO нельзя.
       - name: cargo build --release --locked (LTO — по умолчанию, решение D5)
         run: cargo build --release --locked
 
-  docker:
-    name: docker
-    runs-on: ubuntu-latest
+  stand:
+    name: stand
+    runs-on: [self-hosted, linux]
     needs: [build-release]
     steps:
       - name: Checkout
@@ -175,9 +153,10 @@ jobs:
           fi
       # Стенд (P4-T6): конфигурация compose должна разбираться — иначе
       # разворачивание проекта на новой ноде падает ещё до запуска сервисов.
-      # Только валидация файла: образы здесь не скачиваются.
-      - name: Проверить конфигурацию стенда (compose config)
-        run: docker compose -f deploy/compose.yaml config -q
-      - name: Build plansrv image (no push)
+      # На хосте раннера docker нет, есть rootless podman-compose; образы здесь
+      # не скачиваются, проверяется только разбор файла.
+      - name: Проверить конфигурацию стенда (podman-compose config)
+        run: podman-compose -f deploy/compose.yaml config -q
+      - name: Build plansrv image (no push, podman)
         if: steps.dockerfile.outputs.exists == 'yes'
-        run: docker build -t plansrv:ci . --file Dockerfile --no-cache
+        run: podman build -t plansrv:ci . --file Dockerfile --no-cache
