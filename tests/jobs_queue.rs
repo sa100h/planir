@@ -9,10 +9,12 @@
 //!     cargo test --test jobs_queue
 //! ```
 //!
-//! Таблица `jobs` — общая на весь файл, поэтому испытания внутри файла идут по
-//! очереди (общий мьютекс) и убирают за собой строки своего префикса `kind`:
-//! `queue::claim` выбирает задачи по всей таблице, и «чужие» строки сделали бы
-//! выдачу недетерминированной.
+//! Таблица `jobs` — общая на весь файл, поэтому испытания идут по очереди
+//! (общий мьютекс: `clean` сносит все строки префикса `jobs.test.%`) и убирают
+//! за собой. Выборку задач и глубину испытания считают **по своему виду**
+//! (`queue::claim_kinds` / `queue::depth_of_kind`): в таблицу пишут и соседние
+//! наборы (`voice.process`, `reminder.send` из P6-T1b), а тик без фильтра
+//! отметил бы чужую задачу `failed` и сделал бы свои утверждения случайными.
 
 use std::error::Error;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -104,14 +106,17 @@ async fn enqueue(pool: &PgPool, kind: &str) -> Result<i64, Box<dyn Error>> {
     Ok(id)
 }
 
-/// Параметры тика для испытаний: широкая выборка, чтобы задача точно попала.
-fn config() -> RunConfig {
+/// Параметры тика для испытаний: широкая выборка, чтобы задача точно попала, и
+/// **только свой вид задач** — иначе тик забрал бы строки соседних наборов
+/// (`reminder.send` из P6-T1b и подобные) и пометил бы их `failed`.
+fn config(kind: &str) -> RunConfig {
     RunConfig {
         batch: 500,
         lease: Duration::from_secs(60),
         heartbeat: Duration::from_secs(20),
         idle: Duration::from_millis(50),
         idle_jitter: Duration::ZERO,
+        kinds: vec![kind.to_owned()],
     }
 }
 
@@ -260,22 +265,30 @@ async fn depth_counts_pending_jobs() -> Result<(), Box<dyn Error>> {
     clean(&pool).await?;
 
     let kind = kind("depth.pending");
-    let before = queue::depth(&pool).await?;
+    // Глубина — по нашему виду (`depth_of_kind`): `queue::depth` считает всю
+    // таблицу `jobs`, а в неё пишут и соседние наборы (`tests/db_schema.rs`
+    // оставляет `voice.process`, P6-T1b — `reminder.send`), поэтому точное
+    // число по общей таблице недостижимо: тест был бы зелёным в одиночку и
+    // красным в полном прогоне (именно так и упал CI).
+    let before = queue::depth_of_kind(&pool, &kind).await?;
     enqueue(&pool, &kind).await?;
     enqueue(&pool, &kind).await?;
     assert_eq!(
-        queue::depth(&pool).await? - before,
+        queue::depth_of_kind(&pool, &kind).await? - before,
         2,
         "две задачи ждут выполнения"
     );
 
-    // Пачка с запасом: глубина считается по всей таблице `jobs`, а там бывают строки соседнего
-    // набора (`tests/db_schema.rs` оставляет `voice.process`). Проверяем и прирост, и то, что
-    // наши задачи в числе взятых, — иначе тест зелёный в одиночку и красный в полном прогоне.
-    let claimed = queue::claim(&pool, 500, Duration::from_secs(60)).await?;
+    let claimed = queue::claim_kinds(
+        &pool,
+        std::slice::from_ref(&kind),
+        500,
+        Duration::from_secs(60),
+    )
+    .await?;
     assert_eq!(ids_of(&claimed, &kind).len(), 2, "обе наши задачи взяты");
     assert_eq!(
-        queue::depth(&pool).await? - before,
+        queue::depth_of_kind(&pool, &kind).await? - before,
         0,
         "взятая задача ушла из глубины"
     );
@@ -299,9 +312,10 @@ async fn two_workers_do_not_claim_the_same_job() -> Result<(), Box<dyn Error>> {
     let first = pool.clone();
     let second = pool.clone();
     let lease = Duration::from_secs(60);
+    let kinds = [kind.clone()];
     let (left, right) = tokio::join!(
-        queue::claim(&first, 500, lease),
-        queue::claim(&second, 500, lease)
+        queue::claim_kinds(&first, &kinds, 500, lease),
+        queue::claim_kinds(&second, &kinds, 500, lease)
     );
     let (left, right) = (left?, right?);
 
@@ -338,7 +352,13 @@ async fn expired_lease_returns_job_to_rotation() -> Result<(), Box<dyn Error>> {
     let kind = kind("claim.expired-lease");
     let id = enqueue(&pool, &kind).await?;
 
-    let claimed = queue::claim(&pool, 500, Duration::from_secs(60)).await?;
+    let claimed = queue::claim_kinds(
+        &pool,
+        std::slice::from_ref(&kind),
+        500,
+        Duration::from_secs(60),
+    )
+    .await?;
     let ours = claimed
         .iter()
         .find(|job| job.kind == kind)
@@ -354,7 +374,13 @@ async fn expired_lease_returns_job_to_rotation() -> Result<(), Box<dyn Error>> {
         .execute(&pool)
         .await?;
 
-    let again = queue::claim(&pool, 500, Duration::from_secs(60)).await?;
+    let again = queue::claim_kinds(
+        &pool,
+        std::slice::from_ref(&kind),
+        500,
+        Duration::from_secs(60),
+    )
+    .await?;
     let retaken = again
         .iter()
         .find(|job| job.kind == kind)
@@ -376,7 +402,13 @@ async fn heartbeat_extends_lease() -> Result<(), Box<dyn Error>> {
     let kind = kind("lease.heartbeat");
     let id = enqueue(&pool, &kind).await?;
 
-    let claimed = queue::claim(&pool, 500, Duration::from_secs(5)).await?;
+    let claimed = queue::claim_kinds(
+        &pool,
+        std::slice::from_ref(&kind),
+        500,
+        Duration::from_secs(5),
+    )
+    .await?;
     let ours = claimed
         .iter()
         .find(|job| job.kind == kind)
@@ -411,9 +443,14 @@ async fn complete_marks_done_and_clears_lease() -> Result<(), Box<dyn Error>> {
     let kind = kind("complete.done");
     let id = enqueue(&pool, &kind).await?;
     assert!(
-        !queue::claim(&pool, 500, Duration::from_secs(60))
-            .await?
-            .is_empty()
+        !queue::claim_kinds(
+            &pool,
+            std::slice::from_ref(&kind),
+            500,
+            Duration::from_secs(60)
+        )
+        .await?
+        .is_empty()
     );
 
     assert!(
@@ -442,7 +479,13 @@ async fn fail_under_max_attempts_schedules_retry_with_backoff() -> Result<(), Bo
 
     let kind = kind("fail.retry");
     let id = enqueue(&pool, &kind).await?;
-    let _ = queue::claim(&pool, 500, Duration::from_secs(60)).await?;
+    let _ = queue::claim_kinds(
+        &pool,
+        std::slice::from_ref(&kind),
+        500,
+        Duration::from_secs(60),
+    )
+    .await?;
 
     let before = Utc::now();
     let status = queue::fail(&pool, id, "сеть недоступна", false)
@@ -478,7 +521,13 @@ async fn fail_at_max_attempts_marks_failed() -> Result<(), Box<dyn Error>> {
 
     let kind = kind("fail.exhausted");
     let id = enqueue(&pool, &kind).await?;
-    let _ = queue::claim(&pool, 500, Duration::from_secs(60)).await?;
+    let _ = queue::claim_kinds(
+        &pool,
+        std::slice::from_ref(&kind),
+        500,
+        Duration::from_secs(60),
+    )
+    .await?;
     sqlx::query("UPDATE jobs SET max_attempts = 1 WHERE id = $1")
         .bind(id)
         .execute(&pool)
@@ -513,7 +562,7 @@ async fn run_once_completes_job_through_registered_handler() -> Result<(), Box<d
         .expect("строка создана");
 
     let (handlers, calls, seen) = registry_for(&kind, Stub::Ok);
-    let processed = run_once(&pool, &handlers, &Shutdown::new(), &config()).await?;
+    let processed = run_once(&pool, &handlers, &Shutdown::new(), &config(&kind)).await?;
     assert!(
         processed >= 1,
         "тик взял нашу задачу; в общей очереди могут быть строки соседнего набора"
@@ -559,7 +608,7 @@ async fn unknown_kind_is_failed_with_reason_without_panicking() -> Result<(), Bo
         &pool,
         &registry_for_other_kind(),
         &Shutdown::new(),
-        &config(),
+        &config(&kind),
     )
     .await?;
     assert!(
@@ -596,7 +645,7 @@ async fn default_registry_does_not_claim_jobs() -> Result<(), Box<dyn Error>> {
     let id = enqueue(&pool, &kind).await?;
 
     // P4-T1: обработчиков ещё нет — задачи не берутся, попытки не списываются.
-    let processed = run_once(&pool, &Handlers::new(), &Shutdown::new(), &config()).await?;
+    let processed = run_once(&pool, &Handlers::new(), &Shutdown::new(), &config(&kind)).await?;
     assert_eq!(processed, 0, "с пустым реестром тик ничего не берёт");
 
     let job = queue::state(&pool, id).await?.expect("строка есть");
@@ -624,7 +673,7 @@ async fn stopped_shutdown_takes_nothing() -> Result<(), Box<dyn Error>> {
     shutdown.trigger();
     let (handlers, calls, _seen) = registry_for(&kind, Stub::Ok);
 
-    let processed = run_once(&pool, &handlers, &shutdown, &config()).await?;
+    let processed = run_once(&pool, &handlers, &shutdown, &config(&kind)).await?;
     assert_eq!(processed, 0, "после сигнала остановки задачи не берутся");
     assert_eq!(calls.load(Ordering::SeqCst), 0, "обработчик не вызывался");
 
@@ -651,7 +700,7 @@ async fn run_once_retries_transient_failure_with_backoff() -> Result<(), Box<dyn
     let before = Utc::now();
 
     let (handlers, calls, _seen) = registry_for(&kind, Stub::Transient);
-    let processed = run_once(&pool, &handlers, &Shutdown::new(), &config()).await?;
+    let processed = run_once(&pool, &handlers, &Shutdown::new(), &config(&kind)).await?;
     assert!(
         processed >= 1,
         "наша задача обработана; в общей очереди бывают строки соседнего набора"
@@ -696,7 +745,7 @@ async fn run_once_fails_permanent_error_immediately() -> Result<(), Box<dyn Erro
     let id = enqueue(&pool, &kind).await?;
 
     let (handlers, calls, _seen) = registry_for(&kind, Stub::Permanent);
-    let processed = run_once(&pool, &handlers, &Shutdown::new(), &config()).await?;
+    let processed = run_once(&pool, &handlers, &Shutdown::new(), &config(&kind)).await?;
     assert!(processed >= 1, "наша задача взята");
     assert_eq!(calls.load(Ordering::SeqCst), 1);
 
@@ -733,7 +782,13 @@ async fn abandoned_running_job_is_picked_up_without_manual_steps() -> Result<(),
     let id = enqueue(&pool, &kind).await?;
 
     // Первый воркер взял задачу (attempts = 1) и «упал» с арендой на 1 секунду.
-    let _ = queue::claim(&pool, 500, Duration::from_secs(1)).await?;
+    let _ = queue::claim_kinds(
+        &pool,
+        std::slice::from_ref(&kind),
+        500,
+        Duration::from_secs(1),
+    )
+    .await?;
     sqlx::query("UPDATE jobs SET lease_until = now() - interval '1 second' WHERE id = $1")
         .bind(id)
         .execute(&pool)
@@ -741,7 +796,7 @@ async fn abandoned_running_job_is_picked_up_without_manual_steps() -> Result<(),
 
     // Новый цикл поднимается и доводит брошенную задачу до конца.
     let (handlers, calls, _seen) = registry_for(&kind, Stub::Ok);
-    let processed = run_once(&pool, &handlers, &Shutdown::new(), &config()).await?;
+    let processed = run_once(&pool, &handlers, &Shutdown::new(), &config(&kind)).await?;
     assert!(processed >= 1, "брошенная задача подхвачена новым циклом");
     assert_eq!(calls.load(Ordering::SeqCst), 1);
 
