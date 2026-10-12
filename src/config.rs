@@ -116,6 +116,23 @@ pub struct Config {
     #[arg(long, env = "ADMIN_TG_ID")]
     pub admin_tg_id: Option<i64>,
 
+    /// Список Telegram-идентификаторов операторов (P8-T2): доступ к
+    /// `/api/v1/admin/*`. Задаётся через запятую (`ADMIN_TELEGRAM_IDS=1,2,3`,
+    /// флаг `--admin-telegram-ids` — имя то же, что у переменной); одиночный
+    /// `ADMIN_TG_ID` добавляется к этому списку.
+    #[arg(
+        long = "admin-telegram-ids",
+        env = "ADMIN_TELEGRAM_IDS",
+        value_delimiter = ','
+    )]
+    pub admin_tg_ids: Vec<i64>,
+
+    /// Соль ключевого хэша для маскирования ПДн в логах (P8-T2). Не задана —
+    /// идентификаторы усекаются (слабее), старт пишет предупреждение; в проде
+    /// соль обязательна (`deploy/hardening.md`).
+    #[arg(long, env = "PII_SALT", hide_env_values = true)]
+    pub pii_salt: Option<Secret>,
+
     /// Зарегистрировать webhook в Telegram при старте (`setWebhook`) и работать.
     #[arg(long, env = "REGISTER_WEBHOOK", action = clap::ArgAction::SetTrue)]
     pub register_webhook: bool,
