@@ -46,7 +46,19 @@ podman-compose down -v
 - `minio` — HTTP-проверка на `:9001`;
 - `whisper` — `GET /health` → `{"status":"ok","model":"small"}` (первый старт
   скачивает модель, поэтому `start_period` 120 с — это нормально);
-- `app` — поднят, прошёл depends_on проверки.
+- `app` — **живой бинарник, а не заглушка**: `podman-compose exec app /app/server --version`
+  → `plannir 0.1.0`; и `GET /healthz` → `{"status":"ok"}` (с профилем https:
+  `curl -k https://127.0.0.1:8443/healthz`). Проверять обязательно: до карты P8-T2
+  в образе лежала заглушка `cargo-chef` (437 КБ вместо 30 МБ), сборка при этом
+  была «успешной», сервер молча выходил с кодом 0 — стенд отвечал 502 на всё.
+  Теперь проверка стоит в самом `Dockerfile` и валит сборку.
+
+⚠️ **Схему БД нужно готовить отдельно.** Сервер миграции при старте не выполняет
+(их накатывает только `seed`), а `seed` в образ не входит: после
+`podman-compose up -d --build` база внутри `db` остаётся пустой, и запросы к API
+отвечают `500 database_error` (`relation "audit_log" does not exist`).
+Состояние видно так: `podman exec deploy_db_1 psql -U planner -d planner -c '\dt'`
+(наблюдение зафиксировано в `docs/tasks/P8-T2.md`; карта на накат схемы — отдельно).
 
 Созданный bucket `plannir-audio` **PRIVATE** (никакого anonymous-доступа).
 
