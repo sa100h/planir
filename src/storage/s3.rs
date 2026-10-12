@@ -144,4 +144,25 @@ impl ObjectStore for S3Store {
             }
         })
     }
+
+    fn delete(&self, key: String) -> StorageFuture<'_, ()> {
+        Box::pin(async move {
+            // S3 отвечает 204 и на отсутствующий ключ — идемпотентность
+            // удаления обеспечивает сам протокол (см. трейт `ObjectStore`).
+            self.client
+                .delete_object()
+                .bucket(self.bucket.clone())
+                .key(key)
+                .send()
+                .await
+                .map_err(|err| {
+                    tracing::error!(
+                        status = err.raw_response().map(|raw| raw.status().as_u16()),
+                        "s3: delete_object не выполнен"
+                    );
+                    StorageError::Unavailable
+                })?;
+            Ok(())
+        })
+    }
 }
