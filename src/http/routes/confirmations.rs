@@ -320,6 +320,7 @@ mod tests {
             tg_user_id: 42,
             first_name: None,
             consent_at: None,
+            cross_border_consent_at: None,
             reminder_offset_min: 60,
             notify_enabled: true,
         };
