@@ -3,6 +3,11 @@ target
 **/target
 .sqlx
 
+# — Mini App (web/): в образ серверной части они не нужны, а в контекст сборки
+#   попадали бы 41 МБ пакетов и собранная статика —
+web/node_modules
+web/dist
+
 # — Secrets / local env — никогда в образе
 .env
 *.log
