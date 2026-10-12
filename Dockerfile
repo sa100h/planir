@@ -16,7 +16,7 @@
 #   Отдельный stage, чтобы Rust-тулчейн не попал в runtime-образ.
 #
 # ─ STAGE 3: runtime — минимальный пользовательский образ ──────
-#   debian:bookworm-slim, unprivileged-пользователь.
+#   debian:trixie-slim (glibc 2.41 — как в rust:1.99.0), unprivileged-пользователь.
 # ─────────────────────────────────────────────────────────────
 
 # ══ STAGE 1: chef — план зависимостей (кэш слоем) ══════════════
@@ -39,7 +39,25 @@ COPY --from=chef /app/recipe.json ./recipe.json
 COPY --from=chef /usr/local/cargo/bin/cargo-chef /usr/local/cargo/bin/cargo-chef
 COPY Cargo.toml Cargo.lock ./
 
-# Реальные исходники (в chef их не было — там только manifest).
+# ── Память о грабле (карта P8-T2) ──────────────────────────────
+# `cargo chef cook` разворачивает в рабочем каталоге СВОЙ рецепт: манифест с
+# нормализованной версией (0.0.1) и заглушки исходников (`fn main() {}`).
+# Поэтому настоящие исходники копируются **только после** cook. Если скопировать
+# их раньше (так было с карты P0-T4), cook затирает их заглушками, а следующий
+# `cargo build` считает заглушки готовыми — и в образ уезжает «сервер», который
+# молча выходит с кодом 0 и весит 437 КБ вместо 30 МБ. Сборка при этом
+# «успешна»: ни `podman build`, ни джоба `stand` в CI такого не заметят.
+# Порядок строк здесь важнее их содержания.
+
+# Зависимости — отдельным слоем: пока не менялись manifest/lock, слой берётся
+# из кэша, а в рабочем каталоге остаются заглушки рецепта.
+RUN export PATH="$PATH:/usr/local/cargo/bin" && cargo chef cook --release --recipe-path /app/recipe.json
+
+# Настоящие манифест и исходники — поверх заглушек рецепта. `Cargo.toml` тоже
+# копируется заново: после cook в каталоге лежит манифест рецепта с
+# нормализованной версией (0.0.1), и бинарник представлялся бы этой версией
+# (`/app/server --version` → `plannir 0.0.1` вместо версии из репозитория).
+COPY Cargo.toml Cargo.lock ./
 COPY src ./src
 # sqlx::migrate! считывает этот каталог на этапе компиляции (build.rs-макро).
 COPY migrations ./migrations
@@ -49,19 +67,19 @@ COPY migrations ./migrations
 # пропуска страницы быть не может — `include_str!` требует файл на компиляции.
 COPY web/privacy.html ./web/privacy.html
 
-# Кешируем зависимости отдельным слоем — чтобы при основном
-# `cargo build` (ниже) зависимости уже были в кэше Docker-слоя.
-# cargo-chef копируем из chef, заново компилировать его не надо.
-RUN export PATH="$PATH:/usr/local/cargo/bin" && cargo chef cook --release --recipe-path /app/recipe.json
-
 # Релизная сборка двух бинарников: server (webhook + Mini App API)
 # и jobs (фоновые workers). LTO включено по умолчанию (Д5).
+# `ls -l` печатает размеры: заглушка рецепта видна здесь сразу (сотни килобайт).
 RUN cargo build --release \
         --bin server --bin jobs \
-    && ls -1 target/release/
+    && ls -l target/release/server target/release/jobs
 
 # ══ STAGE 3: runtime — минимальный пользовательский образ ════
-FROM debian:bookworm-slim AS runtime
+# База обязана совпадать по glibc со сборочной стадией: `rust:1.99.0` — это
+# Debian 13 (trixie, glibc 2.41), поэтому `bookworm-slim` (Debian 12, glibc 2.36)
+# бинарник не запускает: `/app/server: /lib/.../libc.so.6: version 'GLIBC_2.38'
+# not found`. Проверка ниже ловит такой рассинхрон на сборке, а не на стенде.
+FROM debian:trixie-slim AS runtime
 
 # Пользователь без прав root.
 RUN useradd --system --uid 1001 --home /nonexistent planner \
@@ -71,7 +89,21 @@ WORKDIR /app
 COPY --from=builder /app/target/release/server /app/server
 COPY --from=builder /app/target/release/jobs  /app/jobs
 # Релизная сборка уже оптимизирована (--release + LTO); strip не нужен
-# (и его нет в bookworm-slim — это пакет binutils).
+# (в slim-образах его нет — это пакет binutils).
+
+# Страховка от заглушки рецепта cargo-chef (карта P8-T2). Настоящий `server`
+# печатает `plannir <версия>` и весит десятки мегабайт; заглушка `fn main() {}`
+# весит 437 КБ и молча выходит с кодом 0. Молчаливый образ опаснее падения
+# сборки: стенд и прод стартовали бы «успешно», отвечая 502 на всё. Поэтому
+# проверка стоит в образе, а не в чьей-то голове.
+RUN set -e; \
+    v="$(/app/server --version)"; \
+    case "$v" in \
+      "plannir 0.0.1") echo "в образе манифест рецепта cargo-chef (версия 0.0.1): '$v'"; exit 1 ;; \
+      plannir*) echo "бинарник живой: $v; server $(stat -c%s /app/server) Б, jobs $(stat -c%s /app/jobs) Б" ;; \
+      *) echo "в образ попала заглушка вместо server: '$v'"; exit 1 ;; \
+    esac; \
+    test "$(stat -c%s /app/server)" -gt 5000000
 
 USER planner
 
