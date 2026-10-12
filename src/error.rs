@@ -60,6 +60,12 @@ pub enum AppError {
     /// чтобы `consentUrl` не появлялся там, где согласие ни при чём.
     #[error("запрос отклонён: {0}")]
     Rejected(String),
+    /// Доступ только для оператора (P8-T2). Отдельный вариант, а не `Rejected`,
+    /// чтобы у клиента был машинный код `admin_only`, а не общее «forbidden»:
+    /// по нему Mini App и испытания отличают «не тот пользователь» от «нет
+    /// согласия» и от «webhook с чужим секретом».
+    #[error("доступ только для администратора")]
+    AdminOnly,
     /// Тело запроса не читается или не разбирается (400). Отличается от
     /// `Validation` (422, поля формы) и от `BadRequest`: это про сам запрос,
     /// а не про его содержимое (webhook, P3-T1).
@@ -96,6 +102,7 @@ impl AppError {
             }
             Self::Forbidden(_) => StatusCode::FORBIDDEN,
             Self::Rejected(_) => StatusCode::FORBIDDEN,
+            Self::AdminOnly => StatusCode::FORBIDDEN,
             Self::Malformed(_) => StatusCode::BAD_REQUEST,
             Self::AudioRejected { status, .. } => *status,
         }
@@ -116,6 +123,7 @@ impl AppError {
             Self::Internal => "internal_error",
             Self::Forbidden(_) => "forbidden",
             Self::Rejected(_) => "forbidden",
+            Self::AdminOnly => "admin_only",
             Self::Malformed(_) => "malformed_body",
             Self::AudioRejected { code, .. } => code,
         }
@@ -133,6 +141,7 @@ impl AppError {
             Self::NotReady(_) => "сервис временно не готов",
             Self::Forbidden(_) => "требуется согласие на обработку данных",
             Self::Rejected(_) => "доступ запрещён",
+            Self::AdminOnly => "доступ только для оператора",
             Self::Malformed(_) => "некорректное тело запроса",
             Self::AudioRejected { .. } => "аудио не принято: превышен лимит или недопустимый тип",
             Self::Database(_) | Self::Cache(_) | Self::Internal => "внутренняя ошибка сервиса",
