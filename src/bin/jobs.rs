@@ -46,7 +46,7 @@ use uuid::Uuid;
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn Error>> {
     let config = Config::load();
-    telemetry::init(config.log_format)?;
+    telemetry::init(&config)?;
 
     let pool = db::create_pool(config.database_url.expose(), &PoolConfig::default()).await?;
 
