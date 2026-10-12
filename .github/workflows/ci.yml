@@ -140,9 +140,9 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
-      # Dockerfile появится позже (P9-волна): проверка наличия — на уровне ШАГА.
-      # `hashFiles()` в `jobs.<id>.if` недопустим (доступен только в контекстах
-      # шага), из-за него GitHub отвергал весь workflow-файл.
+      # Dockerfile в ветках до P9-волны может отсутствовать: проверка наличия —
+      # на уровне ШАГА. `hashFiles()` в `jobs.<id>.if` недопустим (доступен только
+      # в контекстах шага), из-за него GitHub отвергал весь workflow-файл.
       - name: Проверить наличие Dockerfile
         id: dockerfile
         run: |
@@ -157,6 +157,16 @@ jobs:
       # не скачиваются, проверяется только разбор файла.
       - name: Проверить конфигурацию стенда (podman-compose config)
         run: podman-compose -f deploy/compose.yaml config -q
+      # Сборка образа **с кэшем слоёв** (без `--no-cache`). Замерено на карте
+      # P6-T1b: с `--no-cache` джоба шла 5.5–5.6 минуты и добавляла ~5.2 ГБ
+      # (3.43 + 1.74 + 0.08) слоёв на каждый прогон, то есть заново ставила
+      # cargo-chef и пересобирала все зависимости — при том что Dockerfile ради
+      # этого кэша и написан (stage `chef` + `cargo chef cook`). Кэш слоёв — он же
+      # и главный смысл self-hosted раннера; `time` ниже печатает длительность,
+      # чтобы это было видно в логе.
       - name: Build plansrv image (no push, podman)
         if: steps.dockerfile.outputs.exists == 'yes'
-        run: podman build -t plansrv:ci . --file Dockerfile --no-cache
+        run: |
+          df -h /home | tail -1
+          time podman build -t plansrv:ci . --file Dockerfile
+          df -h /home | tail -1
