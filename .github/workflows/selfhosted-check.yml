@@ -1,0 +1,50 @@
+name: self-hosted check
+
+# Пробник переезда CI на локальный раннер.
+#
+# Зачем: у приватного репозитория кончились 2000 минут GitHub-hosted раннеров, и
+# джобы не стартуют вовсе («spending limit»). Self-hosted раннеры по документации
+# не тарифицируются, но проверить это нужно на живом запуске: если джоба стартует
+# и доходит до конца — вариант рабочий и джобы CI переносятся на него.
+#
+# Файл удаляется сразу после проверки: постоянный CI описан в ci.yml.
+
+on:
+  push:
+    branches: [chore/selfhosted-check]
+  workflow_dispatch:
+
+jobs:
+  probe:
+    name: probe
+    runs-on: [self-hosted, linux]
+    steps:
+      - name: Кто и где выполняет (доказательство, что это не GitHub-hosted)
+        run: |
+          echo "хост: $(hostname)"
+          echo "пользователь: $(id -un) (uid $(id -u))"
+          echo "рабочий каталог раннера: $GITHUB_WORKSPACE"
+          uname -a
+
+      - name: Тулчейн Rust
+        run: |
+          cargo --version
+          rustc --version
+          cargo fmt --version
+
+      - name: Живой стенд (PostgreSQL 18 + Redis)
+        run: |
+          psql -d planner -tAc "select version();" | head -1
+          python3 - <<'PY'
+          import socket
+          s = socket.create_connection(("127.0.0.1", 6379), timeout=5)
+          s.sendall(b"*1\r\n$4\r\nPING\r\n")
+          print("redis:", s.recv(32).decode().strip())
+          s.close()
+          PY
+
+      - name: Место на диске и кэш сборки
+        run: |
+          df -h /home | tail -1
+          echo "CARGO_TARGET_DIR=${CARGO_TARGET_DIR:-<не задан>}"
+          du -sh "${CARGO_TARGET_DIR:-/home/dev/ci-target}" 2>/dev/null || echo "кэш пока пуст"
