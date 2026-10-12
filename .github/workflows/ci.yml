@@ -122,6 +122,59 @@ jobs:
           cargo deny --version
           cargo deny check
 
+  # Mini App (P7-T1): сборка статики на том же self-hosted раннере. Node и npm
+  # стоят на хосте (node 26 / npm 11), поэтому `setup-node` не используется — он
+  # тянул бы загрузку из интернета на каждый прогон. `npm ci` идёт по lock-файлу
+  # и берёт пакеты из кеша `~/.npm`, так что джоба занимает десятки секунд.
+  web:
+    name: web
+    runs-on: [self-hosted, linux]
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Версии инструментов
+        run: node --version && npm --version
+      - name: Установить зависимости по lock-файлу
+        working-directory: web
+        run: npm ci --prefer-offline --no-fund --no-audit
+      - name: Сборка статики Mini App
+        working-directory: web
+        run: npm run build
+      # Проверки статики: без них «сборка проходит» ничего не говорит о CSP.
+      - name: Статика без инлайновых скриптов и dev-ветки
+        working-directory: web
+        run: |
+          node -e '
+            const fs = require("node:fs");
+            const html = fs.readFileSync("dist/index.html", "utf8");
+            const inline = (html.match(/<script(?![^>]*\bsrc=)/g) ?? []).length;
+            if (inline !== 0) {
+              console.error("в index.html инлайновых <script>: " + inline + " (CSP запрещает инлайн)");
+              process.exit(1);
+            }
+            const files = fs.readdirSync("dist/assets").filter((f) => f.endsWith(".js"));
+            const text = files.map((f) => fs.readFileSync("dist/assets/" + f, "utf8")).join("\n");
+            const forbidden = ["mockTelegramEnv", "devInitDataFromLocation", "initData="];
+            for (const needle of forbidden) {
+              if (text.includes(needle)) {
+                console.error("в статике остался след dev-ветки: " + needle);
+                process.exit(1);
+              }
+            }
+            console.log("статика чистая: " + files.length + " бандл(ов), " + text.length + " байт");
+          '
+      # Требование декомпозиции: в коде нет секретов. Проверяем форму токена бота
+      # (`<digits>:<base64url>`), а не слово «initData»: имя заголовка и параметра
+      # в коде как раз должны быть.
+      - name: Секретов (токен бота) в коде нет
+        run: |
+          if grep -rnE '[0-9]{6,10}:[A-Za-z0-9_-]{30,}' \
+               src/ web/src/ web/index.html web/CSP.md web/vite.config.js web/package.json; then
+            echo "найден секрет, похожий на токен бота"
+            exit 1
+          fi
+          echo "секретов не найдено"
+
   build-release:
     name: build-release
     runs-on: [self-hosted, linux]
