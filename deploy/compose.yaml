@@ -58,6 +58,26 @@ services:
       # Mini App API порт (см. Dockerfile PORT).
       PORT: "8080"
       HOSTNAME: localhost
+      # Админ-доступ (P8-T2): список операторов для `/api/v1/admin/*`.
+      # Пусто — админка закрыта для всех (по умолчанию закрыто).
+      ADMIN_TELEGRAM_IDS: "${ADMIN_TELEGRAM_IDS:-}"
+      # Соль маскирования ПДн в логах (P8-T2). Здесь — стендовая заглушка;
+      # в проде 32+ случайных байта из секрет-менеджера (deploy/hardening.md).
+      PII_SALT: "${PII_SALT:-localdev-pii-salt}"
+    # ── Ужесточение контейнера (P8-T2) ────────────────────────────
+    # Образ уже non-root (`USER planner`, uid 1001 — Dockerfile), поэтому здесь
+    # закрывается остальное: корень только для чтения, новых привилегий не
+    # выдаём, набор capability пуст, запись — только в /tmp. Проверка:
+    # `podman inspect <container> --format '{{.Config.User}} {{.HostConfig.ReadonlyRootfs}}'`
+    # → `1001:1001 true`. Полный разбор — deploy/hardening.md.
+    user: "1001:1001"
+    read_only: true
+    tmpfs:
+      - /tmp:size=16m,mode=1777
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
     networks:
       - planner-net
     # Локально `server` — stage-skel (P0-T1/T5) и завершается сразу после

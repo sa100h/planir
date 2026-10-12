@@ -30,7 +30,7 @@ use plannir::telemetry;
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn Error>> {
     let config = Config::load();
-    telemetry::init(config.log_format)?;
+    telemetry::init(&config)?;
 
     // Конфигурация webhook-а проверяется до старта: неверный скрытый путь не
     // должен превращаться в молчаливо недоступный маршрут.
