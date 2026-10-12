@@ -36,12 +36,16 @@ export function emptyBlock({ title, hint = '', action = null }) {
  * @param {Error & {status?: number, code?: string, userMessage?: string, consentUrl?: string|null}} error
  * @param {object} [options]
  * @param {() => void} [options.onRetry]
+ * @param {string} [options.title] заголовок блока. Заголовок экрана задаётся
+ *   вызывающим: до P7-T3 здесь было жёстко «Не удалось показать задачи», и на
+ *   экранах формы и голосового ввода человек видел про задачи там, где речь про
+ *   микрофон (найдено проверкой в браузере на карте P7-T3).
  * @returns {HTMLElement}
  */
-export function errorBlock(error, { onRetry = null } = {}) {
+export function errorBlock(error, { onRetry = null, title = 'Не удалось показать задачи' } = {}) {
   const message = error?.userMessage ?? error?.message ?? 'Неизвестная ошибка.';
   const children = [
-    el('p', { className: 'state-title', text: 'Не удалось показать задачи' }),
+    el('p', { className: 'state-title', text: title }),
     el('p', { className: 'state-hint', text: message }),
   ];
 

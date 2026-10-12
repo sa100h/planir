@@ -24,7 +24,11 @@ import {
   viewport,
 } from '@tma.js/sdk';
 import { createApiClient, DEFAULT_BASE_URL } from './api.js';
+import { el, mount } from './components/dom.js';
+import { createTabBar } from './components/nav.js';
 import { createBacklogScreen } from './screens/backlog/index.js';
+import { createCreateScreen } from './screens/create/index.js';
+import { createVoiceScreen } from './screens/voice/index.js';
 
 /** Имя параметра строки запроса для локального `initData` (только dev). */
 export const DEV_INIT_DATA_PARAM = 'initData';
@@ -184,10 +188,14 @@ export function theme() {
 
 // ── Запуск страницы ────────────────────────────────────────────────────────
 //
-// Запуск страницы: показать состояние (Telegram/initData/профиль) и смонтировать
-// экран задач (P7-T2) в узел `#app`. Разметка берётся из `index.html`, текст
-// ставится через `textContent` (никакого `innerHTML` с внешними данными —
-// требование по XSS из ТЗ).
+// Запуск страницы: показать состояние (Telegram/initData/профиль) и собрать
+// оболочку из трёх экранов (P7-T2 «Задачи», P7-T3 «Создать» и «Голос») с нижней
+// навигацией в узле `#app`. Разметка берётся из `index.html`, текст ставится
+// через `textContent` (никакого `innerHTML` с внешними данными — требование по
+// XSS из ТЗ).
+//
+// Оболочка (какой экран показан) живёт здесь, а не в экранах: экраны не знают
+// друг о друге, переходы делаются через `show()`.
 
 /** Показать состояние запуска на странице каркаса. */
 async function bootstrapPage() {
@@ -227,9 +235,24 @@ async function bootstrapPage() {
     if (app) {
       // Согласие проверяет сервер: без него список ответит 403 со ссылкой на
       // политику, и экран покажет это человеку (см. `components/states.js`).
-      screen = createBacklogScreen({ client, container: app });
-      globalThis.plannir.screen = screen;
-      await screen.mount();
+      const body = el('div', { className: 'shell-body' });
+      const screens = {
+        backlog: createBacklogScreen({ client, container: body }),
+        // После создания задачи показываем список: он и есть ответ на «что
+        // получилось» (и обновление тянет свежие данные).
+        create: createCreateScreen({ client, container: body, onCreated: () => show('backlog') }),
+        voice: createVoiceScreen({ client, container: body, onApproved: () => show('backlog') }),
+      };
+
+      async function show(id) {
+        const active = screens[id] ?? screens.backlog;
+        mount(app, el('div', { className: 'shell', children: [body, createTabBar({ active: id, onSelect: show })] }));
+        await active.mount();
+      }
+
+      globalThis.plannir = { client, screens, show, get screen() { return screens.backlog; } };
+      screen = screens.backlog;
+      await show('backlog');
     }
   } catch (error) {
     // При 401 клиент уже позвал `onUnauthorized` (перезагрузку Mini App),

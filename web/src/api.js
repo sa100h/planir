@@ -32,6 +32,15 @@ export const DEFAULT_BASE_URL = '/api/v1';
 export const DEFAULT_TIMEOUT_MS = 15_000;
 
 /**
+ * Сколько ждём ответа на загрузку аудио.
+ *
+ * Отдельный предел: до 50 МБ по мобильной сети не укладываются в 15 с, а
+ * таймаут здесь означал бы «запись потеряна» — человеку пришлось бы диктовать
+ * заново.
+ */
+export const DEFAULT_UPLOAD_TIMEOUT_MS = 120_000;
+
+/**
  * Отказ API: HTTP-код, машинный код сервера и подсказки для интерфейса.
  */
 export class ApiError extends Error {
@@ -151,8 +160,9 @@ function buildUrl(baseUrl, path, query) {
  *   раз на ответ; сам запрос не повторяется.
  * @param {typeof fetch} [options.fetchImpl] подмена `fetch` (испытания, SSR).
  * @param {number} [options.timeoutMs] предел ожидания ответа.
+ * @param {number} [options.uploadTimeoutMs] предел ожидания загрузки файла.
  * @returns {{request: Function, get: Function, post: Function, put: Function,
- *   patch: Function, del: Function, baseUrl: string}}
+ *   patch: Function, del: Function, upload: Function, baseUrl: string}}
  */
 export function createApiClient({
   baseUrl = DEFAULT_BASE_URL,
@@ -160,6 +170,7 @@ export function createApiClient({
   onUnauthorized = null,
   fetchImpl = globalThis.fetch,
   timeoutMs = DEFAULT_TIMEOUT_MS,
+  uploadTimeoutMs = DEFAULT_UPLOAD_TIMEOUT_MS,
 } = {}) {
   if (typeof fetchImpl !== 'function') {
     throw new Error('createApiClient: нужен fetch (браузер или подмена в испытаниях)');
@@ -173,11 +184,12 @@ export function createApiClient({
    * @param {object} [options]
    * @param {object} [options.body] тело запроса (JSON).
    * @param {object} [options.query] параметры строки запроса.
+   * @param {FormData} [options.form] тело `multipart/form-data` (`file`, `duration`…).
    * @param {AbortSignal} [options.signal] внешняя отмена.
    * @returns {Promise<any>} разобранный JSON (или `null` при пустом теле).
    * @throws {ApiError} любой отказ: HTTP, сеть, таймаут, не-JSON ответ.
    */
-  async function request(method, path, { body, query, signal } = {}) {
+  async function request(method, path, { body, query, signal, form } = {}) {
     const url = buildUrl(baseUrl, path, query);
     const headers = { accept: 'application/json' };
     const initData = getInitData?.();
@@ -185,7 +197,11 @@ export function createApiClient({
       headers[INIT_DATA_HEADER] = initData;
     }
     const init = { method, headers, credentials: 'omit', redirect: 'error' };
-    if (body !== undefined) {
+    if (form !== undefined) {
+      // Границу `multipart/form-data` ставит браузер: заданный руками
+      // `content-type` без boundary сервер разберёт как «multipart не читается».
+      init.body = form;
+    } else if (body !== undefined) {
       headers['content-type'] = 'application/json';
       init.body = JSON.stringify(body);
     }
@@ -193,8 +209,9 @@ export function createApiClient({
       init.signal = signal;
     }
 
+    const limit = form !== undefined ? uploadTimeoutMs : timeoutMs;
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    const timer = setTimeout(() => controller.abort(), limit);
     if (!init.signal) {
       init.signal = controller.signal;
     }
@@ -208,7 +225,7 @@ export function createApiClient({
         status: 0,
         code: aborted ? 'timeout' : 'network_error',
         message: aborted
-          ? `Сервер не ответил за ${Math.round(timeoutMs / 1000)} с.`
+          ? `Сервер не ответил за ${Math.round(limit / 1000)} с.`
           : 'Сеть недоступна: запрос не дошёл до сервера.',
       });
     } finally {
@@ -252,5 +269,7 @@ export function createApiClient({
     put: (path, body, options) => request('PUT', path, { ...options, body }),
     patch: (path, body, options) => request('PATCH', path, { ...options, body }),
     del: (path, options) => request('DELETE', path, options),
+    /** Загрузка файла: тело — `FormData`, Content-Type ставит браузер. */
+    upload: (path, form, options) => request('POST', path, { ...options, form }),
   };
 }
