@@ -7,6 +7,7 @@
 pub mod calendars;
 pub mod confirmations;
 pub mod me;
+pub mod privacy;
 pub mod tasks;
 pub mod voice;
 pub mod webhook;

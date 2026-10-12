@@ -67,6 +67,13 @@ pub trait ObjectStore: Send + Sync {
     fn get(&self, key: String) -> StorageFuture<'_, Vec<u8>>;
     /// Метаданные объекта или `None`, если объекта нет.
     fn head(&self, key: String) -> StorageFuture<'_, Option<ObjectMeta>>;
+    /// Удалить объект по ключу.
+    ///
+    /// Операция **идемпотентна**: отсутствие объекта — не отказ (`Ok(())`).
+    /// Так требует удаление данных по требованию субъекта (P8-T1): повтор задачи
+    /// после сбоя посередине не должен падать на уже удалённом ключе, иначе
+    /// удаление пользователя никогда не завершится.
+    fn delete(&self, key: String) -> StorageFuture<'_, ()>;
 }
 
 /// Хранилище в памяти: испытаниям S3-стенд не нужен.
@@ -79,6 +86,7 @@ pub trait ObjectStore: Send + Sync {
 pub struct InMemoryStore {
     objects: Mutex<HashMap<String, StoredObject>>,
     puts: AtomicU64,
+    deletes: AtomicU64,
     fail_puts: AtomicBool,
 }
 
@@ -98,6 +106,11 @@ impl InMemoryStore {
     /// Сколько объектов записано (включая перезаписи по тому же ключу).
     pub fn puts(&self) -> u64 {
         self.puts.load(Ordering::SeqCst)
+    }
+
+    /// Сколько раз вызывалось удаление (включая удаление отсутствующего ключа).
+    pub fn deletes(&self) -> u64 {
+        self.deletes.load(Ordering::SeqCst)
     }
 
     /// Заставить `put` падать — проверка ветки отказа хранилища.
@@ -154,6 +167,15 @@ impl ObjectStore for InMemoryStore {
                 size_bytes: object.body.len() as u64,
                 content_type: Some(object.content_type.clone()),
             }))
+        })
+    }
+
+    fn delete(&self, key: String) -> StorageFuture<'_, ()> {
+        Box::pin(async move {
+            // Отсутствие ключа — не отказ: удаление идемпотентно (см. трейт).
+            self.lock().remove(&key);
+            self.deletes.fetch_add(1, Ordering::SeqCst);
+            Ok(())
         })
     }
 }

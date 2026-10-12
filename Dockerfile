@@ -43,6 +43,11 @@ COPY Cargo.toml Cargo.lock ./
 COPY src ./src
 # sqlx::migrate! считывает этот каталог на этапе компиляции (build.rs-макро).
 COPY migrations ./migrations
+# Страница политики обработки ПДн вшивается в бинарник (`include_str!` в
+# src/http/routes/privacy.rs) — файл обязан лежать в контексте сборки: без этой
+# строки образ не соберётся (`couldn't read …/web/privacy.html`), тихого
+# пропуска страницы быть не может — `include_str!` требует файл на компиляции.
+COPY web/privacy.html ./web/privacy.html
 
 # Кешируем зависимости отдельным слоем — чтобы при основном
 # `cargo build` (ниже) зависимости уже были в кэше Docker-слоя.
