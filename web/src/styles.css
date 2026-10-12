@@ -299,3 +299,106 @@ h3 {
 a {
   color: var(--link);
 }
+
+/* ── Оболочка и навигация (P7-T3) ─────────────────────────────────────────── */
+
+.shell {
+  display: flex;
+  flex-direction: column;
+  min-height: calc(100vh - 24px);
+}
+
+.shell-body {
+  flex: 1 1 auto;
+}
+
+.tabbar {
+  position: sticky;
+  bottom: 0;
+  display: flex;
+  gap: 4px;
+  margin: 12px -12px -12px;
+  padding: 6px 12px calc(6px + env(safe-area-inset-bottom, 0px));
+  background: var(--bg-secondary);
+  border-top: 1px solid rgba(255, 255, 255, 0.06);
+}
+
+.tab {
+  flex: 1 1 0;
+  padding: 9px 6px;
+  border: 0;
+  border-radius: var(--radius);
+  background: transparent;
+  color: var(--hint);
+  font: inherit;
+  cursor: pointer;
+}
+
+.tab-active {
+  background: rgba(255, 255, 255, 0.08);
+  color: var(--text);
+  font-weight: 600;
+}
+
+/* ── Формы (P7-T3) ────────────────────────────────────────────────────────── */
+
+.field-row {
+  display: flex;
+  gap: var(--gap);
+}
+
+.field-row > .field {
+  flex: 1 1 0;
+}
+
+.field-error {
+  color: var(--danger);
+  font-size: 13px;
+}
+
+.input {
+  width: 100%;
+  padding: 10px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-radius: var(--radius);
+  background: var(--bg-secondary);
+  color: var(--text);
+  font: inherit;
+}
+
+.input-area {
+  resize: vertical;
+}
+
+.button-primary {
+  background: var(--accent);
+  color: var(--accent-text);
+  border-color: transparent;
+}
+
+.button-record {
+  width: 100%;
+  padding: 16px;
+  font-size: 16px;
+}
+
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--gap);
+}
+
+.recorder-timer {
+  margin: 18px 0;
+  font-size: 40px;
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+}
+
+.state-done .state-title {
+  color: var(--accent);
+}
+
+.state-warn {
+  color: var(--danger);
+}
