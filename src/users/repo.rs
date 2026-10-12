@@ -39,6 +39,10 @@ pub struct UserProfile {
     pub first_name: Option<String>,
     /// Момент согласия на обработку ПДн; `None` — согласия нет (403 на `/me`).
     pub consent_at: Option<DateTime<Utc>>,
+    /// Момент согласия на передачу данных за границу (P8-T1): календарный
+    /// провайдер пользователя может быть вне РФ, и закон требует фиксировать
+    /// такое согласие отдельно от основного.
+    pub cross_border_consent_at: Option<DateTime<Utc>>,
     /// Смещение дефолтного напоминания в минутах (0..=10080).
     pub reminder_offset_min: i32,
     /// Включены ли уведомления.
@@ -53,6 +57,7 @@ impl UserProfile {
             tg_user_id: row.try_get("tg_user_id")?,
             first_name: row.try_get("first_name")?,
             consent_at: row.try_get("consent_at")?,
+            cross_border_consent_at: row.try_get("cross_border_consent_at")?,
             reminder_offset_min: row.try_get("reminder_offset_min")?,
             notify_enabled: row.try_get("notify_enabled")?,
         })
@@ -88,7 +93,7 @@ pub async fn ensure_user(pool: &PgPool, tg_user_id: i64) -> Result<UserProfile, 
 /// `AppError::Database` — сбой запроса.
 pub async fn get_user(pool: &PgPool, tg_user_id: i64) -> Result<Option<UserProfile>, AppError> {
     let row = sqlx::query(
-        "SELECT id, tg_user_id, first_name, consent_at, reminder_offset_min, notify_enabled \
+        "SELECT id, tg_user_id, first_name, consent_at, cross_border_consent_at, reminder_offset_min, notify_enabled \
          FROM users WHERE tg_user_id = $1",
     )
     .bind(tg_user_id)
@@ -104,14 +109,23 @@ pub async fn get_user(pool: &PgPool, tg_user_id: i64) -> Result<Option<UserProfi
 /// (`COALESCE(consent_at, now())`), а `/start` после него показывает ту же дату —
 /// иначе «согласие от сегодня» переписывало бы историю при каждом нажатии.
 ///
+/// Вместе с основным согласием ставится отметка о передаче данных за границу
+/// (`cross_border_consent_at`, P8-T1): текст запроса согласия и страница политики
+/// (`/privacy-policy`) прямо говорят, что события задач уходят на сервер
+/// календаря, который может быть вне РФ. Закон требует **отдельной фиксации**
+/// такого согласия — она отдельная по хранению и проверкам, а не по действию
+/// пользователя: спрашивать дважды об одном и том же значит плодить кнопки.
+///
 /// # Ошибки
 /// `AppError::Database` — сбой запроса; `AppError::NotFound` — записи нет
 /// (вызывающий обязан сначала выполнить [`ensure_user`]).
 pub async fn grant_consent(pool: &PgPool, tg_user_id: i64) -> Result<UserProfile, AppError> {
     let row = sqlx::query(
-        "UPDATE users SET consent_at = COALESCE(consent_at, now()), updated_at = now() \
+        "UPDATE users SET consent_at = COALESCE(consent_at, now()), \
+         cross_border_consent_at = COALESCE(cross_border_consent_at, now()), \
+         updated_at = now() \
          WHERE tg_user_id = $1 \
-         RETURNING id, tg_user_id, first_name, consent_at, reminder_offset_min, notify_enabled",
+         RETURNING id, tg_user_id, first_name, consent_at, cross_border_consent_at, reminder_offset_min, notify_enabled",
     )
     .bind(tg_user_id)
     .fetch_optional(pool)
@@ -138,7 +152,7 @@ pub async fn update_settings(
         "UPDATE users SET reminder_offset_min = COALESCE($2, reminder_offset_min), \
          notify_enabled = COALESCE($3, notify_enabled), updated_at = now() \
          WHERE tg_user_id = $1 \
-         RETURNING id, tg_user_id, first_name, consent_at, reminder_offset_min, notify_enabled",
+         RETURNING id, tg_user_id, first_name, consent_at, cross_border_consent_at, reminder_offset_min, notify_enabled",
     )
     .bind(tg_user_id)
     .bind(reminder_offset_min)
@@ -162,6 +176,7 @@ mod tests {
             tg_user_id: 42,
             first_name: None,
             consent_at: None,
+            cross_border_consent_at: None,
             reminder_offset_min: DEFAULT_REMINDER_OFFSET_MIN,
             notify_enabled: true,
         }
@@ -175,6 +190,7 @@ mod tests {
             "tgUserId",
             "firstName",
             "consentAt",
+            "crossBorderConsentAt",
             "reminderOffsetMin",
             "notifyEnabled",
         ] {

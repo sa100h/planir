@@ -31,6 +31,7 @@ use plannir::calendar::sync::{
 use plannir::config::Config;
 use plannir::db::{self, PoolConfig};
 use plannir::jobs::worker::{Handlers, RunConfig, run};
+use plannir::privacy::{DELETION_JOB_KIND, DeletionHandler, RETENTION_JOB_KIND, RetentionHandler};
 use plannir::reminders::REMINDER_JOB_KIND;
 use plannir::reminders::dispatch::{
     DEPTH_ALERT_THRESHOLD, DEPTH_TICK_SECS, ReminderDispatchHandler, check_depth,
@@ -74,7 +75,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
         Arc::new(VoiceProcessHandler::new(
             pool.clone(),
             config.clone(),
-            store,
+            store.clone(),
             sender,
         )),
     );
@@ -107,10 +108,33 @@ async fn main() -> Result<(), Box<dyn Error>> {
         REMINDER_JOB_KIND,
         Arc::new(ReminderDispatchHandler::new(pool.clone(), dispatch_sender)),
     );
+    // P8-T1: удаление данных по требованию субъекта (152-ФЗ). Хранилище то же,
+    // что у приёма аудио: без него задача удаления не выполнится (временный
+    // отказ), потому что удалять объекты нечем.
+    handlers.register(
+        DELETION_JOB_KIND,
+        Arc::new(DeletionHandler::new(pool.clone(), store.clone())),
+    );
+    // P8-T1: ретеншн — аудио 7 суток, следы очереди 7 суток, аудит 90 суток.
+    handlers.register(
+        RETENTION_JOB_KIND,
+        Arc::new(RetentionHandler::new(pool.clone(), store)),
+    );
     if handlers.is_empty() {
         tracing::warn!(
             "jobs: обработчики не зарегистрированы — очередь ждёт их появления, задачи не берутся"
         );
+    }
+
+    // P8-T1: первый проход ретеншна на сегодня. Ключ идемпотентности — сутки
+    // UTC, поэтому перезапуск воркера второй строки не создаёт, а после
+    // успешного прохода следующий ставит сам обработчик (+24 часа). Ждать
+    // внешнего планировщика (cron/systemd timer) не нужно: расписание живёт в
+    // очереди, и оно переживает перезапуск процесса.
+    match plannir::privacy::schedule_retention(&pool, chrono::Utc::now()).await {
+        Ok(Some(id)) => tracing::info!(job_id = id, "jobs: проход ретеншна поставлен"),
+        Ok(None) => tracing::info!("jobs: проход ретеншна на сегодня уже поставлен"),
+        Err(err) => tracing::warn!(error = %err, "jobs: проход ретеншна не поставлен"),
     }
 
     // P5-T5c: плановое выравнивание. Подключение, по которому сутки не было
