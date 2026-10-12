@@ -31,6 +31,10 @@ use plannir::calendar::sync::{
 use plannir::config::Config;
 use plannir::db::{self, PoolConfig};
 use plannir::jobs::worker::{Handlers, RunConfig, run};
+use plannir::reminders::REMINDER_JOB_KIND;
+use plannir::reminders::dispatch::{
+    DEPTH_ALERT_THRESHOLD, DEPTH_TICK_SECS, ReminderDispatchHandler, check_depth,
+};
 use plannir::shutdown::{self, Shutdown};
 use plannir::storage;
 use plannir::telemetry;
@@ -57,6 +61,12 @@ async fn main() -> Result<(), Box<dyn Error>> {
     let alert: Option<Arc<dyn NotifyAlert>> = sender
         .clone()
         .map(|sender| Arc::new(BotAlert { sender }) as Arc<dyn NotifyAlert>);
+
+    // P6-T1b: отправка напоминаний забирает очередь отправки себе, а алерт о
+    // глубине очереди идёт тем же каналом, что у синхронизации (P5-T5c) — оба
+    // клонируем до того, как очередь уйдёт обработчику голосовых.
+    let dispatch_sender = sender.clone();
+    let depth_alert = alert.clone();
 
     let mut handlers = Handlers::new();
     handlers.register(
@@ -90,6 +100,13 @@ async fn main() -> Result<(), Box<dyn Error>> {
             keyring_from_env(),
         )),
     );
+    // P6-T1b: напоминание — обычный обработчик вида `reminder.send`. Повторная
+    // проверка задачи (удалена/завершена/уведомления выключены), джиттер и
+    // перевод отказа отправки в ретраи — его забота (см. reminders::dispatch).
+    handlers.register(
+        REMINDER_JOB_KIND,
+        Arc::new(ReminderDispatchHandler::new(pool.clone(), dispatch_sender)),
+    );
     if handlers.is_empty() {
         tracing::warn!(
             "jobs: обработчики не зарегистрированы — очередь ждёт их появления, задачи не берутся"
@@ -116,6 +133,41 @@ async fn main() -> Result<(), Box<dyn Error>> {
                 }
             }
             tokio::time::sleep(Duration::from_secs(REALIGN_TICK_SECS)).await;
+        }
+    });
+
+    // P6-T1b: глубина очереди напоминаний. Метрика — строка лога (сборщика
+    // метрик в проекте нет), алерт при переполнении — очередь отправки бота
+    // оператору; если `ADMIN_TG_ID` не задан, остаётся предупреждение в логе.
+    let depth_pool = pool.clone();
+    let depth_shutdown = shutdown.clone();
+    let operator_tg_id = config.admin_tg_id;
+    tokio::spawn(async move {
+        loop {
+            if depth_shutdown.is_stopping() {
+                break;
+            }
+            match check_depth(
+                &depth_pool,
+                depth_alert.as_deref(),
+                operator_tg_id,
+                DEPTH_ALERT_THRESHOLD,
+            )
+            .await
+            {
+                Ok(report) if report.alerted => {
+                    tracing::warn!(
+                        depth = report.depth,
+                        threshold = DEPTH_ALERT_THRESHOLD,
+                        "jobs: очередь напоминаний переполнена"
+                    );
+                }
+                Ok(_) => {}
+                Err(err) => {
+                    tracing::warn!(error = %err, "jobs: глубина очереди напоминаний не измерена");
+                }
+            }
+            tokio::time::sleep(Duration::from_secs(DEPTH_TICK_SECS)).await;
         }
     });
 
