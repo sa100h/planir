@@ -1,0 +1,154 @@
+name: Security
+
+# P8-T3 · безопасность и нагрузка (ТЗ §6.2, §12).
+#
+# Две группы проверок:
+#   * быстрые (на push и pull_request): секреты и ПДн в коде/бандле, скан образа
+#     trivy, проверка «в образе живой сервер»;
+#   * тяжёлая (только кнопкой «Run workflow»): живой стенд + k6-нагрузка 500 RPS
+#     с порогом p95 и приёмочное восстановление из бэкапа
+#     (`scripts/restore_drill.sh`).
+#
+# Почему нагрузка и drill — не на каждый push: обе поднимают контейнеры БД и
+# Redis, собирают release-бинарь и прогоняют десятки тысяч запросов; в общем
+# прогоне это оплачивается временем раннера на каждый коммит.
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: security-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  RUST_LOG: info
+
+jobs:
+  # ── Секреты и ПДн: статические проверки ────────────────────────────
+  static:
+    name: Секреты и ПДн
+    runs-on: [self-hosted, linux, x64]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Форма токена бота в коде
+        run: |
+          # Ищем структуру токена (<цифры>:<base64url>), а не слово «initData».
+          if grep -rnE '[0-9]{6,10}:[A-Za-z0-9_-]{30,}' \
+               src/ web/src/ web/index.html web/package.json; then
+            echo "найден секрет, похожий на токен бота"
+            exit 1
+          fi
+          echo "секретов в коде нет"
+      - name: ПДн в бандле Mini App
+        run: |
+          # Сырые идентификаторы и тексты не должны попадать в статику;
+          # фикстуры испытаний живут в tests/ и сюда не входят.
+          if grep -rnE 'tg_user_id="?[0-9]{5,}|chat_id="?[0-9]{5,}' web/src web/index.html; then
+            echo "в бандле Mini App найден сырой идентификатор Telegram"
+            exit 1
+          fi
+          echo "сырых идентификаторов в бандле нет"
+
+  # ── Образ: trivy + «в образе живой сервер» ─────────────────────────
+  image:
+    name: Скан образа и живость бинарника
+    runs-on: [self-hosted, linux, x64]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Собрать образ
+        run: podman build -t plansrv:ci --file Dockerfile .
+      - name: В образе именно сервер, а не заглушка cargo-chef
+        run: |
+          # В P8-T2 выяснилось, что образ мог содержать заглушку 437 КБ вместо
+          # сервера 30 МБ: молчаливый образ-обманка опаснее упавшей сборки,
+          # поэтому версия и размер проверяются явно.
+          out=$(podman run --rm --entrypoint /bin/sh plansrv:ci -c '/app/server --version')
+          size=$(podman run --rm --entrypoint /bin/sh plansrv:ci -c 'stat -c%s /app/server')
+          echo "server --version: ${out}"
+          echo "размер: ${size} байт"
+          case "${out}" in
+            plannir*) ;;
+            *) echo "в образе не сервер (ожидалось plannir …)"; exit 1 ;;
+          esac
+          case "${out}" in
+            *0.0.1*) echo "в образе версия из манифеста рецепта — заглушка"; exit 1 ;;
+          esac
+          test "${size}" -gt 5000000 || { echo "бинарник подозрительно мал"; exit 1; }
+      - name: trivy по критичным уязвимостям
+        run: |
+          # Без podman-сокета trivy читает образ из архива.
+          podman save --format docker-archive -o /tmp/plansrv-ci.tar plansrv:ci
+          trivy image --input /tmp/plansrv-ci.tar --scanners vuln \
+            --severity CRITICAL --exit-code 1 --no-progress
+          echo "критичных уязвимостей нет; принятый риск по HIGH — deploy/accepted-risk.md"
+      - name: Отчёт по HIGH (не блокирует)
+        if: always()
+        run: |
+          podman save --format docker-archive -o /tmp/plansrv-ci-hi.tar plansrv:ci
+          trivy image --input /tmp/plansrv-ci-hi.tar --scanners vuln \
+            --severity HIGH --no-progress --format table | tee trivy-high.txt
+          echo "строк с HIGH: $(grep -cE 'CVE-[0-9]{4}-[0-9]+' trivy-high.txt || true)"
+
+  # ── Живой стенд: нагрузка 500 RPS и восстановление из бэкапа ───────
+  load:
+    name: Стенд, k6 500 RPS, restore drill
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: [self-hosted, linux, x64]
+    env:
+      DB_CONTAINER: ci-planner-db
+      REDIS_CONTAINER: ci-planner-redis
+      # Отдельные порты и база: не мешать локальному стенду на том же хосте.
+      DATABASE_URL: postgres://planner:planner@127.0.0.1:15432/planner
+      REDIS_URL: redis://127.0.0.1:16379/5
+      BIND_ADDR: 127.0.0.1:18081
+      TELEGRAM_BOT_TOKEN: "123456:TEST-FIXTURE-TOKEN"
+      WEBHOOK_PATH_TOKEN: "0123456789ab"
+      WEBHOOK_SECRET_TOKEN: "ci-webhook-secret"
+      PII_SALT: "ci-salt"
+    steps:
+      - uses: actions/checkout@v4
+      - name: Поднять БД и Redis стенда
+        run: |
+          podman rm -f "${DB_CONTAINER}" "${REDIS_CONTAINER}" || true
+          podman run -d --name "${REDIS_CONTAINER}" -p 16379:6379 redis:7-alpine
+          podman run -d --name "${DB_CONTAINER}" -p 15432:5432 \
+            -e POSTGRES_USER=planner -e POSTGRES_PASSWORD=planner -e POSTGRES_DB=planner \
+            postgres:18
+          for _ in $(seq 1 30); do
+            pg_isready -h 127.0.0.1 -p 15432 -U planner && break
+            sleep 2
+          done
+      - name: Сборка release и сид данных
+        run: |
+          cargo build --release --locked
+          ./target/release/seed --users 20 --tasks-per-user 200 --no-explain
+      - name: Поднять сервер стенда
+        run: |
+          ./target/release/server > /tmp/ci-stand.log 2>&1 &
+          for _ in $(seq 1 30); do
+            if curl -fsS "${BIND_ADDR}/healthz" >/dev/null 2>&1; then break; fi
+            sleep 2
+          done
+          curl -fsS "${BIND_ADDR}/healthz"
+      - name: Фикстуры initData
+        run: python3 tests/load/gen_initdata.py --users 20 --out /tmp/load-initdata.json
+      - name: Проверки периметра
+        run: k6 run -e BASE_URL="http://${BIND_ADDR}" -e WEBHOOK_SECRET="${WEBHOOK_SECRET_TOKEN}" tests/load/checks.js
+      - name: Нагрузка 500 RPS (порог p95 < 1 c внутри сценария)
+        run: |
+          k6 run -e BASE_URL="http://${BIND_ADDR}" -e PROFILE=target -e TARGET_RATE=500 \
+            -e TARGET_HOLD=60s --summary-export /tmp/k6-summary.json tests/load/load.js
+      - name: Приём вебхука
+        run: |
+          k6 run -e BASE_URL="http://${BIND_ADDR}" -e WEBHOOK_SECRET="${WEBHOOK_SECRET_TOKEN}" \
+            -e WEBHOOK_PATH="/webhook/${WEBHOOK_PATH_TOKEN}" -e RATE=50 -e HOLD=20s \
+            tests/load/webhook.js
+      - name: Восстановление из бэкапа
+        run: bash scripts/restore_drill.sh --source "${DATABASE_URL}" --log /tmp/ci-drill.log
+      - name: Убрать стенд
+        if: always()
+        run: |
+          podman rm -f "${DB_CONTAINER}" "${REDIS_CONTAINER}" || true
+          pkill -f 'target/release/server' || true
