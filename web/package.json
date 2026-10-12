@@ -1,0 +1,21 @@
+{
+  "name": "plannir-miniapp",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Mini App «Планир»: каркас и API-клиент (P7-T1)",
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "preview": "vite preview"
+  },
+  "dependencies": {
+    "@tma.js/sdk": "3.3.0"
+  },
+  "devDependencies": {
+    "vite": "8.3.4"
+  }
+}

@@ -122,6 +122,59 @@ jobs:
           cargo deny --version
           cargo deny check
 
+  # Mini App (P7-T1): сборка статики на том же self-hosted раннере. Node и npm
+  # стоят на хосте (node 26 / npm 11), поэтому `setup-node` не используется — он
+  # тянул бы загрузку из интернета на каждый прогон. `npm ci` идёт по lock-файлу
+  # и берёт пакеты из кеша `~/.npm`, так что джоба занимает десятки секунд.
+  web:
+    name: web
+    runs-on: [self-hosted, linux]
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Версии инструментов
+        run: node --version && npm --version
+      - name: Установить зависимости по lock-файлу
+        working-directory: web
+        run: npm ci --prefer-offline --no-fund --no-audit
+      - name: Сборка статики Mini App
+        working-directory: web
+        run: npm run build
+      # Проверки статики: без них «сборка проходит» ничего не говорит о CSP.
+      - name: Статика без инлайновых скриптов и dev-ветки
+        working-directory: web
+        run: |
+          node -e '
+            const fs = require("node:fs");
+            const html = fs.readFileSync("dist/index.html", "utf8");
+            const inline = (html.match(/<script(?![^>]*\bsrc=)/g) ?? []).length;
+            if (inline !== 0) {
+              console.error("в index.html инлайновых <script>: " + inline + " (CSP запрещает инлайн)");
+              process.exit(1);
+            }
+            const files = fs.readdirSync("dist/assets").filter((f) => f.endsWith(".js"));
+            const text = files.map((f) => fs.readFileSync("dist/assets/" + f, "utf8")).join("\n");
+            const forbidden = ["mockTelegramEnv", "devInitDataFromLocation", "initData="];
+            for (const needle of forbidden) {
+              if (text.includes(needle)) {
+                console.error("в статике остался след dev-ветки: " + needle);
+                process.exit(1);
+              }
+            }
+            console.log("статика чистая: " + files.length + " бандл(ов), " + text.length + " байт");
+          '
+      # Требование декомпозиции: в коде нет секретов. Проверяем форму токена бота
+      # (`<digits>:<base64url>`), а не слово «initData»: имя заголовка и параметра
+      # в коде как раз должны быть.
+      - name: Секретов (токен бота) в коде нет
+        run: |
+          if grep -rnE '[0-9]{6,10}:[A-Za-z0-9_-]{30,}' \
+               src/ web/src/ web/index.html web/CSP.md web/vite.config.js web/package.json; then
+            echo "найден секрет, похожий на токен бота"
+            exit 1
+          fi
+          echo "секретов не найдено"
+
   build-release:
     name: build-release
     runs-on: [self-hosted, linux]
@@ -157,16 +210,28 @@ jobs:
       # не скачиваются, проверяется только разбор файла.
       - name: Проверить конфигурацию стенда (podman-compose config)
         run: podman-compose -f deploy/compose.yaml config -q
-      # Сборка образа **с кэшем слоёв** (без `--no-cache`). Замерено на карте
-      # P6-T1b: с `--no-cache` джоба шла 5.5–5.6 минуты и добавляла ~5.2 ГБ
-      # (3.43 + 1.74 + 0.08) слоёв на каждый прогон, то есть заново ставила
-      # cargo-chef и пересобирала все зависимости — при том что Dockerfile ради
-      # этого кэша и написан (stage `chef` + `cargo chef cook`). Кэш слоёв — он же
-      # и главный смысл self-hosted раннера; `time` ниже печатает длительность,
-      # чтобы это было видно в логе.
+      # Сборка образа **с кэшем слоёв** (без `--no-cache`) — карта P6-T1b: с
+      # `--no-cache` джоба шла 5.5–5.6 минуты и добавляла ~5.2 ГБ слоёв за прогон.
+      # Карта P7-T1 показала обратную сторону: если кэш слоёв пропал (например
+      # его снёс `podman image prune -f`), сборка идёт **вхолодную** — замерено
+      # 4:47 и ~9 ГБ слоёв, и на этой ноде (диск 77 ГБ, свободно 5–9 ГБ) она
+      # падает с `no space left on device` ещё до конца шага `cargo chef cook`.
+      # Поэтому: сначала пробуем как есть (тёплая сборка — 8 с и ~0 ГБ), а при
+      # отказе один раз освобождаем место (`prune` висячих слоёв) и повторяем.
+      # Молча пропустить сборку нельзя — «пропуск неотличим от успеха».
       - name: Build plansrv image (no push, podman)
         if: steps.dockerfile.outputs.exists == 'yes'
         run: |
           df -h /home | tail -1
-          time podman build -t plansrv:ci . --file Dockerfile
+          podman system df || true
+          start=$(date +%s)
+          if podman build -t plansrv:ci . --file Dockerfile; then
+            echo "сборка прошла за $(( $(date +%s) - start )) с (кэш слоёв тёплый)"
+          else
+            echo "сборка не прошла — освобождаю висячие слои podman и повторяю один раз"
+            podman image prune -f || true
+            df -h /home | tail -1
+            podman build -t plansrv:ci . --file Dockerfile
+            echo "повторная (холодная) сборка прошла за $(( $(date +%s) - start )) с"
+          fi
           df -h /home | tail -1
