@@ -52,20 +52,27 @@ jobs:
           echo "сырых идентификаторов в бандле нет"
 
   # ── Образ: trivy + «в образе живой сервер» ─────────────────────────
+  # Свой тег, а не `plansrv:ci`: этот образ собирает и джоба `stand` в ci.yml,
+  # а два прогона на push идут параллельно на одном раннере — две сборки одного
+  # тега конфликтуют (сборка `stand` умеет на отказе делать `podman image prune`,
+  # и скан теряет слои прямо во время `podman save`; прогон #156 на main упал
+  # именно на шаге trivy, тогда как тот же шаг вручную проходит).
   image:
     name: Скан образа и живость бинарника
     runs-on: [self-hosted, linux, x64]
+    env:
+      IMAGE: plansrv:sec
     steps:
       - uses: actions/checkout@v4
       - name: Собрать образ
-        run: podman build -t plansrv:ci --file Dockerfile .
+        run: podman build -t "${IMAGE}" --file Dockerfile .
       - name: В образе именно сервер, а не заглушка cargo-chef
         run: |
           # В P8-T2 выяснилось, что образ мог содержать заглушку 437 КБ вместо
           # сервера 30 МБ: молчаливый образ-обманка опаснее упавшей сборки,
           # поэтому версия и размер проверяются явно.
-          out=$(podman run --rm --entrypoint /bin/sh plansrv:ci -c '/app/server --version')
-          size=$(podman run --rm --entrypoint /bin/sh plansrv:ci -c 'stat -c%s /app/server')
+          out=$(podman run --rm --entrypoint /bin/sh "${IMAGE}" -c '/app/server --version')
+          size=$(podman run --rm --entrypoint /bin/sh "${IMAGE}" -c 'stat -c%s /app/server')
           echo "server --version: ${out}"
           echo "размер: ${size} байт"
           case "${out}" in
@@ -79,15 +86,15 @@ jobs:
       - name: trivy по критичным уязвимостям
         run: |
           # Без podman-сокета trivy читает образ из архива.
-          podman save --format docker-archive -o /tmp/plansrv-ci.tar plansrv:ci
-          trivy image --input /tmp/plansrv-ci.tar --scanners vuln \
+          podman save --format docker-archive -o /tmp/plansrv-sec.tar "${IMAGE}"
+          trivy image --input /tmp/plansrv-sec.tar --scanners vuln \
             --severity CRITICAL --exit-code 1 --no-progress
           echo "критичных уязвимостей нет; принятый риск по HIGH — deploy/accepted-risk.md"
       - name: Отчёт по HIGH (не блокирует)
         if: always()
         run: |
-          podman save --format docker-archive -o /tmp/plansrv-ci-hi.tar plansrv:ci
-          trivy image --input /tmp/plansrv-ci-hi.tar --scanners vuln \
+          podman save --format docker-archive -o /tmp/plansrv-sec-hi.tar "${IMAGE}"
+          trivy image --input /tmp/plansrv-sec-hi.tar --scanners vuln \
             --severity HIGH --no-progress --format table | tee trivy-high.txt
           echo "строк с HIGH: $(grep -cE 'CVE-[0-9]{4}-[0-9]+' trivy-high.txt || true)"
 
