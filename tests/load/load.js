@@ -1,78 +1,165 @@
-// Нагрузочное испытание «Планир» (P8-T3, AC1: p95 < 300 мс на 500 RPS).
+// Нагрузочное испытание «Планир» (P8-T3, шаги 2 и 4 карты).
 //
-// Двухфазный вертикальный тест: ramp-up до 500 RPS, затем держим 500 RPS в
-// течение минуты. Метрика — p95 времени ответа `/login`.
+// Что измеряем и почему именно так:
+//   * «500 RPS» из ТЗ — это скорость запросов, а не число виртуальных
+//     пользователей. Поэтому основная цель — сценарий `target` на
+//     `constant-arrival-rate` ровно 500 запросов/с: он и проверяет AC
+//     «p95 < 1 c при 500 RPS»;
+//   * сценарий `ramp` поднимает нагрузку постепенно и нужен, чтобы назвать
+//     фактический потолок машины (где именно упираемся), если 500 RPS не
+//     достигаются.
 //
-// redis-механика: hangfire-паттерны с использованием Redis требуют запущенного
-// сервера. Redis в CI поднимается отдельной джобой, а `redis-cli` недоступен —
-// поэтому, пока `redis_present != 'skip'`, все hangfire-запросы идут на
-// приложение (которое при отсутствии redis-сервера принимает запросы и
-// возвращает заглушку), иначе они пропускаются.
+// Запросы идут по реальным маршрутам приложения с подписанным `initData`
+// (заголовок `x-telegram-init-data`): фикстуры готовит
+// `tests/load/gen_initdata.py`. Пользователи — сидированные (`tg_user_id`
+// от -1 до -N), чтобы нагрузка не задевала чужие строки, и распределены по VU.
+//
+// Запуск (стенд поднят, фикстуры сгенерированы):
+//   k6 run -e BASE_URL=http://127.0.0.1:18080 -e PROFILE=both tests/load/load.js
+//   PROFILE=target — только AC-сценарий, PROFILE=ramp — только поиск потолка.
 
 import http from 'k6/http';
-import { check, sleep } from 'k6';
+import { check } from 'k6';
+import { SharedArray } from 'k6/data';
 
-const BASE_URL = (__ENV.BASE_URL || 'http://127.0.0.1:8080').replace(/\/$/, '');
+const BASE_URL = (__ENV.BASE_URL || 'http://127.0.0.1:18080').replace(/\/$/, '');
+const FIXTURES = __ENV.FIXTURES || '/tmp/load-initdata.json';
+const INIT_DATA_HEADER = 'x-telegram-init-data';
+const PROFILE = __ENV.PROFILE || 'both';
 
-export const options = {
-    // Вертикальный ramp-up + hold до 500 VU и удержание минуту. VU растёт
-    // ступенчато, поэтому p95 замеряется в районе целевых 500. rps не
-    // лимитируем — оценка даёт 500 concurrent-запросов, как в ТЗ.
-    stages: [
-        { duration: '30s', target: 50 },
-        { duration: '30s', target: 150 },
-        { duration: '30s', target: 300 },
-        { duration: '30s', target: 500 },
-        { duration: '1m', target: 500 },
-    ],
-};
+// Профиль по умолчанию — AC из ТЗ: p95 < 1 c при 500 RPS.
+const TARGET_RATE = Number(__ENV.TARGET_RATE || 500);
+const TARGET_HOLD = __ENV.TARGET_HOLD || '60s';
+const MAX_VUS = Number(__ENV.MAX_VUS || 400);
 
-// uid — уникальный per-VU идентификатор, чтобы не наезжать на чужие строки
-// сидованных пользователей.
-const uid = (Math.random() + 1).toString(36).slice(2);
+let fixtures;
+try {
+    fixtures = new SharedArray('initdata', () => JSON.parse(open(FIXTURES)).users);
+} catch (e) {
+    throw new Error(`не прочитаны фикстуры ${FIXTURES}: сначала запустите ` +
+        `python3 tests/load/gen_initdata.py (${e})`);
+}
 
-export default async function () {
-    // login — основная точка доступа Mini App API.
-    const res = http.post(`${BASE_URL}/login`, { user: `vu-${uid}` }, {
-        tags: { endpoint: 'login' },
-        timeout: '5s',
+function buildOptions() {
+    const thresholds = {
+        // AC1: p95 < 1 c на целевой нагрузке. Порог висит только на сценарии
+        // `target` — на разгоне p95 заведомо хуже, и это не отказ.
+        'http_req_duration{scenario:target}': ['p(95)<1000'],
+        'http_req_failed{scenario:target}': ['rate<0.01'],
+        checks: ['rate>0.99'],
+    };
+    const scenarios = {};
+    if (PROFILE === 'both' || PROFILE === 'target') {
+        scenarios.target = {
+            executor: 'constant-arrival-rate',
+            rate: TARGET_RATE,
+            timeUnit: '1s',
+            duration: TARGET_HOLD,
+            preAllocatedVUs: Math.min(200, MAX_VUS),
+            maxVUs: MAX_VUS,
+            exec: 'apiFlow',
+        };
+    }
+    if (PROFILE === 'both' || PROFILE === 'ramp') {
+        scenarios.ramp = {
+            executor: 'ramping-arrival-rate',
+            startRate: 50,
+            timeUnit: '1s',
+            preAllocatedVUs: 100,
+            maxVUs: MAX_VUS,
+            // Разгон до заявленных целей (RAMP_TARGETS=1000,2000,3000):
+            // если 500 RPS держатся с запасом, видно, где начинается
+            // деградация, и это и есть потолок машины.
+            stages: (__ENV.RAMP_TARGETS || '200,500,800').split(',').map((target) => ({
+                target: Number(target.trim()),
+                duration: __ENV.RAMP_STEP || '30s',
+            })),
+            startTime: PROFILE === 'both' ? TARGET_HOLD : '0s',
+            exec: 'apiFlow',
+        };
+    }
+    return {
+        scenarios,
+        thresholds,
+        discardResponseBodies: false,
+        summaryTrendStats: ['avg', 'min', 'med', 'p(90)', 'p(95)', 'p(99)', 'max'],
+        tags: { suite: 'p8-t3-load' },
+    };
+}
+
+export const options = buildOptions();
+
+/** Пара «пользователь — подписанный initData» для текущего VU. */
+function currentUser() {
+    const index = (__VU * 7 + __ITER) % fixtures.length;
+    return fixtures[index];
+}
+
+/**
+ * Один проход: профиль пользователя и список его задач — два самых частых
+ * чтения Mini App. Обновление профиля (`PUT /api/v1/me`) не дёргаем: это
+ * запись, и на 500 RPS она бы упёрлась в блокировки строк, а не в HTTP-слой.
+ */
+export function apiFlow() {
+    const user = currentUser();
+    const headers = { [INIT_DATA_HEADER]: user.init_data };
+
+    const me = http.get(`${BASE_URL}/api/v1/me`, {
+        headers,
+        tags: { endpoint: 'me' },
+        timeout: '10s',
     });
-
-    check(res, {
-        'status 2xx': (r) => r.status >= 200 && r.status < 300,
-        'json has session_id': (r) => {
-            if (!r.body) {
-                return false;
-            }
+    check(me, {
+        'me: 200': (r) => r.status === 200,
+        'me: тот же пользователь': (r) => {
             try {
-                return typeof JSON.parse(r.body).session_id === 'string';
+                return r.json('tgUserId') === user.tg_user_id;
             } catch (e) {
                 return false;
             }
         },
-        'no ACAO on api': (r) => {
-            const headers = r.headers || {};
-            return !headers['Access-Control-Allow-Origin'];
+    });
+
+    const tasks = http.get(`${BASE_URL}/api/v1/tasks?limit=20`, {
+        headers,
+        tags: { endpoint: 'tasks' },
+        timeout: '10s',
+    });
+    check(tasks, {
+        'tasks: 200': (r) => r.status === 200,
+        'tasks: непустой список': (r) => {
+            try {
+                return Array.isArray(r.json('tasks')) && r.json('tasks').length > 0;
+            } catch (e) {
+                return false;
+            }
         },
     });
-
-    // Hangfire-паттерн (только если redis не skip).
-    // eslint-disable-next-line no-await-in-loop
-    const ping = await http.post(`${BASE_URL}/wake/ping`, { vuid: uid }, {
-        tags: { fire: 'hangfire' },
-        timeout: '5s',
-    });
-    check(ping, { 'hangfire ping 2xx': (r) => r.status >= 200 && r.status < 300 });
-
-    sleep(0.5);
 }
 
-// ── Метрики: p95, reject-policy, summary ──────────────────────────
-// Целевая метрика: p95 < 300ms на 500 RPS.
+/** Публичный health — дешёвый запрос, чтобы видеть потолок самого HTTP-слоя. */
+export function healthFlow() {
+    const res = http.get(`${BASE_URL}/healthz`, { tags: { endpoint: 'healthz' }, timeout: '5s' });
+    check(res, { 'healthz: 200': (r) => r.status === 200 });
+}
+
 export function handleSummary(data) {
-    const p95 = data.metrics && data.metrics['http_req_duration_pct95'];
-    const p95Value = p95 && p95.values ? p95.values.p95 : null;
+    const pick = (metric, stat) => {
+        const m = data.metrics[metric];
+        return m && m.values ? m.values[stat] : undefined;
+    };
+    const fmt = (value, digits = 0) => (value === undefined ? 'n/a' : Number(value).toFixed(digits));
+    const lines = [];
+    lines.push('── нагрузка (P8-T3) ─────────────────────────────');
+    lines.push(`сценарий ${PROFILE}, железо: ${__ENV.CPU_NOTE || 'локальный стенд'}`);
+    lines.push(`http_reqs: ${fmt(pick('http_reqs', 'count'))} всего, ` +
+        `${fmt(pick('http_reqs', 'rate'), 1)} зап/с в среднем`);
+    lines.push(`p95: ${fmt(pick('http_req_duration', 'p(95)'))} мс, ` +
+        `p99: ${fmt(pick('http_req_duration', 'p(99)'))} мс, ` +
+        `медиана: ${fmt(pick('http_req_duration', 'med'))} мс`);
+    lines.push(`ошибок запросов: ${fmt((pick('http_req_failed', 'rate') || 0) * 100, 2)}%`);
+    lines.push(`проверок пройдено: ${fmt((pick('checks', 'rate') || 0) * 100, 2)}%`);
     // eslint-disable-next-line no-console
-    console.log(`LOAD: p95 = ${p95Value ? p95Value.toFixed(0) : 'n/a'}ms @ 500 RPS`);
-    return { 'stdout': '' };
+    console.log(lines.join('\n'));
+    return {};
 }
