@@ -115,6 +115,13 @@ pub struct RunConfig {
     pub idle: Duration,
     /// Верхняя граница случайной добавки к паузе (разводит несколько воркеров).
     pub idle_jitter: Duration,
+    /// Виды задач, которые берёт этот воркер; пусто — все (как в проде).
+    ///
+    /// Нужен испытаниям: таблица `jobs` общая на весь прогон
+    /// `cargo test --workspace`, и тик без фильтра забрал бы строки соседних
+    /// наборов, а неизвестный вид помечается `failed` (`run_once`) — чужая задача
+    /// была бы испорчена.
+    pub kinds: Vec<String>,
 }
 
 impl Default for RunConfig {
@@ -125,6 +132,7 @@ impl Default for RunConfig {
             heartbeat: Duration::from_secs(20),
             idle: Duration::from_secs(1),
             idle_jitter: Duration::from_millis(250),
+            kinds: Vec::new(),
         }
     }
 }
@@ -154,7 +162,7 @@ pub async fn run_once(
         return Ok(0);
     }
 
-    let jobs = queue::claim(pool, config.batch, config.lease).await?;
+    let jobs = queue::claim_kinds(pool, &config.kinds, config.batch, config.lease).await?;
     let mut processed = 0;
 
     for job in jobs {
