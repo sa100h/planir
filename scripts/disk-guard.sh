@@ -64,7 +64,7 @@ LOGFILE="${DISK_GUARD_LOG:-/tmp/plannir-disk-guard.log}"
 
 # Корень основного чекаута. Скрипт лежит в scripts/; если мы в worktree
 # (<root>/.worktrees/<id>), основной чекаут — на два уровня выше; если в
-# основном — на один. REPO_ROOT override через окружение.
+# основном — на один. Переопределение — через REPO_ROOT.
 script_dir=$(cd "$(dirname "$0")" && pwd)
 git_dir_rel=$(git -C "$script_dir" rev-parse --git-dir 2>/dev/null || true)
 if [[ "${git_dir_rel:-}" == *worktrees* ]]; then
@@ -72,9 +72,7 @@ if [[ "${git_dir_rel:-}" == *worktrees* ]]; then
 else
     REPO_ROOT="$(dirname "$script_dir")"
 fi
-[[ -n "${REPO_ROOT:-}" && "${REPO_ROOT_OVERRIDE:-}" ]] && REPO_ROOT="$REPO_ROOT_OVERRIDE"
 REPO_ROOT="${REPO_ROOT_OVERRIDE:-$REPO_ROOT}"
-# нормализация: убираем хвостовой /
 REPO_ROOT="${REPO_ROOT%/}"
 
 # Каталог сборки: общий с основным чекаутом, если переменная задана.
