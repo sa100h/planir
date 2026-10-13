@@ -93,11 +93,19 @@ build_running_reasons() {
     if command -v pgrep >/dev/null 2>&1; then
         if pgrep -x cargo >/dev/null 2>&1; then reasons+="cargo идёт; "; fi
         if pgrep -x rustc  >/dev/null 2>&1; then reasons+="rustc идёт; "; fi
-        # self-hosted CI-раннер (защита от самозапуска; облачный GitHub CI не здесь)
+        # self-hosted CI-раннер (защита от самозапуска; облачный GitHub CI не здесь).
+        # Проверять надо именно **задание**, а не слушателя: на этом хосте (13 окт 2026)
+        # `Runner.Listener` живёт постоянно (он зарегистрирован как сервис), поэтому
+        # признак «слушатель есть» ничего не значит и уборку запретил бы навсегда.
+        # Работающее задание поднимает дочерний `Runner.Worker` — по нему и судим.
+        # Имена `runner`/`actions-runner`/`ActionsRunner` оставлены на случай другой
+        # установки раннера (на этом хосте таких процессов нет).
         if pgrep -x runner >/dev/null 2>&1 || \
            pgrep -x actions-runner >/dev/null 2>&1 || \
-           pgrep -x ActionsRunner >/dev/null 2>&1; then
-            reasons+="раннер CI работает; "
+           pgrep -x ActionsRunner >/dev/null 2>&1 || \
+           pgrep -x Runner.Worker >/dev/null 2>&1 || \
+           pgrep -f 'actions-runner/bin/Runner\.Worker' >/dev/null 2>&1; then
+            reasons+="задание CI выполняется; "
         fi
     fi
     # Карта в статусе running на борде planner → воркер может быть посреди сборки.
