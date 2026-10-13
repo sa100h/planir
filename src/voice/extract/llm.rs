@@ -431,7 +431,7 @@ mod tests {
     // — дополнение первичного прогона: поведение на «искренних» ответах модели —
     // Каждый тест ссылается на строку llm.rs, задающую ожидание (таблица — в отчёте).
 
-    /// 1. Липшее неизвестное поле: `LlmFields` без `deny_unknown_fields`
+    /// Случай 1: липшее неизвестное поле — `LlmFields` без `deny_unknown_fields`
     /// (llm.rs:68-69: «неизвестные поля игнорируются») — serde игнорирует `foo`,
     /// разбор проходит, деградации нет.
     #[test]
@@ -444,7 +444,7 @@ mod tests {
         assert!(!extraction.needs_review, "0.9 >= порога 0.8");
     }
 
-    /// 2. Пояснения вокруг объекта БЕЗ markdown-забора: `json_slice` берёт
+    /// Случай 2: пояснения вокруг объекта БЕЗ markdown-забора — `json_slice` берёт
     /// первый `{` и последний `}` (llm.rs:222-227) и вырезает объект из-под текста.
     #[test]
     fn prose_around_json_without_fence_is_extracted() {
@@ -455,7 +455,7 @@ mod tests {
         assert!(!extraction.needs_review, "0.9 >= порога 0.8");
     }
 
-    /// 4. `title` числом: `Option<String>` не примет число — `from_str`
+    /// Случай 4: `title` числом — `Option<String>` не примет число, `from_str`
     /// (llm.rs:211) падает, `?` даёт `None` → деградация.
     #[test]
     fn numeric_title_is_rejected() {
@@ -466,7 +466,7 @@ mod tests {
         );
     }
 
-    /// 5. `confidence` = 1.5: `clamp(0.0, 1.0)` (llm.rs:257) → 1.0;
+    /// Случай 5: `confidence` = 1.5 — `clamp(0.0, 1.0)` (llm.rs:257) → 1.0;
     /// 1.0 >= порога 0.8 → `needs_review == false` (llm.rs:281).
     #[test]
     fn confidence_above_one_is_clamped_down() {
@@ -476,7 +476,7 @@ mod tests {
         assert!(!extraction.needs_review);
     }
 
-    /// 6. `confidence` = -3: `clamp` (llm.rs:257) → 0.0; 0.0 < 0.8 →
+    /// Случай 6: `confidence` = -3 — `clamp` (llm.rs:257) → 0.0; 0.0 < 0.8 →
     /// `needs_review == true` (llm.rs:281).
     #[test]
     fn confidence_below_zero_is_clamped_up_and_flagged() {
@@ -486,7 +486,7 @@ mod tests {
         assert!(extraction.needs_review);
     }
 
-    /// 7. `remind_offset_min`: 0 и отрицательные отфильтрованы (`*minutes > 0`),
+    /// Случай 7: `remind_offset_min` — 0 и отрицательные отфильтрованы (`*minutes > 0`),
     /// слишком большие урезаны `.min(MAX_REMIND_OFFSET_MIN)` (llm.rs:267-270).
     /// Фраза без даты и без «за N минут» — модель не переопределяется парсером.
     #[test]
@@ -509,15 +509,16 @@ mod tests {
         }
     }
 
-    /// 8. Тегов больше `TAGS_MAX_COUNT` (20): `.take(TAGS_MAX_COUNT)` (llm.rs:253)
+    /// Случай 8: тегов больше `TAGS_MAX_COUNT` (20) — `.take(TAGS_MAX_COUNT)` (llm.rs:253)
     /// берёт первые 20, лишние обрезаются ДО `dedup`.
     #[test]
     fn tags_beyond_max_are_truncated_to_first_20() {
         let tags: Vec<String> = (0..25).map(|i| format!("tag{i}")).collect();
-        let body = format!(
+        let content = format!(
             "{{\"title\":\"Задача\",\"tags\":{}}}",
             serde_json::to_string(&tags).expect("сериализация списка тегов")
         );
+        let body = response_with(&content);
         let extraction = parse_llm_response(&body, "задача", &parser()).expect("разбирается");
         assert_eq!(
             extraction.task.tags,
@@ -527,7 +528,7 @@ mod tests {
         assert_eq!(extraction.task.tags.len(), domain::TAGS_MAX_COUNT);
     }
 
-    /// 9. Дубликатные теги: `.dedup()` (llm.rs:255) убирает СОСЕДНИЕ повторы.
+    /// Случай 9: дубликатные теги — `.dedup()` (llm.rs:255) убирает СОСЕДНИЕ повторы.
     /// `["a","a","b"]` → `["a","b"]`.
     #[test]
     fn adjacent_duplicate_tags_are_deduped() {
@@ -536,7 +537,7 @@ mod tests {
         assert_eq!(extraction.task.tags, vec!["a".to_owned(), "b".to_owned()]);
     }
 
-    /// 10. `title` длиннее `TITLE_MAX_LEN` (512): `truncate_chars` (llm.rs:233)
+    /// Случай 10: `title` длиннее `TITLE_MAX_LEN` (512) — `truncate_chars` (llm.rs:233)
     /// режет по СИМВОЛУ (char), не по байту — на кириллице 600 «а» → 512 «а»,
     /// результат НЕ `None` (llm.rs:238: 512 входит в 3..=512).
     #[test]
@@ -549,7 +550,7 @@ mod tests {
         assert_eq!(extraction.task.title.chars().count(), domain::TITLE_MAX_LEN);
     }
 
-    /// 11. `content` из одних пробелов: `json_slice` (llm.rs:217-228) не найдёт
+    /// Случай 11: `content` из одних пробелов — `json_slice` (llm.rs:217-228) не найдёт
     /// `{` → `None` → деградация.
     #[test]
     fn whitespace_only_content_is_rejected() {
@@ -560,7 +561,7 @@ mod tests {
         );
     }
 
-    /// 12. Два объекта подряд: fast-path `json_slice` (llm.rs:219-221) возвращает
+    /// Случай 12: два объекта подряд — fast-path `json_slice` (llm.rs:219-221) возвращает
     /// ЦЕЛОЕ (строка начинается с `{` и заканчивается `}`), но это два
     /// JSON-значения — `from_str` (llm.rs:211) падает на «trailing characters»
     /// → `None`. Фактическое поведение: деградация, а не разбор первого объекта.
