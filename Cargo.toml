@@ -60,3 +60,8 @@ dotenv = "0.15"
 tokio = { version = "1", features = ["test-util"] }
 wiremock = "0.6"
 httpmock = "0.7"
+
+[profile.dev]
+# Замер варианта A: строки и символы остаются (бэктрассы читаемы),
+# переменные и типы не пишутся — это и есть основной объём target/debug.
+debug = "line-tables-only"
