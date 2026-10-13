@@ -222,9 +222,21 @@ fn is_production() -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::{Mutex, MutexGuard, OnceLock};
 
     fn config_from(args: &[&str]) -> Config {
         Config::parse_from(args)
+    }
+
+    /// Одно общее исключение: тесты читают и (в `bind_addr_is_read_from_env`)
+    /// временно пишут переменные окружения `BIND_ADDR`, а `cargo test` гоняет
+    /// их параллельно в одном процессе. Мьютекс сериализует тесты, обращающиеся
+    /// к окружению, чтобы запись не затекла в параллельных читателей.
+    fn locked_env() -> MutexGuard<'static, ()> {
+        static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+        LOCK.get_or_init(Mutex::default)
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
     }
 
     #[test]
@@ -274,6 +286,7 @@ mod tests {
     /// поведение (среда приоритетнее литерала), поэтому здесь пропускаем.
     #[test]
     fn defaults_apply_in_clean_environment() {
+        let _guard = locked_env();
         let shadowed = ["BIND_ADDR", "REDIS_URL", "LOG_FORMAT"]
             .iter()
             .any(|name| std::env::var_os(name).is_some());
@@ -287,6 +300,34 @@ mod tests {
         assert_eq!(config.bind_addr.port(), 8080);
         assert_eq!(config.redis_url.expose(), "redis://127.0.0.1:6379");
         assert_eq!(config.log_format, LogFormat::Json);
+    }
+
+    /// Приёмка карты: переменная `BIND_ADDR` читается и разбирается как
+    /// `SocketAddr` (точный адрес с хостом и портом). До неё `deploy/compose.yaml`
+    /// и `Dockerfile` задавали `PORT`, а код читал `BIND_ADDR` — совпадение
+    /// держалось только на одинаковом дефолте 8080, и запуск с `PORT=8123`
+    /// молча поднимался на 8080 (см. «Находки» в docs/tasks/P7-T1.md). После
+    /// правки единая переменная — `BIND_ADDR`; значение с адресом гарантированно
+    /// попадает в конфиг.
+    #[test]
+    fn bind_addr_is_read_from_env() {
+        let _guard = locked_env();
+        let prev = std::env::var_os("BIND_ADDR");
+        // Непреднамеренная запись сюда не могла затечь в параллельных читателях
+        // (см. locked_env); значения демонстративно с адресом и нестандартным
+        // портом, чтобы проверить разбор, а не дефолт.
+        unsafe { std::env::set_var("BIND_ADDR", "0.0.0.0:8123") };
+        let config = config_from(&["plannir", "--database-url", "postgres://localhost/db"]);
+        assert_eq!(
+            config.bind_addr,
+            SocketAddr::from_str("0.0.0.0:8123").unwrap()
+        );
+        // Восстановление — в самом конце: если assert выше упал, переменная всё
+        // равно вернётся исходной, а _guard отпустит мьютекс при выходе.
+        match prev {
+            Some(v) => unsafe { std::env::set_var("BIND_ADDR", v) },
+            None => unsafe { std::env::remove_var("BIND_ADDR") },
+        }
     }
 
     #[test]
