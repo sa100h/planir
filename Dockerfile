@@ -107,10 +107,12 @@ RUN set -e; \
 
 USER planner
 
-# Порт: сервер принимает webhook и отдаёт Mini App API
-# (значение PORT подставляется из .env).
-ENV PORT=8080
-EXPOSE ${PORT}
+# Адрес прослушивания: сервер принимает webhook и отдаёт Mini App API.
+# Единственный источник — переменная BIND_ADDR (код: src/config.rs::bind_addr,
+# дефолт `0.0.0.0:8080`). `EXPOSE` — статическая декларация порта образа,
+# численно совпадает с портом в BIND_ADDR.
+ENV BIND_ADDR=0.0.0.0:8080
+EXPOSE 8080
 
 # Имя хоста для webhook-конфига (см. deploy/Caddyfile).
 ENV HOSTNAME=plannir
