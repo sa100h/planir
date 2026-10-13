@@ -137,6 +137,11 @@ jobs:
       - name: Установить зависимости по lock-файлу
         working-directory: web
         run: npm ci --prefer-offline --no-fund --no-audit
+      # Прогон тестов на встроенном раннере Node (`node --test`): без новых
+      # зависимостей (витест/jest запрещены §4 ТЗ), lock-файл не меняется.
+      - name: Прогон тестов Mini App
+        working-directory: web
+        run: npm test
       - name: Сборка статики Mini App
         working-directory: web
         run: npm run build
