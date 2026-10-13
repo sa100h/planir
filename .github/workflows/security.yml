@@ -62,6 +62,14 @@ jobs:
     runs-on: [self-hosted, linux, x64]
     env:
       IMAGE: plansrv:sec
+      # Уникальные имена архивов на прогон: `podman save --format docker-archive`
+      # ОТКАЗЫВАЕТСЯ перезаписывать существующий файл (`docker-archive doesn't
+      # support modifying existing images`, exit 125). С постоянным именем второй
+      # прогон на том же раннере падал на первой же команде шага за 0 секунд —
+      # именно так падали `Security #4` и `#7`, пока файл от прошлого успешного
+      # прогона лежал в /tmp.
+      ARCHIVE: /tmp/plansrv-sec-${{ github.run_id }}.tar
+      ARCHIVE_HI: /tmp/plansrv-sec-hi-${{ github.run_id }}.tar
     steps:
       - uses: actions/checkout@v4
       - name: Собрать образ
@@ -86,17 +94,27 @@ jobs:
       - name: trivy по критичным уязвимостям
         run: |
           # Без podman-сокета trivy читает образ из архива.
-          podman save --format docker-archive -o /tmp/plansrv-sec.tar "${IMAGE}"
-          trivy image --input /tmp/plansrv-sec.tar --scanners vuln \
+          rm -f "${ARCHIVE}"
+          podman save --format docker-archive -o "${ARCHIVE}" "${IMAGE}"
+          trivy image --input "${ARCHIVE}" --scanners vuln \
             --severity CRITICAL --exit-code 1 --no-progress
           echo "критичных уязвимостей нет; принятый риск по HIGH — deploy/accepted-risk.md"
       - name: Отчёт по HIGH (не блокирует)
         if: always()
         run: |
-          podman save --format docker-archive -o /tmp/plansrv-sec-hi.tar "${IMAGE}"
-          trivy image --input /tmp/plansrv-sec-hi.tar --scanners vuln \
+          rm -f "${ARCHIVE_HI}"
+          podman save --format docker-archive -o "${ARCHIVE_HI}" "${IMAGE}"
+          trivy image --input "${ARCHIVE_HI}" --scanners vuln \
             --severity HIGH --no-progress --format table | tee trivy-high.txt
           echo "строк с HIGH: $(grep -cE 'CVE-[0-9]{4}-[0-9]+' trivy-high.txt || true)"
+      - name: Убрать архивы образа
+        if: always()
+        run: |
+          rm -f "${ARCHIVE}" "${ARCHIVE_HI}"
+          # Заодно сносим архивы прежних прогонов с постоянными именами,
+          # оставшиеся от версии до этой правки.
+          rm -f /tmp/plansrv-ci.tar /tmp/plansrv-ci-hi.tar \
+                /tmp/plansrv-sec.tar /tmp/plansrv-sec-hi.tar
 
   # ── Живой стенд: нагрузка 500 RPS и восстановление из бэкапа ───────
   load:
@@ -106,6 +124,9 @@ jobs:
     env:
       DB_CONTAINER: ci-planner-db
       REDIS_CONTAINER: ci-planner-redis
+      # Общий каталог сборки с ci.yml: у раннера и у чекаута разные пути, и без
+      # этого каждый набор зависимостей компилируется второй раз (~13 ГБ дублей).
+      CARGO_TARGET_DIR: /home/dev/projects/planner/target
       # Отдельные порты и база: не мешать локальному стенду на том же хосте.
       DATABASE_URL: postgres://planner:planner@127.0.0.1:15432/planner
       REDIS_URL: redis://127.0.0.1:16379/5
