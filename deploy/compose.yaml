@@ -12,6 +12,12 @@ services:
     depends_on:
       db:
         condition: service_healthy
+      # Схема накатывается отдельным шагом до старта приложения: `app`
+      # стартует только после успешного завершения одноразового сервиса
+      # `migrate` (exit 0). Повторный прогон идемпотентен; при поломке
+      # миграции `app` не стартует — см. сервис `migrate` ниже.
+      migrate:
+        condition: service_completed_successfully
       redis:
         condition: service_healthy
       # STT-сервис стенда (P4-T6): приложение стартует, когда whisper
@@ -84,6 +90,29 @@ services:
     # Локально `server` — stage-skel (P0-T1/T5) и завершается сразу после
     # старта, поэтому `unless-stopped` дал бы вечный цикл перезапусков.
     # Вернуть `unless-stopped` вместе с реальным http-каркасом (P0-T5/P1).
+    restart: "no"
+
+  # ── Миграции БД — отдельный шаг до старта приложения ──────────
+  #   ТЗ § P9-T1: накат схемы отдельным шагом, а не магией при старте.
+  #   Тот же образ `plansrv:local`, что и `app`, но команда `--migrate`:
+  #   применяет `plannir::db::run_migrations` и завершается с кодом 0.
+  #   `service_completed_successfully` держит `app` до успешного завершения;
+  #   повторный прогон идемпотентен (sqlx пропускает применённые миграции).
+  #   Если миграция падает (exit ≠ 0), `app` не стартует: сломанная схема
+  #   не поднимается молча.
+  migrate:
+    build:
+      context: ..
+      dockerfile: Dockerfile
+    image: plansrv:local
+    command: ["--migrate"]
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgres://planner:***@db:5432/planner
+    networks:
+      - planner-net
     restart: "no"
 
   # ── PostgreSQL 18 — как в CI ───────────────────────────────────
