@@ -170,3 +170,67 @@ bash scripts/restore_drill.sh --container deploy_db_1
 
 Прогон в CI — `.github/workflows/security.yml`, джоба `load` (по кнопке «Run
 workflow»), там же нагрузка 500 RPS и проверки периметра.
+
+---
+
+## 5. Не хватает места на диске
+
+**Признаки:** джоба CI падает с `No space left on device` или `ld terminated
+with signal 7` (линковка); `df -h /` показывает 90%+; воркер-запуск не
+завершается и не делает коммит (диск не даёт собрать).
+
+**Немедленно (ручная уборка, без изменения кода):**
+
+```bash
+bash scripts/disk-guard.sh --threshold 1   # чистить всё, что разрешено
+bash scripts/disk-guard.sh                 # если хватает порога 12 ГиБ — хватит
+```
+
+Скрипт печатает «до/после» и списывает освобождённые ГиБ в `/tmp/plannir-disk-guard.log`.
+
+**Авто**: координатор разово ставит сторож на хост:
+
+```bash
+bash scripts/install-disk-guard.sh              # только план, без изменений
+bash scripts/install-disk-guard.sh --yes        # systemd user-timer, каждые 15 мин
+# или
+bash scripts/install-disk-guard.sh --cron --yes # строка cron вместо timer
+```
+
+Скрипт НЕ ставит ничего без явного `--yes` — по умолчанию только печатает
+план и команды, их применяет координатор.
+
+**Что чистит сторож (в порядке):**
+
+1. `cargo clean --profile dev` в `$CARGO_TARGET_DIR` (или `./target`);
+   **не трогает** `target/release` и `target` целиком;
+2. `rm -rf .worktrees/*/target` — каталоги сборки worktree (собираются с нуля);
+3. `podman image prune -f` — только dangling-образы.
+
+**Что запрещено (и почему):**
+
+- `podman image prune -a` — убирает кэш слоёв; замер: джоба скана образа
+  росла с 25–32 с до 476 с после первого запуска.
+- `rm -rf target` целиком, удаление `target/release`, удаление образов по
+  имени — прерывали активные сборки и ломали джобы (уборка идёт точечно:
+  `cargo clean --profile dev`, а не «всё в чём бы не терялось»).
+- Любые действия с базой и каталогами вне репозитория.
+
+**Предохранитель**: если в этот момент идёт `cargo`/`rustc` (локальная
+сборка) или есть карта в статусе `running` на борде `planner` — скрипт
+напечатает причину и выйдет `0`, не трогая ничего. Уборка — эвристика,
+а не причина: нормальный исход — `0`.
+
+**Порог**: по умолчанию 12 ГиБ свободного. Меняется флагом `--threshold`
+(в install-скрипте записывается в юнит/строку cron).
+
+**Откат**:
+
+```bash
+systemctl --user disable --now plannir-disk-guard.timer
+rm -f ~/.config/systemd/user/plannir-disk-guard.{service,timer}
+systemctl --user daemon-reload
+# из cron: crontab -e и убрать строку с disk-guard.sh
+```
+
+Проверка, что сняли: `systemctl --user list-timers | grep plannir` → пусто.
