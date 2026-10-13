@@ -224,16 +224,6 @@ pub fn parse_llm_response(body: &str, phrase: &str, parser: &DateParser) -> Opti
     None
 }
 
-/// Первый сбалансированный JSON-объект в `content` (байтовые срезы).
-///
-/// Сбалансированность — по вложенным `{`/`}`; скобки внутри строковых
-/// литералов (включая экранированные `\"`) не считаются: именно поэтому
-/// прежний «первая `{` … последняя `}`» терял валидные ответы. `None`, если
-/// объект не обрывается (баланс так и не закрыт).
-fn json_slice(content: &str) -> Option<&str> {
-    json_candidates(content).into_iter().next()
-}
-
 /// Все сбалансированные JSON-объекты в `content`, слева направо.
 ///
 /// Идём по границам байтов: `{`/`}` — однобайтовые ASCII, поэтому байт-обход
@@ -266,16 +256,14 @@ fn json_candidates(content: &str) -> Vec<&str> {
                     start = Some(idx);
                 }
             }
-            b'}' => {
-                if depth > 0 {
-                    depth -= 1;
-                    if depth == 0 {
-                        if let Some(begin) = start {
-                            // `idx` — байт закрывающей `}` (однобайтовая), включаем его.
-                            spans.push((begin, idx + 1));
-                        }
-                        start = None;
+            b'}' if depth > 0 => {
+                depth -= 1;
+                if depth == 0 {
+                    if let Some(begin) = start {
+                        // `idx` — байт закрывающей `}` (однобайтовая), включаем его.
+                        spans.push((begin, idx + 1));
                     }
+                    start = None;
                 }
             }
             _ => {}
@@ -624,8 +612,8 @@ mod tests {
         assert_eq!(extraction.task.title.chars().count(), domain::TITLE_MAX_LEN);
     }
 
-    /// Случай 11: `content` из одних пробелов — `json_slice` (llm.rs:217-228) не найдёт
-    /// `{` → `None` → деградация.
+    /// Случай 11: `content` из одних пробелов — `json_candidates` не найдёт
+    /// `{` → кандидатов нет → `None` → деградация.
     #[test]
     fn whitespace_only_content_is_rejected() {
         let body = response_with("   \n\t  ");
@@ -753,5 +741,38 @@ mod tests {
             parse_llm_response(&body, "задача", &parser()).is_none(),
             "баланс не закрыт → кандидатов нет"
         );
+    }
+
+    /// Прямая проверка среза (ядро поведения карты t_426a17a5): `json_candidates`
+    /// находит первый сбалансированный объект, ПРОПУСКАЯ скобки внутри строковых
+    /// литералов и с учётом экранированных кавычек, и возвращает ВСЕ объекты
+    /// слева направо — а не «первая `{` … последняя `}`» (которое теряло валидные
+    /// ответы). Пусто, если объект не обрывается или в тексте нет `{`.
+    #[test]
+    fn json_candidates_is_string_aware_and_returns_all_objects_in_order() {
+        // скобка в строковом литерале не закрывает объект
+        assert_eq!(
+            json_candidates(r#"{"title":"Задача {срочная}","confidence":0.9}"#),
+            [r#"{"title":"Задача {срочная}","confidence":0.9}"#]
+        );
+        // экранированная кавычка не закрывает строку
+        assert_eq!(
+            json_candidates(r#"{"title":"a\"b","confidence":0.9}"#),
+            [r#"{"title":"a\"b","confidence":0.9}"#]
+        );
+        // вложенный объект — один сбалансированный объект целиком
+        assert_eq!(
+            json_candidates(r#"{"meta":{"x":1},"title":"Задача","confidence":0.9}"#),
+            [r#"{"meta":{"x":1},"title":"Задача","confidence":0.9}"#]
+        );
+        // два объекта подряд — оба, в порядке появления
+        assert_eq!(
+            json_candidates(r#"{"x":1} {"title":"Задача","confidence":0.9}"#),
+            [r#"{"x":1}"#, r#"{"title":"Задача","confidence":0.9}"#]
+        );
+        // баланс не закрыт — кандидатов нет
+        assert!(json_candidates(r#"{"title":"Задача""#).is_empty());
+        // только пробелы — кандидатов нет
+        assert!(json_candidates("   \n\t  ").is_empty());
     }
 }
