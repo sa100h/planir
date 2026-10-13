@@ -709,7 +709,7 @@ async fn set_webhook_sends_secret_limits_and_update_types() {
     let mock = server.mock(|when, then| {
         when.method(httpmock::Method::POST)
             .path(format!("/bot{TOKEN}/setWebhook"))
-            .json_body_partial(
+            .json_body_includes(
                 json!({
                     "url": format!("{PUBLIC_URL}/webhook/{PATH_TOKEN}"),
                     "secret_token": SECRET,
@@ -733,7 +733,7 @@ async fn set_webhook_sends_secret_limits_and_update_types() {
     .expect("setWebhook выполнен");
 
     mock.assert();
-    assert_eq!(mock.hits(), 1);
+    assert_eq!(mock.calls(), 1);
 }
 
 #[tokio::test]
