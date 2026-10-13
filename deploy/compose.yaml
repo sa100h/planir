@@ -55,8 +55,9 @@ services:
       # Публичный адрес нужен только для регистрации webhook-а в Telegram
       # (локально — туннель; в проде — домен с валидным сертификатом).
       WEBHOOK_PUBLIC_URL: "http://localhost:8080"
-      # Mini App API порт (см. Dockerfile PORT).
-      PORT: "8080"
+      # Адрес HTTP-прослушивания (код: src/config.rs::bind_addr; единственный
+      # источник). Совпадает с дефолтом кода и EXPOSE в Dockerfile.
+      BIND_ADDR: "0.0.0.0:8080"
       HOSTNAME: localhost
       # Админ-доступ (P8-T2): список операторов для `/api/v1/admin/*`.
       # Пусто — админка закрыта для всех (по умолчанию закрыто).
