@@ -297,15 +297,15 @@ async fn start_without_consent_asks_for_consent() {
     let ask = stand.server.mock(|when, then| {
         when.method(POST)
             .path(path("sendMessage"))
-            .body_contains("согласие на обработку данных")
-            .body_contains(CONSENT_ACCEPT)
-            .body_contains(MINI_APP);
+            .body_includes("согласие на обработку данных")
+            .body_includes(CONSENT_ACCEPT)
+            .body_includes(MINI_APP);
         then.status(200).json_body(ok_body());
     });
 
     stand.feed(message_update(1, 910_100_001, "/start")).await;
 
-    assert_eq!(ask.hits(), 1, "запрос согласия отправлен ровно один раз");
+    assert_eq!(ask.calls(), 1, "запрос согласия отправлен ровно один раз");
     let (consent_at, _, _) = stand.profile().await.expect("профиль заведён");
     assert!(
         consent_at.is_none(),
@@ -326,20 +326,20 @@ async fn consent_button_grants_consent_once() {
     let toast = stand.server.mock(|when, then| {
         when.method(POST)
             .path(path("answerCallbackQuery"))
-            .body_contains("Согласие получено");
+            .body_includes("Согласие получено");
         then.status(200).json_body(ok_body());
     });
     let welcome = stand.server.mock(|when, then| {
         when.method(POST)
             .path(path("sendMessage"))
-            .body_contains("Согласие получено")
-            .body_contains(MINI_APP);
+            .body_includes("Согласие получено")
+            .body_includes(MINI_APP);
         then.status(200).json_body(ok_body());
     });
     let again = stand.server.mock(|when, then| {
         when.method(POST)
             .path(path("sendMessage"))
-            .body_contains("Мы уже знакомы");
+            .body_includes("Мы уже знакомы");
         then.status(200).json_body(ok_body());
     });
 
@@ -347,8 +347,8 @@ async fn consent_button_grants_consent_once() {
         .feed(callback_update(2, 910_100_002, CONSENT_ACCEPT, 100))
         .await;
 
-    assert_eq!(toast.hits(), 1, "на нажатие отвечаем плашкой");
-    assert_eq!(welcome.hits(), 1, "приветствие отправлено");
+    assert_eq!(toast.calls(), 1, "на нажатие отвечаем плашкой");
+    assert_eq!(welcome.calls(), 1, "приветствие отправлено");
     let (consent_at, _, _) = stand.profile().await.expect("профиль");
     let granted = consent_at.expect("согласие записано в БД");
 
@@ -362,9 +362,9 @@ async fn consent_button_grants_consent_once() {
         granted,
         "согласие выдаётся один раз: история не переписывается"
     );
-    assert_eq!(toast.hits(), 2, "на повторное нажатие тоже отвечаем");
+    assert_eq!(toast.calls(), 2, "на повторное нажатие тоже отвечаем");
     assert_eq!(
-        again.hits(),
+        again.calls(),
         1,
         "повторное нажатие — это вежливый ответ, а не новая выдача согласия"
     );
@@ -391,23 +391,23 @@ async fn tasks_command_shows_five_nearest() {
     let first_five = stand.server.mock(|when, then| {
         when.method(POST)
             .path(path("sendMessage"))
-            .body_contains("Задача T1")
-            .body_contains("Задача T5")
-            .body_contains("tk:d:");
+            .body_includes("Задача T1")
+            .body_includes("Задача T5")
+            .body_includes("tk:d:");
         then.status(200).json_body(ok_body());
     });
     let sixth = stand.server.mock(|when, then| {
         when.method(POST)
             .path(path("sendMessage"))
-            .body_contains("Задача T6");
+            .body_includes("Задача T6");
         then.status(200).json_body(ok_body());
     });
 
     stand.feed(message_update(4, 910_100_003, "/tasks")).await;
 
-    assert_eq!(first_five.hits(), 1, "список задач отправлен");
+    assert_eq!(first_five.calls(), 1, "список задач отправлен");
     assert_eq!(
-        sixth.hits(),
+        sixth.calls(),
         0,
         "шестая задача в сообщении не упоминается: список — пять ближайших"
     );
@@ -427,14 +427,14 @@ async fn status_button_changes_the_task() {
     let toast = stand.server.mock(|when, then| {
         when.method(POST)
             .path(path("answerCallbackQuery"))
-            .body_contains("Статус: в работе");
+            .body_includes("Статус: в работе");
         then.status(200).json_body(ok_body());
     });
     let edited = stand.server.mock(|when, then| {
         when.method(POST)
             .path(path("editMessageText"))
-            .body_contains("🚧")
-            .body_contains("Позвонить в банк");
+            .body_includes("🚧")
+            .body_includes("Позвонить в банк");
         then.status(200).json_body(ok_body());
     });
 
@@ -447,8 +447,8 @@ async fn status_button_changes_the_task() {
         .feed(callback_update(5, 910_100_004, &data, 500))
         .await;
 
-    assert_eq!(toast.hits(), 1, "нажатие подтверждено");
-    assert_eq!(edited.hits(), 1, "список перерисован на месте");
+    assert_eq!(toast.calls(), 1, "нажатие подтверждено");
+    assert_eq!(edited.calls(), 1, "список перерисован на месте");
     assert_eq!(
         stand.status_of(task_id).await.as_deref(),
         Some("doing"),
@@ -479,7 +479,7 @@ async fn foreign_task_id_in_callback_is_refused() {
     let refusal = stand.server.mock(|when, then| {
         when.method(POST)
             .path(path("answerCallbackQuery"))
-            .body_contains("Задача не найдена");
+            .body_includes("Задача не найдена");
         then.status(200).json_body(ok_body());
     });
     let leaked = stand.server.mock(|when, then| {
@@ -512,7 +512,7 @@ async fn foreign_task_id_in_callback_is_refused() {
             .await;
     }
 
-    assert_eq!(refusal.hits(), 2, "обе попытки получили отказ");
+    assert_eq!(refusal.calls(), 2, "обе попытки получили отказ");
     assert_eq!(
         stand.status_of(victim_task).await.as_deref(),
         Some("todo"),
@@ -523,7 +523,7 @@ async fn foreign_task_id_in_callback_is_refused() {
         "чужая задача не удалена"
     );
     assert_eq!(
-        leaked.hits(),
+        leaked.calls(),
         0,
         "сообщение с чужим id не правится — никаких следов чужой задачи"
     );
@@ -555,8 +555,8 @@ async fn forbidden_transition_is_refused_without_changes() {
     let refusal = stand.server.mock(|when, then| {
         when.method(POST)
             .path(path("answerCallbackQuery"))
-            .body_contains("Нельзя")
-            .body_contains("в бэклоге");
+            .body_includes("Нельзя")
+            .body_includes("в бэклоге");
         then.status(200).json_body(ok_body());
     });
 
@@ -569,7 +569,7 @@ async fn forbidden_transition_is_refused_without_changes() {
         .feed(callback_update(8, 910_100_006, &data, 500))
         .await;
 
-    assert_eq!(refusal.hits(), 1, "отказ объяснён словами");
+    assert_eq!(refusal.calls(), 1, "отказ объяснён словами");
     assert_eq!(
         stand.status_of(task_id).await.as_deref(),
         Some("doing"),
@@ -591,13 +591,13 @@ async fn delete_button_removes_the_task() {
     let toast = stand.server.mock(|when, then| {
         when.method(POST)
             .path(path("answerCallbackQuery"))
-            .body_contains("Задача удалена");
+            .body_includes("Задача удалена");
         then.status(200).json_body(ok_body());
     });
     let edited = stand.server.mock(|when, then| {
         when.method(POST)
             .path(path("editMessageText"))
-            .body_contains("Задач нет");
+            .body_includes("Задач нет");
         then.status(200).json_body(ok_body());
     });
 
@@ -606,8 +606,8 @@ async fn delete_button_removes_the_task() {
         .feed(callback_update(9, 910_100_007, &data, 500))
         .await;
 
-    assert_eq!(toast.hits(), 1, "удаление подтверждено");
-    assert_eq!(edited.hits(), 1, "список перерисован без удалённой задачи");
+    assert_eq!(toast.calls(), 1, "удаление подтверждено");
+    assert_eq!(edited.calls(), 1, "список перерисован без удалённой задачи");
     assert!(!stand.task_exists(task_id).await, "задача удалена из БД");
 }
 
@@ -622,28 +622,28 @@ async fn settings_shows_state_and_applies_offset() {
     let shown = stand.server.mock(|when, then| {
         when.method(POST)
             .path(path("sendMessage"))
-            .body_contains("Напоминания")
-            .body_contains("за 1 час")
-            .body_contains("st:o:15");
+            .body_includes("Напоминания")
+            .body_includes("за 1 час")
+            .body_includes("st:o:15");
         then.status(200).json_body(ok_body());
     });
 
     stand
         .feed(message_update(10, 910_100_008, "/settings"))
         .await;
-    assert_eq!(shown.hits(), 1, "состояние настроек отправлено");
+    assert_eq!(shown.calls(), 1, "состояние настроек отправлено");
 
     let toast = stand.server.mock(|when, then| {
         when.method(POST)
             .path(path("answerCallbackQuery"))
-            .body_contains("Напомню за 2 часа");
+            .body_includes("Напомню за 2 часа");
         then.status(200).json_body(ok_body());
     });
     let edited = stand.server.mock(|when, then| {
         when.method(POST)
             .path(path("editMessageText"))
-            .body_contains("за 2 часа")
-            .body_contains("• 2 часа");
+            .body_includes("за 2 часа")
+            .body_includes("• 2 часа");
         then.status(200).json_body(ok_body());
     });
 
@@ -652,8 +652,8 @@ async fn settings_shows_state_and_applies_offset() {
         .feed(callback_update(11, 910_100_008, &data, 500))
         .await;
 
-    assert_eq!(toast.hits(), 1, "смена смещения подтверждена");
-    assert_eq!(edited.hits(), 1, "сообщение настроек обновлено на месте");
+    assert_eq!(toast.calls(), 1, "смена смещения подтверждена");
+    assert_eq!(edited.calls(), 1, "сообщение настроек обновлено на месте");
     let (_, offset, _) = stand.profile().await.expect("профиль");
     assert_eq!(offset, 120, "смещение сохранено в БД");
 }
@@ -671,19 +671,19 @@ async fn commands_before_consent_ask_for_consent() {
     let ask = stand.server.mock(|when, then| {
         when.method(POST)
             .path(path("sendMessage"))
-            .body_contains("согласие на обработку данных");
+            .body_includes("согласие на обработку данных");
         then.status(200).json_body(ok_body());
     });
     let pressed = stand.server.mock(|when, then| {
         when.method(POST)
             .path(path("answerCallbackQuery"))
-            .body_contains("Сначала нужно согласие");
+            .body_includes("Сначала нужно согласие");
         then.status(200).json_body(ok_body());
     });
     let data_leak = stand.server.mock(|when, then| {
         when.method(POST)
             .path(path("sendMessage"))
-            .body_contains("Ближайшие задачи");
+            .body_includes("Ближайшие задачи");
         then.status(200).json_body(ok_body());
     });
 
@@ -697,9 +697,9 @@ async fn commands_before_consent_ask_for_consent() {
         ))
         .await;
 
-    assert_eq!(ask.hits(), 2, "и команда, и кнопка просят согласие");
-    assert_eq!(pressed.hits(), 1, "на нажатие кнопки тоже отвечаем");
-    assert_eq!(data_leak.hits(), 0, "без согласия данные не показываются");
+    assert_eq!(ask.calls(), 2, "и команда, и кнопка просят согласие");
+    assert_eq!(pressed.calls(), 1, "на нажатие кнопки тоже отвечаем");
+    assert_eq!(data_leak.calls(), 0, "без согласия данные не показываются");
 }
 
 /// `/calendar`: без подключения — подсказка, с подключением — провайдер и папка.
@@ -713,15 +713,15 @@ async fn calendar_reports_connection_state() {
     let disconnected = stand.server.mock(|when, then| {
         when.method(POST)
             .path(path("sendMessage"))
-            .body_contains("не подключён")
-            .body_contains(MINI_APP);
+            .body_includes("не подключён")
+            .body_includes(MINI_APP);
         then.status(200).json_body(ok_body());
     });
 
     stand
         .feed(message_update(14, 910_100_010, "/calendar"))
         .await;
-    assert_eq!(disconnected.hits(), 1, "статус «не подключён» отправлен");
+    assert_eq!(disconnected.calls(), 1, "статус «не подключён» отправлен");
 
     sqlx::query(
         "INSERT INTO calendar_connections (user_id, provider, config, folder, active) \
@@ -735,16 +735,16 @@ async fn calendar_reports_connection_state() {
     let connected = stand.server.mock(|when, then| {
         when.method(POST)
             .path(path("sendMessage"))
-            .body_contains("подключён")
-            .body_contains("Google Календарь")
-            .body_contains("ildar@example.com");
+            .body_includes("подключён")
+            .body_includes("Google Календарь")
+            .body_includes("ildar@example.com");
         then.status(200).json_body(ok_body());
     });
 
     stand
         .feed(message_update(15, 910_100_010, "/calendar"))
         .await;
-    assert_eq!(connected.hits(), 1, "статус подключения отправлен");
+    assert_eq!(connected.calls(), 1, "статус подключения отправлен");
 
     sqlx::query("DELETE FROM calendar_connections WHERE user_id = $1")
         .bind(user_id)
@@ -765,21 +765,21 @@ async fn garbage_input_is_answered_without_panics() {
     let unknown_command = stand.server.mock(|when, then| {
         when.method(POST)
             .path(path("sendMessage"))
-            .body_contains("не знаю")
-            .body_contains("/help");
+            .body_includes("не знаю")
+            .body_includes("/help");
         then.status(200).json_body(ok_body());
     });
     let no_text = stand.server.mock(|when, then| {
         when.method(POST)
             .path(path("sendMessage"))
-            .body_contains("не разбираю")
-            .body_contains("/voice");
+            .body_includes("не разбираю")
+            .body_includes("/voice");
         then.status(200).json_body(ok_body());
     });
     let bad_button = stand.server.mock(|when, then| {
         when.method(POST)
             .path(path("answerCallbackQuery"))
-            .body_contains("устарела");
+            .body_includes("устарела");
         then.status(200).json_body(ok_body());
     });
 
@@ -796,10 +796,14 @@ async fn garbage_input_is_answered_without_panics() {
     // Апдейт, который teloxide не разбирает: ни ответа, ни падения.
     stand.feed(parse_update(json!({ "update_id": 20 }))).await;
 
-    assert_eq!(unknown_command.hits(), 1, "неизвестная команда — подсказка");
-    assert_eq!(no_text.hits(), 1, "сообщение без текста — подсказка");
     assert_eq!(
-        bad_button.hits(),
+        unknown_command.calls(),
+        1,
+        "неизвестная команда — подсказка"
+    );
+    assert_eq!(no_text.calls(), 1, "сообщение без текста — подсказка");
+    assert_eq!(
+        bad_button.calls(),
         2,
         "на битый callback_data отвечаем, но ничего не делаем"
     );
@@ -815,22 +819,22 @@ async fn help_and_voice_work_without_consent() {
     let help = stand.server.mock(|when, then| {
         when.method(POST)
             .path(path("sendMessage"))
-            .body_contains("/tasks")
-            .body_contains("/calendar")
-            .body_contains("/voice");
+            .body_includes("/tasks")
+            .body_includes("/calendar")
+            .body_includes("/voice");
         then.status(200).json_body(ok_body());
     });
     let voice = stand.server.mock(|when, then| {
         when.method(POST)
             .path(path("sendMessage"))
-            .body_contains("Голосовые")
-            .body_contains(MINI_APP);
+            .body_includes("Голосовые")
+            .body_includes(MINI_APP);
         then.status(200).json_body(ok_body());
     });
 
     stand.feed(message_update(21, 910_100_012, "/help")).await;
     stand.feed(message_update(22, 910_100_012, "/voice")).await;
 
-    assert_eq!(help.hits(), 1, "/help отправлен без согласия");
-    assert_eq!(voice.hits(), 1, "/voice отправлен без согласия");
+    assert_eq!(help.calls(), 1, "/help отправлен без согласия");
+    assert_eq!(voice.calls(), 1, "/voice отправлен без согласия");
 }

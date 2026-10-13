@@ -441,7 +441,7 @@ async fn llm_extracts_fields_and_phrase_date_wins() {
     assert_eq!(extraction.task.remind_offset_min, Some(30));
     assert_eq!(extraction.task.priority, 2);
     assert_eq!(extraction.task.tags, vec!["семья".to_owned()]);
-    mock.assert_hits(1);
+    mock.assert_calls(1);
 }
 
 /// Мусор вместо JSON, `401`, таймаут и отсутствие ключа — деградация, не паника.
@@ -465,7 +465,7 @@ async fn llm_failures_fall_back_without_panic() {
     assert_eq!(extraction.source, "fallback");
     assert_eq!(extraction.task.title, phrase);
     assert!(extraction.needs_review);
-    mock.assert_hits(1);
+    mock.assert_calls(1);
 
     // 401
     let unauthorized = MockServer::start();
@@ -481,7 +481,7 @@ async fn llm_failures_fall_back_without_panic() {
     .extract(phrase, &parser())
     .await;
     assert_eq!(extraction.source, "fallback");
-    mock.assert_hits(1);
+    mock.assert_calls(1);
 
     // таймаут: мок отвечает позже, чем таймаут клиента
     let slow = MockServer::start();
@@ -499,7 +499,7 @@ async fn llm_failures_fall_back_without_panic() {
     .extract(phrase, &parser())
     .await;
     assert_eq!(extraction.source, "fallback", "таймаут не должен всплывать");
-    mock.assert_hits(1);
+    mock.assert_calls(1);
 
     // нет ключа: запрос не уходит вовсе
     let untouched = MockServer::start();
@@ -512,7 +512,7 @@ async fn llm_failures_fall_back_without_panic() {
         .extract(phrase, &parser())
         .await;
     assert_eq!(extraction.source, "fallback");
-    assert_eq!(mock.hits(), 0, "без EXTRACT_API_KEY запрос не уходит");
+    assert_eq!(mock.calls(), 0, "без EXTRACT_API_KEY запрос не уходит");
 }
 
 /// Поля вне доменных правил (`title` короче 3 символов) — деградация.
@@ -564,7 +564,7 @@ async fn llm_very_long_text_does_not_panic() {
 
     assert_eq!(extraction.source, "llm");
     assert_eq!(extraction.task.title, "Разобрать длинное сообщение");
-    mock.assert_hits(1);
+    mock.assert_calls(1);
 }
 
 /// `EXTRACT_PROVIDER` из конфига: `llm` даёт ветку LLM, дефолт — `none`.

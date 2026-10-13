@@ -251,7 +251,7 @@ fn uid_is_read_from_folded_and_parameterized_lines() {
 async fn conflict_response_becomes_conflict_error() {
     let server = MockServer::start();
     let conflict = server.mock(|when, then| {
-        when.method(PUT).path_contains(".ics");
+        when.method(PUT).path_includes(".ics");
         then.status(412)
             .header("ETag", "\"7f3a\"")
             .body("Precondition failed.");
@@ -277,14 +277,14 @@ async fn conflict_response_becomes_conflict_error() {
         }
         other => panic!("ожидался конфликт, получено: {other:?}"),
     }
-    conflict.assert_hits(1);
+    conflict.assert_calls(1);
 }
 
 #[tokio::test]
 async fn auth_failure_does_not_leak_credentials() {
     let server = MockServer::start();
     server.mock(|when, then| {
-        when.method(PUT).path_contains(".ics");
+        when.method(PUT).path_includes(".ics");
         then.status(401).body("Unauthorized");
     });
     let provider = CalDavProvider::new();
@@ -315,11 +315,11 @@ async fn auth_failure_does_not_leak_credentials() {
 async fn missing_etag_and_server_error_are_protocol_errors() {
     let server = MockServer::start();
     server.mock(|when, then| {
-        when.method(PUT).path_contains("no-etag");
+        when.method(PUT).path_includes("no-etag");
         then.status(201).body("");
     });
     server.mock(|when, then| {
-        when.method(PUT).path_contains("broken");
+        when.method(PUT).path_includes("broken");
         then.status(500).body("внутренняя ошибка");
     });
     let provider = CalDavProvider::new();
@@ -363,7 +363,7 @@ async fn broken_multistatus_is_protocol_error() {
     // должен ронять провайдера — событие вернётся как есть, с запрошенным UID.
     let server = MockServer::start();
     server.mock(|when, then| {
-        when.method(GET).path_contains("garbage");
+        when.method(GET).path_includes("garbage");
         then.status(200).body("это не iCalendar, а мусор");
     });
     let provider = CalDavProvider::new();
@@ -382,7 +382,7 @@ async fn broken_multistatus_is_protocol_error() {
 async fn slow_server_is_transport_error() {
     let server = MockServer::start();
     server.mock(|when, then| {
-        when.method(PUT).path_contains(".ics");
+        when.method(PUT).path_includes(".ics");
         then.status(201)
             .header("ETag", "\"1\"")
             .delay(Duration::from_secs(5))
