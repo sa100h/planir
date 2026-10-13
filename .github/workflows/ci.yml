@@ -216,10 +216,17 @@ jobs:
       - name: Применить миграции --migrate (повторный прогон идемпотентен)
         run: |
           set -o pipefail
+          # Бинарь лежит в общем CARGO_TARGET_DIR (env джобы выше), а НЕ в ./target
+          # рабочей копии раннера. Относительный путь давал exit 127:
+          # «./target/release/server: No such file or directory».
+          # Сборка здесь же — джобы build-release и stand идут параллельно,
+          # полагаться на бинарь из соседней джобы нельзя.
+          cargo build --release --locked --bin server
+          SERVER="${CARGO_TARGET_DIR}/release/server"
           export DATABASE_URL="postgres:///planner?host=/var/run/postgresql&user=planner"
-          ./target/release/server --migrate
+          "${SERVER}" --migrate
           echo "--migrate: первый прогон exit 0"
-          ./target/release/server --migrate
+          "${SERVER}" --migrate
           echo "--migrate: повторный прогон exit 0 (идемпотентно)"
           echo "--- таблицы после --migrate ---"
           psql -d planner -c '\dt'
@@ -233,7 +240,8 @@ jobs:
           export REDIS_URL="redis://127.0.0.1:6379"
           export TELEGRAM_BOT_TOKEN="123456:TEST-FIXTURE-TOKEN"
           export BIND_ADDR="127.0.0.1:18081"
-          ./target/release/server > /tmp/ci-stand-app.log 2>&1 &
+          # Тот же абсолютный путь к бинарю, что и в шаге миграций (общий CARGO_TARGET_DIR).
+          "${CARGO_TARGET_DIR}/release/server" > /tmp/ci-stand-app.log 2>&1 &
           APP_PID=$!
           for _ in $(seq 1 30); do
             if curl -fsS http://127.0.0.1:18081/healthz >/dev/null 2>&1; then break; fi
