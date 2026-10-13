@@ -455,6 +455,20 @@ mod tests {
         assert!(!extraction.needs_review, "0.9 >= порога 0.8");
     }
 
+    /// Случай 3: МАССИВ вместо объекта. Карточка ожидала `None`, но
+    /// `json_slice` (llm.rs:222-227) берёт первый `{` и последний `}`, поэтому из
+    /// `[{...}]` вырезается единственный внутренний объект → разбор проходит.
+    /// Факт зафиксирован как есть; расхождение — в отчёте `docs/tasks/t_9a3e2efe.md`
+    /// (наблюдение: потенциально коварно, если модель отдаст массив задач).
+    #[test]
+    fn array_content_extracts_inner_object_not_rejected() {
+        let body = response_with(r#"[{"title":"Задача"}]"#);
+        let extraction =
+            parse_llm_response(&body, "задача", &parser()).expect("факт: объект внутри массива");
+        assert_eq!(extraction.task.title, "Задача");
+        assert_eq!(extraction.source, "llm");
+    }
+
     /// Случай 4: `title` числом — `Option<String>` не примет число, `from_str`
     /// (llm.rs:211) падает, `?` даёт `None` → деградация.
     #[test]
