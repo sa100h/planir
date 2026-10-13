@@ -205,26 +205,74 @@ impl LlmExtractor {
 
 /// Разобрать ответ `/chat/completions` → [`Extraction`]. `None` — ответ или
 /// извлечённые поля непригодны (вызывающий уходит в деградацию).
+///
+/// Перебирает ВСЕ сбалансированные JSON-объекты в `content` (слева направо)
+/// и возвращает первую, из которой [`build_extraction`] собрал валидную
+/// [`Extraction`]: локальные модели умеют перед главным объектом печатать
+/// мусор, а вокруг него — пояснения со скобками, не являющиеся частью объекта.
 pub fn parse_llm_response(body: &str, phrase: &str, parser: &DateParser) -> Option<Extraction> {
     let envelope: ChatResponse = serde_json::from_str(body.trim()).ok()?;
     let content = envelope.choices.first()?.message.content.as_deref()?;
-    let fields: LlmFields = serde_json::from_str(json_slice(content)?).ok()?;
-    build_extraction(fields, phrase, parser)
+    for candidate in json_candidates(content) {
+        let Ok(fields) = serde_json::from_str::<LlmFields>(candidate) else {
+            continue;
+        };
+        if let Some(extraction) = build_extraction(fields, phrase, parser) {
+            return Some(extraction);
+        }
+    }
+    None
 }
 
-/// Вырезать JSON-объект из ответа: локальные модели часто оборачивают его в
-/// markdown-забор или добавляют пояснения вокруг.
-fn json_slice(content: &str) -> Option<&str> {
-    let trimmed = content.trim();
-    if trimmed.starts_with('{') && trimmed.ends_with('}') {
-        return Some(trimmed);
+/// Все сбалансированные JSON-объекты в `content`, слева направо.
+///
+/// Идём по границам байтов: `{`/`}` — однобайтовые ASCII, поэтому байт-обход
+/// не рвёт UTF-8. Знаем о состоянии «внутри строкового литерала» и об
+/// экранировании, чтобы не посчитать скобку из `"Задача {срочная}"` или из
+/// экранированного кавычка. Первый сбалансированный объект — индекс 0.
+fn json_candidates(content: &str) -> Vec<&str> {
+    let bytes = content.as_bytes();
+    let mut spans: Vec<(usize, usize)> = Vec::new();
+    let mut depth: i32 = 0;
+    let mut start: Option<usize> = None;
+    let mut in_string = false;
+    let mut escaped = false;
+    for (idx, &b) in bytes.iter().enumerate() {
+        if in_string {
+            if escaped {
+                escaped = false;
+            } else if b == b'\\' {
+                escaped = true;
+            } else if b == b'"' {
+                in_string = false;
+            }
+            continue;
+        }
+        match b {
+            b'"' => in_string = true,
+            b'{' => {
+                depth += 1;
+                if depth == 1 {
+                    start = Some(idx);
+                }
+            }
+            b'}' if depth > 0 => {
+                depth -= 1;
+                if depth == 0 {
+                    if let Some(begin) = start {
+                        // `idx` — байт закрывающей `}` (однобайтовая), включаем его.
+                        spans.push((begin, idx + 1));
+                    }
+                    start = None;
+                }
+            }
+            _ => {}
+        }
     }
-    let start = trimmed.find('{')?;
-    let end = trimmed.rfind('}')?;
-    if end <= start {
-        return None;
-    }
-    Some(&trimmed[start..=end])
+    spans
+        .into_iter()
+        .map(|(begin, end)| &content[begin..end])
+        .collect()
 }
 
 /// Собрать результат: поля модели + доменная валидация + приоритет
@@ -444,8 +492,8 @@ mod tests {
         assert!(!extraction.needs_review, "0.9 >= порога 0.8");
     }
 
-    /// Случай 2: пояснения вокруг объекта БЕЗ markdown-забора — `json_slice` берёт
-    /// первый `{` и последний `}` (llm.rs:222-227) и вырезает объект из-под текста.
+    /// Случай 2: пояснения вокруг объекта БЕЗ markdown-забора — `json_candidates`
+    /// находит сбалансированный объект и вырезает его из-под текста.
     #[test]
     fn prose_around_json_without_fence_is_extracted() {
         let body = response_with("Вот результат: {\"title\":\"Задача\",\"confidence\":0.9} Готово");
@@ -456,8 +504,8 @@ mod tests {
     }
 
     /// Случай 3: МАССИВ вместо объекта. Карточка ожидала `None`, но
-    /// `json_slice` (llm.rs:222-227) берёт первый `{` и последний `}`, поэтому из
-    /// `[{...}]` вырезается единственный внутренний объект → разбор проходит.
+    /// `json_candidates` находит сбалансированный внутренний объект, поэтому из
+    /// `[{...}]` вырезается единственный объект → разбор проходит.
     /// Факт зафиксирован как есть; расхождение — в отчёте `docs/tasks/t_9a3e2efe.md`
     /// (наблюдение: потенциально коварно, если модель отдаст массив задач).
     #[test]
@@ -564,8 +612,8 @@ mod tests {
         assert_eq!(extraction.task.title.chars().count(), domain::TITLE_MAX_LEN);
     }
 
-    /// Случай 11: `content` из одних пробелов — `json_slice` (llm.rs:217-228) не найдёт
-    /// `{` → `None` → деградация.
+    /// Случай 11: `content` из одних пробелов — `json_candidates` не найдёт
+    /// `{` → кандидатов нет → `None` → деградация.
     #[test]
     fn whitespace_only_content_is_rejected() {
         let body = response_with("   \n\t  ");
@@ -575,49 +623,54 @@ mod tests {
         );
     }
 
-    /// Случай 12: два объекта подряд — fast-path `json_slice` (llm.rs:219-221) возвращает
-    /// ЦЕЛОЕ (строка начинается с `{` и заканчивается `}`), но это два
-    /// JSON-значения — `from_str` (llm.rs:211) падает на «trailing characters»
-    /// → `None`. Фактическое поведение: деградация, а не разбор первого объекта.
+    /// Случай 12: два объекта подряд. Первый (`{"a":1}`) — без полей задачи:
+    /// `build_extraction` отклоняет (нет `title`). `parse_llm_response` не
+    /// останавливается на первом: `json_candidates` даёт оба сбалансированных
+    /// объекта, перебор добирает второй (валидный) → `Some`. Прежнее поведение —
+    /// `None` (fast-path возвращал оба значения подряд, `serde` отклонял «trailing
+    /// characters»). Это же поведение зафиксировано и для `{"x":1}`-варианта;
+    /// ранее он жил отдельным тестом `two_objects_fast_path_slice_is_rejected`,
+    /// который удалён как дубликат (механизм и результат совпадают).
     #[test]
-    fn two_objects_side_by_side_are_rejected() {
+    fn two_objects_side_by_side_parses_second_valid() {
         let body = response_with(r#"{"a":1} {"title":"Задача","confidence":0.9}"#);
-        assert!(
-            parse_llm_response(&body, "задача", &parser()).is_none(),
-            "два объекта — невалидный JSON, деградация"
-        );
+        let extraction =
+            parse_llm_response(&body, "задача", &parser()).expect("второй объект валиден");
+        assert_eq!(extraction.task.title, "Задача");
     }
 
-    // — границы `json_slice` (llm.rs:217-228). Fast-path `starts_with('{') && ends_with('}')`
-    //   (llm.rs:219-221) возвращает ЦЕЛОЕ; иначе срез `find('{')..=rfind('}')`
-    //   (llm.rs:222-227). Любой срез уходит в `serde_json::from_str` (llm.rs:211):
-    //   невалидный срез → `None` → деградация. Ожидаемые результаты (None/разбирается)
-    //   проверяются через `parse_llm_response`, как и все тесты модуля.
+    // — границы среза JSON-объекта. `json_candidates` находит ВСЕ сбалансированные
+    //   объекты (слева направо, со знанием строковых литералов и экранирования),
+    //   `parse_llm_response` берёт первого, из которого собралась валидная
+    //   `Extraction`. Ожидаемые результаты (None/разбирается) проверяются через
+    //   `parse_llm_response`, как и все тесты модуля.
 
-    /// Случай 1: лишняя закрывающая скобка в КОНЦЕ. Fast-path (llm.rs:219-221) срабатывает
-    /// (строка начинается с `{` и заканчивается `}`) и возвращает ЦЕЛОЕ, включая хвост ` }`;
-    /// `serde_json::from_str` (llm.rs:211) видит «trailing characters» после объекта → `None`.
-    /// Валидный по смыслу ответ теряется: пайплайн уходит в детерминированную деградацию.
+    /// Случай 1: лишняя закрывающая скобка в КОНЦЕ. `json_candidates` не смотрит
+    /// на «первую `{` … последнюю `}`», а находит ПЕРВЫЙ сбалансированный объект:
+    /// `{"title":...,"confidence":0.9}`, и хвост ` }` в кандидатах не участвует.
+    /// Прежний fast-path возвращал строку целиком с хвостом, `serde_json::from_str`
+    /// отклонял «trailing characters» → `None`, и валидный по смыслу ответ терялся
+    /// (карта t_f42c0307). После правки — разбирается.
     #[test]
-    fn trailing_brace_after_valid_object_is_rejected() {
+    fn trailing_brace_after_valid_object_is_parsed() {
         let body = response_with(r#"{"title":"Задача","confidence":0.9} }"#);
-        assert!(
-            parse_llm_response(&body, "задача", &parser()).is_none(),
-            "fast-path возвращает целое с лишней закрывающей скобкой, serde отклоняет"
-        );
+        let extraction =
+            parse_llm_response(&body, "задача", &parser()).expect("первый сбалансированный объект");
+        assert_eq!(extraction.task.title, "Задача");
     }
 
-    /// Случай 2: пояснения вокруг объекта, причём хвост ПОЯСНЕНИЯ содержит `}`. Fast-path
-    /// НЕ срабатывает (строка начинается с `Вот:`, не `{`), поэтому `json_slice` идёт
-    /// `find('{')..=rfind('}')` (llm.rs:222-223): `rfind` указывает на скобку в хвосте,
-    /// срез = `{"title":...}. Готово }` — невалидный JSON → `None`.
+    /// Случай 2: пояснения вокруг объекта, причём хвост ПОЯСНЕНИЯ содержит `}`.
+    /// Прежний `rfind('}')` (llm.rs:223) указывал на скобку в хвосте, срез
+    /// «{...}. Готово }» — невалидный JSON → `None`, валидный ответ терялся.
+    /// После правки `json_candidates` срезает первый сбалансированный объект и
+    /// останавливается на его закрывающей скобке: хвост с `}` в кандидаты не
+    /// попадает, разбор проходит.
     #[test]
-    fn prose_with_trailing_brace_in_tail_is_rejected() {
+    fn prose_with_trailing_brace_in_tail_is_parsed() {
         let body = response_with("Вот: {\"title\":\"Задача\",\"confidence\":0.9}. Готово }");
-        assert!(
-            parse_llm_response(&body, "задача", &parser()).is_none(),
-            "последняя скобка в хвосте попала в срез — невалидный JSON"
-        );
+        let extraction = parse_llm_response(&body, "задача", &parser())
+            .expect("сбалансированный объект, не срез до хвоста");
+        assert_eq!(extraction.task.title, "Задача");
     }
 
     /// Случай 3: скобки ВНУТРИ строкового значения. Fast-path (llm.rs:219-221) возвращает
@@ -631,23 +684,9 @@ mod tests {
         assert_eq!(extraction.task.title, "Задача {срочная}");
     }
 
-    /// Случай 4: два объекта подряд. Fast-path (llm.rs:219-221) возвращает ЦЕЛОЕ — два
-    /// JSON-значения; `serde_json::from_str` (llm.rs:211) не принимает «trailing characters»
-    /// → `None`. (Тот же вход, что и у случая 12 первичного прогона
-    /// `two_objects_side_by_side_are_rejected`; здесь зафиксирован именно механизм
-    /// fast-path `json_slice`.)
-    #[test]
-    fn two_objects_fast_path_slice_is_rejected() {
-        let body = response_with(r#"{"x":1} {"title":"Задача","confidence":0.9}"#);
-        assert!(
-            parse_llm_response(&body, "задача", &parser()).is_none(),
-            "fast-path возвращает оба объекта — невалидно, деградация"
-        );
-    }
-
-    /// Случай 5: многострочный JSON с переносами и отступами. Fast-path (llm.rs:219-221)
-    /// возвращает целое; JSON допускает пробельные символы (включая переносы) между
-    /// токенами, поэтому `serde_json::from_str` (llm.rs:211) разбирает → ответ принимается.
+    /// Случай 5: многострочный JSON с переносами и отступами. JSON допускает
+    /// пробельные символы (включая переносы) между токенами, `json_candidates`
+    /// находит сбалансированный объект → `serde_json` разбирает → ответ принимается.
     #[test]
     fn multiline_json_with_newlines_and_indent_is_parsed() {
         let body = response_with("{\n  \"title\": \"Задача\",\n  \"confidence\": 0.9\n}");
@@ -655,5 +694,85 @@ mod tests {
             parse_llm_response(&body, "задача", &parser()).expect("многострочный JSON валиден");
         assert_eq!(extraction.task.title, "Задача");
         assert!(!extraction.needs_review, "0.9 >= порога 0.8");
+    }
+
+    /// Экранированная кавычка `\"` внутри строкового литерала. Без знания об
+    /// экранировании `\"` закрыл бы строку раньше времени, и срез/разбор поехали
+    /// бы. С учётом escape `json_candidates` находит объект целиком, `serde`
+    /// разбирает title = `a"b` (3 символа, в допустимом окне) → `Some`.
+    #[test]
+    fn escaped_quote_inside_string_is_handled() {
+        let body = response_with(r#"{"title":"a\"b","confidence":0.9}"#);
+        let extraction =
+            parse_llm_response(&body, "задача", &parser()).expect("эскейп кавычки учтён");
+        assert_eq!(extraction.task.title, "a\"b");
+    }
+
+    /// Вложенный объект: `{"meta":{"x":1},"title":...}`. Скобки вложенного
+    /// объекта увеличивают глубину и НЕ закрывают внешний — первый сбалансированный
+    /// объект это ЦЕЛОЕ. `json_candidates` честно ведёт глубину (в т.ч. внутри
+    /// вложенных объектов) и находит один объект → разбор проходит.
+    #[test]
+    fn nested_object_is_parsed_as_whole() {
+        let body = response_with(r#"{"meta":{"x":1},"title":"Задача","confidence":0.9}"#);
+        let extraction =
+            parse_llm_response(&body, "задача", &parser()).expect("вложенный объект в целую");
+        assert_eq!(extraction.task.title, "Задача");
+    }
+
+    /// Объект с полями, не являющимися полями задачи (`title` отсутствует).
+    /// Сбалансированный объект найден и `serde` его разобрал, но `build_extraction`
+    /// отклоняет (заголовок короче 3 символов) → `None`, без паники.
+    #[test]
+    fn object_without_task_fields_is_none_not_panic() {
+        let body = response_with(r#"{"x":1}"#);
+        assert!(
+            parse_llm_response(&body, "задача", &parser()).is_none(),
+            "нет title → build_extraction отклоняет"
+        );
+    }
+
+    /// Баланс не закрыт: объект оборван, закрывающей `}` нет. `json_candidates`
+    /// не находит сбалансированного объекта → перебор пуст → `None`, без паники.
+    #[test]
+    fn unterminated_object_is_none_not_panic() {
+        let body = response_with(r#"{"title":"Задача""#);
+        assert!(
+            parse_llm_response(&body, "задача", &parser()).is_none(),
+            "баланс не закрыт → кандидатов нет"
+        );
+    }
+
+    /// Прямая проверка среза (ядро поведения карты t_426a17a5): `json_candidates`
+    /// находит первый сбалансированный объект, ПРОПУСКАЯ скобки внутри строковых
+    /// литералов и с учётом экранированных кавычек, и возвращает ВСЕ объекты
+    /// слева направо — а не «первая `{` … последняя `}`» (которое теряло валидные
+    /// ответы). Пусто, если объект не обрывается или в тексте нет `{`.
+    #[test]
+    fn json_candidates_is_string_aware_and_returns_all_objects_in_order() {
+        // скобка в строковом литерале не закрывает объект
+        assert_eq!(
+            json_candidates(r#"{"title":"Задача {срочная}","confidence":0.9}"#),
+            [r#"{"title":"Задача {срочная}","confidence":0.9}"#]
+        );
+        // экранированная кавычка не закрывает строку
+        assert_eq!(
+            json_candidates(r#"{"title":"a\"b","confidence":0.9}"#),
+            [r#"{"title":"a\"b","confidence":0.9}"#]
+        );
+        // вложенный объект — один сбалансированный объект целиком
+        assert_eq!(
+            json_candidates(r#"{"meta":{"x":1},"title":"Задача","confidence":0.9}"#),
+            [r#"{"meta":{"x":1},"title":"Задача","confidence":0.9}"#]
+        );
+        // два объекта подряд — оба, в порядке появления
+        assert_eq!(
+            json_candidates(r#"{"x":1} {"title":"Задача","confidence":0.9}"#),
+            [r#"{"x":1}"#, r#"{"title":"Задача","confidence":0.9}"#]
+        );
+        // баланс не закрыт — кандидатов нет
+        assert!(json_candidates(r#"{"title":"Задача""#).is_empty());
+        // только пробелы — кандидатов нет
+        assert!(json_candidates("   \n\t  ").is_empty());
     }
 }
