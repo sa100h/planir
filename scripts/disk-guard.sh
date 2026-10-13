@@ -10,7 +10,7 @@
 # но ТОЛЬКО когда свободно меньше порога и в момент уборки нет живой сборки.
 #
 # Что запрещено (категорически, вне зависимости от порога):
-#   podman image prune -a (unosит кэш слоёв — джоба скана образа росла до 476 с),
+#   podman image prune -a (сносит кэш слоёв — джоба скана образа росла до 476 с),
 #   rm -rf target целиком, удаление target/release, удаление образов по имени,
 #   любые действия с БД и каталогами вне репозитория.
 #
@@ -64,15 +64,16 @@ LOGFILE="${DISK_GUARD_LOG:-/tmp/plannir-disk-guard.log}"
 
 # Корень основного чекаута. Скрипт лежит в scripts/; если мы в worktree
 # (<root>/.worktrees/<id>), основной чекаут — на два уровня выше; если в
-# основном — на один. Переопределение — через REPO_ROOT.
+# основным — на один. Переопределение — REPO_ROOT (если задан, берётся как есть).
 script_dir=$(cd "$(dirname "$0")" && pwd)
-git_dir_rel=$(git -C "$script_dir" rev-parse --git-dir 2>/dev/null || true)
-if [[ "${git_dir_rel:-}" == *worktrees* ]]; then
-    REPO_ROOT="$(dirname "$(dirname "$script_dir")")"
-else
-    REPO_ROOT="$(dirname "$script_dir")"
+if [[ -z "${REPO_ROOT:-}" ]]; then
+    git_dir_rel=$(git -C "$script_dir" rev-parse --git-dir 2>/dev/null || true)
+    if [[ "${git_dir_rel:-}" == *worktrees* ]]; then
+        REPO_ROOT="$(dirname "$(dirname "$script_dir")")"
+    else
+        REPO_ROOT="$(dirname "$script_dir")"
+    fi
 fi
-REPO_ROOT="${REPO_ROOT_OVERRIDE:-$REPO_ROOT}"
 REPO_ROOT="${REPO_ROOT%/}"
 
 # Каталог сборки: общий с основным чекаутом, если переменная задана.
