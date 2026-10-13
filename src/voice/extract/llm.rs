@@ -587,4 +587,73 @@ mod tests {
             "два объекта — невалидный JSON, деградация"
         );
     }
+
+    // — границы `json_slice` (llm.rs:217-228). Fast-path `starts_with('{') && ends_with('}')`
+    //   (llm.rs:219-221) возвращает ЦЕЛОЕ; иначе срез `find('{')..=rfind('}')`
+    //   (llm.rs:222-227). Любой срез уходит в `serde_json::from_str` (llm.rs:211):
+    //   невалидный срез → `None` → деградация. Ожидаемые результаты (None/разбирается)
+    //   проверяются через `parse_llm_response`, как и все тесты модуля.
+
+    /// Случай 1: лишняя закрывающая скобка в КОНЦЕ. Fast-path (llm.rs:219-221) срабатывает
+    /// (строка начинается с `{` и заканчивается `}`) и возвращает ЦЕЛОЕ, включая хвост ` }`;
+    /// `serde_json::from_str` (llm.rs:211) видит «trailing characters» после объекта → `None`.
+    /// Валидный по смыслу ответ теряется: пайплайн уходит в детерминированную деградацию.
+    #[test]
+    fn trailing_brace_after_valid_object_is_rejected() {
+        let body = response_with(r#"{"title":"Задача","confidence":0.9} }"#);
+        assert!(
+            parse_llm_response(&body, "задача", &parser()).is_none(),
+            "fast-path возвращает целое с лишней закрывающей скобкой, serde отклоняет"
+        );
+    }
+
+    /// Случай 2: пояснения вокруг объекта, причём хвост ПОЯСНЕНИЯ содержит `}`. Fast-path
+    /// НЕ срабатывает (строка начинается с `Вот:`, не `{`), поэтому `json_slice` идёт
+    /// `find('{')..=rfind('}')` (llm.rs:222-223): `rfind` указывает на скобку в хвосте,
+    /// срез = `{"title":...}. Готово }` — невалидный JSON → `None`.
+    #[test]
+    fn prose_with_trailing_brace_in_tail_is_rejected() {
+        let body = response_with("Вот: {\"title\":\"Задача\",\"confidence\":0.9}. Готово }");
+        assert!(
+            parse_llm_response(&body, "задача", &parser()).is_none(),
+            "последняя скобка в хвосте попала в срез — невалидный JSON"
+        );
+    }
+
+    /// Случай 3: скобки ВНУТРИ строкового значения. Fast-path (llm.rs:219-221) возвращает
+    /// целое; скобки внутри JSON-строки — просто символы, объект идёт от первого `{` до
+    /// последнего `}`, срез не нужен. Разбор проходит, заголовок сохраняет скобки.
+    #[test]
+    fn braces_inside_title_string_are_preserved() {
+        let body = response_with(r#"{"title":"Задача {срочная}","confidence":0.9}"#);
+        let extraction =
+            parse_llm_response(&body, "задача", &parser()).expect("скобки в строке — не граница");
+        assert_eq!(extraction.task.title, "Задача {срочная}");
+    }
+
+    /// Случай 4: два объекта подряд. Fast-path (llm.rs:219-221) возвращает ЦЕЛОЕ — два
+    /// JSON-значения; `serde_json::from_str` (llm.rs:211) не принимает «trailing characters»
+    /// → `None`. (Тот же вход, что и у случая 12 первичного прогона
+    /// `two_objects_side_by_side_are_rejected`; здесь зафиксирован именно механизм
+    /// fast-path `json_slice`.)
+    #[test]
+    fn two_objects_fast_path_slice_is_rejected() {
+        let body = response_with(r#"{"x":1} {"title":"Задача","confidence":0.9}"#);
+        assert!(
+            parse_llm_response(&body, "задача", &parser()).is_none(),
+            "fast-path возвращает оба объекта — невалидно, деградация"
+        );
+    }
+
+    /// Случай 5: многострочный JSON с переносами и отступами. Fast-path (llm.rs:219-221)
+    /// возвращает целое; JSON допускает пробельные символы (включая переносы) между
+    /// токенами, поэтому `serde_json::from_str` (llm.rs:211) разбирает → ответ принимается.
+    #[test]
+    fn multiline_json_with_newlines_and_indent_is_parsed() {
+        let body = response_with("{\n  \"title\": \"Задача\",\n  \"confidence\": 0.9\n}");
+        let extraction =
+            parse_llm_response(&body, "задача", &parser()).expect("многострочный JSON валиден");
+        assert_eq!(extraction.task.title, "Задача");
+        assert!(!extraction.needs_review, "0.9 >= порога 0.8");
+    }
 }
