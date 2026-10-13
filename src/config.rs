@@ -235,15 +235,62 @@ mod tests {
         Config::parse_from(args)
     }
 
-    /// Одно общее исключение: тесты читают и (в `bind_addr_is_read_from_env`)
-    /// временно пишут переменные окружения `BIND_ADDR`, а `cargo test` гоняет
-    /// их параллельно в одном процессе. Мьютекс сериализует тесты, обращающиеся
-    /// к окружению, чтобы запись не затекла в параллельных читателей.
+    /// Тесты читают и временно пишут переменные окружения (clap читает поля
+    /// конфига из env), а `cargo test` гоняет их параллельно в одном процессе.
+    /// Мьютекс сериализует тесты, обращающиеся к окружению, чтобы запись не
+    /// затекла в параллельных читателей. Держать его надо, пока жив
+    /// `EnvGuard` — см. примечание к `EnvGuard`.
     fn locked_env() -> MutexGuard<'static, ()> {
         static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
         LOCK.get_or_init(Mutex::default)
             .lock()
             .unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Изолирует переменную окружения на время теста (RAII): переопределяет
+    /// значение и при выходе из scope — в том числе при панике — восстанавливает
+    /// исходное (или удаляет переменную, если её не было). Guard сам не берёт
+    /// мьютекс — тест обязан удерживать `locked_env()`, пока жив guard, иначе
+    /// запись затечёт в параллельных читателей. Поэтому `EnvGuard` создаётся
+    /// после `let _lock = locked_env();` и живёт до его конца.
+    struct EnvGuard {
+        name: &'static str,
+        prev: Option<String>,
+    }
+
+    impl EnvGuard {
+        /// Переопределить `name` значением `value`. Вызывать с удержанным
+        /// `locked_env()`, иначе запись затечёт в параллельных читателей.
+        fn set(name: &'static str, value: &str) -> Self {
+            let prev = std::env::var_os(name).map(|v| v.to_string_lossy().into_owned());
+            // SAFETY: тест удерживает `locked_env()` — окружение изолировано.
+            unsafe { std::env::set_var(name, value) };
+            Self { name, prev }
+        }
+
+        /// Удалить `name` (восстановить отсутствие переменной). Вызывать с
+        /// удержанным `locked_env()`.
+        fn unset(name: &'static str) -> Self {
+            let prev = std::env::var_os(name).map(|v| v.to_string_lossy().into_owned());
+            // SAFETY: тест удерживает `locked_env()` — окружение изолировано.
+            unsafe { std::env::remove_var(name) };
+            Self { name, prev }
+        }
+    }
+
+    impl Drop for EnvGuard {
+        fn drop(&mut self) {
+            match self.prev.take() {
+                Some(v) => {
+                    // SAFETY: тест удерживает `locked_env()` до конца scope.
+                    unsafe { std::env::set_var(self.name, v) }
+                }
+                None => {
+                    // SAFETY: см. выше.
+                    unsafe { std::env::remove_var(self.name) }
+                }
+            }
+        }
     }
 
     #[test]
@@ -269,8 +316,17 @@ mod tests {
         assert!(rendered.contains("[REDACTED]"));
     }
 
+    /// Явно переданные аргументы перекрывают и дефолты, и переменные окружения.
+    /// Утверждение `telegram_bot_token.is_none()` осмысленно только в чистом
+    /// окружении: `config_from` читает `TELEGRAM_BOT_TOKEN` из env (clap
+    /// `env =`), а слот агента, запущенный с поднятым Telegram-шлюзом, эту
+    /// переменную экспортирует — и проверка «не задан → None» падала. Поэтому
+    /// переменную изолируем на время теста (восстановление — при выходе из
+    /// scope, в том числе при панике).
     #[test]
     fn explicit_args_win_over_defaults() {
+        let _lock = locked_env();
+        let _token_env = EnvGuard::unset("TELEGRAM_BOT_TOKEN");
         let config = config_from(&[
             "plannir",
             "--database-url",
@@ -288,19 +344,21 @@ mod tests {
         assert!(config.telegram_bot_token.is_none());
     }
 
-    /// Литералы по умолчанию видны только в чистом окружении: в CI задан
-    /// `REDIS_URL`, и clap берёт его вместо `default_value` — это ожидаемое
-    /// поведение (среда приоритетнее литерала), поэтому здесь пропускаем.
+    /// Литералы по умолчанию проверяем в изолированном окружении: `bind_addr`,
+    /// `redis_url` и `log_format` читаются из env (clap `env =`), и если слот
+    /// агента или CI задали эти переменные, литерал `default_value` перекрывается.
+    /// Раньше тест «пропускался» при их заданности — а значит в CI он ничего не
+    /// проверял (гейт считает `[пропуск]` и падает). Теперь переменные изолируем
+    /// (удаляем на время теста, восстанавливаем при выходе из scope) и дефолты
+    /// проверяются всегда.
     #[test]
     fn defaults_apply_in_clean_environment() {
-        let _guard = locked_env();
-        let shadowed = ["BIND_ADDR", "REDIS_URL", "LOG_FORMAT"]
-            .iter()
-            .any(|name| std::env::var_os(name).is_some());
-        if shadowed {
-            eprintln!("[пропуск] в окружении заданы BIND_ADDR/REDIS_URL/LOG_FORMAT");
-            return;
-        }
+        let _lock = locked_env();
+        let _env = [
+            EnvGuard::unset("BIND_ADDR"),
+            EnvGuard::unset("REDIS_URL"),
+            EnvGuard::unset("LOG_FORMAT"),
+        ];
 
         let config = config_from(&["plannir", "--database-url", "postgres://localhost/db"]);
         assert!(config.bind_addr.ip().is_unspecified());
@@ -318,23 +376,16 @@ mod tests {
     /// попадает в конфиг.
     #[test]
     fn bind_addr_is_read_from_env() {
-        let _guard = locked_env();
-        let prev = std::env::var_os("BIND_ADDR");
-        // Непреднамеренная запись сюда не могла затечь в параллельных читателях
-        // (см. locked_env); значения демонстративно с адресом и нестандартным
-        // портом, чтобы проверить разбор, а не дефолт.
-        unsafe { std::env::set_var("BIND_ADDR", "0.0.0.0:8123") };
+        let _lock = locked_env();
+        // Значения демонстративно с адресом и нестандартным портом, чтобы
+        // проверить разбор, а не дефолт. Восстановление — в `EnvGuard` при
+        // выходе из scope (в том числе при панике), мьютекс держит `_lock`.
+        let _bind_env = EnvGuard::set("BIND_ADDR", "0.0.0.0:8123");
         let config = config_from(&["plannir", "--database-url", "postgres://localhost/db"]);
         assert_eq!(
             config.bind_addr,
             SocketAddr::from_str("0.0.0.0:8123").unwrap()
         );
-        // Восстановление — в самом конце: если assert выше упал, переменная всё
-        // равно вернётся исходной, а _guard отпустит мьютекс при выходе.
-        match prev {
-            Some(v) => unsafe { std::env::set_var("BIND_ADDR", v) },
-            None => unsafe { std::env::remove_var("BIND_ADDR") },
-        }
     }
 
     #[test]
@@ -369,6 +420,15 @@ mod tests {
 
     #[test]
     fn s3_settings_are_read_from_args_and_default_region() {
+        let _lock = locked_env();
+        // `bare`-проверки (`is_none`) и дефолт региона осмысленны только в
+        // изолированном окружении: `S3_ENDPOINT_URL`/`S3_BUCKET`/`S3_REGION`
+        // читаются из env (clap `env =`) и затеняют литералы.
+        let _env = [
+            EnvGuard::unset("S3_ENDPOINT_URL"),
+            EnvGuard::unset("S3_BUCKET"),
+            EnvGuard::unset("S3_REGION"),
+        ];
         let config = config_from(&[
             "plannir",
             "--database-url",
@@ -387,22 +447,19 @@ mod tests {
         assert!(bare.s3_bucket.is_none());
     }
 
-    /// Как и в `defaults_apply_in_clean_environment`: в CI переменные окружения
-    /// приоритетнее литералов, поэтому умолчания проверяем только в чистой среде.
+    /// Умолчания webhook-а (все `Option`-поля `None`, `register_webhook=false`)
+    /// осмысленны только в изолированном окружении: переменные читаются из env
+    /// (clap `env =`) и затеняют `None`/`false`. Раньше тест «пропускался» при
+    /// их заданности, а теперь изолируем переменные и проверяем всегда.
     #[test]
     fn webhook_defaults_to_disabled() {
-        let shadowed = [
-            "WEBHOOK_PATH_TOKEN",
-            "WEBHOOK_SECRET_TOKEN",
-            "WEBHOOK_PUBLIC_URL",
-            "REGISTER_WEBHOOK",
-        ]
-        .iter()
-        .any(|name| std::env::var_os(name).is_some());
-        if shadowed {
-            eprintln!("[пропуск] в окружении заданы переменные webhook-а");
-            return;
-        }
+        let _lock = locked_env();
+        let _env = [
+            EnvGuard::unset("WEBHOOK_PATH_TOKEN"),
+            EnvGuard::unset("WEBHOOK_SECRET_TOKEN"),
+            EnvGuard::unset("WEBHOOK_PUBLIC_URL"),
+            EnvGuard::unset("REGISTER_WEBHOOK"),
+        ];
 
         let config = config_from(&["plannir", "--database-url", "postgres://localhost/db"]);
         assert!(config.webhook_path_token.is_none());
