@@ -427,4 +427,149 @@ mod tests {
         assert_eq!(extraction.source, "llm");
         assert!(extraction.needs_review);
     }
+
+    // — дополнение первичного прогона: поведение на «искренних» ответах модели —
+    // Каждый тест ссылается на строку llm.rs, задающую ожидание (таблица — в отчёте).
+
+    /// 1. Липшее неизвестное поле: `LlmFields` без `deny_unknown_fields`
+    /// (llm.rs:68-69: «неизвестные поля игнорируются») — serde игнорирует `foo`,
+    /// разбор проходит, деградации нет.
+    #[test]
+    fn unknown_field_is_ignored_not_rejected() {
+        let body = response_with(r#"{"title":"Задача","confidence":0.9,"foo":1}"#);
+        let extraction =
+            parse_llm_response(&body, "задача", &parser()).expect("неизвестное поле не роняет");
+        assert_eq!(extraction.source, "llm");
+        assert_eq!(extraction.task.title, "Задача");
+        assert!(!extraction.needs_review, "0.9 >= порога 0.8");
+    }
+
+    /// 2. Пояснения вокруг объекта БЕЗ markdown-забора: `json_slice` берёт
+    /// первый `{` и последний `}` (llm.rs:222-227) и вырезает объект из-под текста.
+    #[test]
+    fn prose_around_json_without_fence_is_extracted() {
+        let body = response_with("Вот результат: {\"title\":\"Задача\",\"confidence\":0.9} Готово");
+        let extraction =
+            parse_llm_response(&body, "задача", &parser()).expect("объект внутри пояснений");
+        assert_eq!(extraction.task.title, "Задача");
+        assert!(!extraction.needs_review, "0.9 >= порога 0.8");
+    }
+
+    /// 4. `title` числом: `Option<String>` не примет число — `from_str`
+    /// (llm.rs:211) падает, `?` даёт `None` → деградация.
+    #[test]
+    fn numeric_title_is_rejected() {
+        let body = response_with(r#"{"title":123}"#);
+        assert!(
+            parse_llm_response(&body, "задача", &parser()).is_none(),
+            "title числом — не строка, деградация"
+        );
+    }
+
+    /// 5. `confidence` = 1.5: `clamp(0.0, 1.0)` (llm.rs:257) → 1.0;
+    /// 1.0 >= порога 0.8 → `needs_review == false` (llm.rs:281).
+    #[test]
+    fn confidence_above_one_is_clamped_down() {
+        let body = response_with(r#"{"title":"Задача","confidence":1.5}"#);
+        let extraction = parse_llm_response(&body, "задача", &parser()).expect("разбирается");
+        assert_eq!(extraction.task.confidence, 1.0);
+        assert!(!extraction.needs_review);
+    }
+
+    /// 6. `confidence` = -3: `clamp` (llm.rs:257) → 0.0; 0.0 < 0.8 →
+    /// `needs_review == true` (llm.rs:281).
+    #[test]
+    fn confidence_below_zero_is_clamped_up_and_flagged() {
+        let body = response_with(r#"{"title":"Задача","confidence":-3}"#);
+        let extraction = parse_llm_response(&body, "задача", &parser()).expect("разбирается");
+        assert_eq!(extraction.task.confidence, 0.0);
+        assert!(extraction.needs_review);
+    }
+
+    /// 7. `remind_offset_min`: 0 и отрицательные отфильтрованы (`*minutes > 0`),
+    /// слишком большие урезаны `.min(MAX_REMIND_OFFSET_MIN)` (llm.rs:267-270).
+    /// Фраза без даты и без «за N минут» — модель не переопределяется парсером.
+    #[test]
+    fn remind_offset_zero_negative_rejected_too_large_clamped() {
+        let phrase = "сделать отчёт"; // ни даты, ни «за N минут»
+        for (raw, expected) in [
+            (0i32, None),
+            (-5, None),
+            (999_999, Some(MAX_REMIND_OFFSET_MIN)),
+        ] {
+            let body = response_with(&format!(
+                "{{\"title\":\"Задача\",\"remind_offset_min\":{raw}}}"
+            ));
+            let extraction = parse_llm_response(&body, phrase, &parser())
+                .expect("заголовок валиден, разбор идёт");
+            assert_eq!(
+                extraction.task.remind_offset_min, expected,
+                "remind_offset_min={raw}"
+            );
+        }
+    }
+
+    /// 8. Тегов больше `TAGS_MAX_COUNT` (20): `.take(TAGS_MAX_COUNT)` (llm.rs:253)
+    /// берёт первые 20, лишние обрезаются ДО `dedup`.
+    #[test]
+    fn tags_beyond_max_are_truncated_to_first_20() {
+        let tags: Vec<String> = (0..25).map(|i| format!("tag{i}")).collect();
+        let body = format!(
+            "{{\"title\":\"Задача\",\"tags\":{}}}",
+            serde_json::to_string(&tags).expect("сериализация списка тегов")
+        );
+        let extraction = parse_llm_response(&body, "задача", &parser()).expect("разбирается");
+        assert_eq!(
+            extraction.task.tags,
+            (0..20).map(|i| format!("tag{i}")).collect::<Vec<_>>(),
+            "ровно первые 20 тегов"
+        );
+        assert_eq!(extraction.task.tags.len(), domain::TAGS_MAX_COUNT);
+    }
+
+    /// 9. Дубликатные теги: `.dedup()` (llm.rs:255) убирает СОСЕДНИЕ повторы.
+    /// `["a","a","b"]` → `["a","b"]`.
+    #[test]
+    fn adjacent_duplicate_tags_are_deduped() {
+        let body = response_with(r#"{"title":"Задача","tags":["a","a","b"],"confidence":0.9}"#);
+        let extraction = parse_llm_response(&body, "задача", &parser()).expect("разбирается");
+        assert_eq!(extraction.task.tags, vec!["a".to_owned(), "b".to_owned()]);
+    }
+
+    /// 10. `title` длиннее `TITLE_MAX_LEN` (512): `truncate_chars` (llm.rs:233)
+    /// режет по СИМВОЛУ (char), не по байту — на кириллице 600 «а» → 512 «а»,
+    /// результат НЕ `None` (llm.rs:238: 512 входит в 3..=512).
+    #[test]
+    fn overlong_title_is_truncated_by_char_not_bytes() {
+        let long = "а".repeat(600);
+        let body =
+            response_with(&serde_json::json!({"title": long, "confidence": 0.9}).to_string());
+        let extraction = parse_llm_response(&body, "задача", &parser()).expect("разбирается");
+        assert_eq!(extraction.task.title, "а".repeat(512));
+        assert_eq!(extraction.task.title.chars().count(), domain::TITLE_MAX_LEN);
+    }
+
+    /// 11. `content` из одних пробелов: `json_slice` (llm.rs:217-228) не найдёт
+    /// `{` → `None` → деградация.
+    #[test]
+    fn whitespace_only_content_is_rejected() {
+        let body = response_with("   \n\t  ");
+        assert!(
+            parse_llm_response(&body, "задача", &parser()).is_none(),
+            "в content нет JSON"
+        );
+    }
+
+    /// 12. Два объекта подряд: fast-path `json_slice` (llm.rs:219-221) возвращает
+    /// ЦЕЛОЕ (строка начинается с `{` и заканчивается `}`), но это два
+    /// JSON-значения — `from_str` (llm.rs:211) падает на «trailing characters»
+    /// → `None`. Фактическое поведение: деградация, а не разбор первого объекта.
+    #[test]
+    fn two_objects_side_by_side_are_rejected() {
+        let body = response_with(r#"{"a":1} {"title":"Задача","confidence":0.9}"#);
+        assert!(
+            parse_llm_response(&body, "задача", &parser()).is_none(),
+            "два объекта — невалидный JSON, деградация"
+        );
+    }
 }
