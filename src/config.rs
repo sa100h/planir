@@ -137,6 +137,13 @@ pub struct Config {
     #[arg(long, env = "REGISTER_WEBHOOK", action = clap::ArgAction::SetTrue)]
     pub register_webhook: bool,
 
+    /// Применить миграции к базе и **завершиться** (HTTP-сервер не стартует).
+    /// Отдельный шаг деплоя до запуска приложения (ТЗ § P9-T1: «миграции
+    /// отдельным шагом до старта новой версии»). Флаг намеренно не привязан к
+    /// переменной окружения: это разовая команда, а не постоянное поведение.
+    #[arg(long, action = clap::ArgAction::SetTrue)]
+    pub migrate: bool,
+
     /// Адрес S3-совместимого хранилища (MinIO dev: `http://minio:9000`, P4-T2).
     /// Без него (или без `S3_BUCKET`) приём аудио выключен.
     #[arg(long, env = "S3_ENDPOINT_URL")]
