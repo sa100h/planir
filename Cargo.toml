@@ -59,7 +59,7 @@ dotenv = "0.15"
 # Это фича уже имеющегося tokio, новых крейтов в дереве не появляется.
 tokio = { version = "1", features = ["test-util"] }
 wiremock = "0.6"
-httpmock = "0.7"
+httpmock = "0.8"
 
 [profile.dev]
 # Замер варианта A: строки и символы остаются (бэктрассы читаемы),
