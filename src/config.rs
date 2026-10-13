@@ -246,6 +246,52 @@ mod tests {
             .unwrap_or_else(|e| e.into_inner())
     }
 
+    /// Изолирует переменную окружения на время теста (RAII): переопределяет
+    /// значение и при выходе из scope — в том числе при панике — восстанавливает
+    /// исходное (или удаляет переменную, если её не было). Guard сам не берёт
+    /// мьютекс — тест обязан удерживать `locked_env()`, пока жив guard, иначе
+    /// запись затечёт в параллельных читателей. Поэтому `EnvGuard` создаётся
+    /// после `let _lock = locked_env();` и живёт до его конца.
+    struct EnvGuard {
+        name: &'static str,
+        prev: Option<String>,
+    }
+
+    impl EnvGuard {
+        /// Переопределить `name` значением `value`. Вызывать с удержанным
+        /// `locked_env()`, иначе запись затечёт в параллельных читателей.
+        fn set(name: &'static str, value: &str) -> Self {
+            let prev = std::env::var_os(name).map(|v| v.to_string_lossy().into_owned());
+            // SAFETY: тест удерживает `locked_env()` — окружение изолировано.
+            unsafe { std::env::set_var(name, value) };
+            Self { name, prev }
+        }
+
+        /// Удалить `name` (восстановить отсутствие переменной). Вызывать с
+        /// удержанным `locked_env()`.
+        fn unset(name: &'static str) -> Self {
+            let prev = std::env::var_os(name).map(|v| v.to_string_lossy().into_owned());
+            // SAFETY: тест удерживает `locked_env()` — окружение изолировано.
+            unsafe { std::env::remove_var(name) };
+            Self { name, prev }
+        }
+    }
+
+    impl Drop for EnvGuard {
+        fn drop(&mut self) {
+            match self.prev.take() {
+                Some(v) => {
+                    // SAFETY: тест удерживает `locked_env()` до конца scope.
+                    unsafe { std::env::set_var(self.name, v) }
+                }
+                None => {
+                    // SAFETY: см. выше.
+                    unsafe { std::env::remove_var(self.name) }
+                }
+            }
+        }
+    }
+
     #[test]
     fn secret_is_not_leaked_in_debug_or_display() {
         let secret = Secret::new("postgres://user:hunter2@db:5432/plannir");
