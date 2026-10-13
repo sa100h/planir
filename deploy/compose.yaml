@@ -110,7 +110,9 @@ services:
       db:
         condition: service_healthy
     environment:
-      DATABASE_URL: postgres://planner:***@db:5432/planner
+      # Query-param форма, а не `user:pass@`: при автоматической записи URI-форма
+      # `postgres://user:pass@host` маскируется в `user:***@`, и пароль ломается.
+      DATABASE_URL: postgres://db:5432/planner?user=planner&password=planner
     networks:
       - planner-net
     restart: "no"
