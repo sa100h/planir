@@ -82,7 +82,7 @@ async fn stt_success_local() {
     assert_eq!(transcript.language.as_deref(), Some("ru"));
     assert_eq!(transcript.duration_secs, Some(0.5));
     assert_eq!(transcript.provider, "local");
-    mock.assert_hits(1);
+    mock.assert_calls(1);
 }
 
 /// 200: поле `provider` = "openai" при внешнем провайдере.
@@ -103,7 +103,7 @@ async fn stt_success_openai_marks_provider() {
 
     assert_eq!(transcript.provider, "openai");
     assert_eq!(transcript.text, "ответ");
-    mock.assert_hits(1);
+    mock.assert_calls(1);
 }
 
 /// 401: перманентная ошибка, без повторных попыток.
@@ -124,7 +124,7 @@ async fn stt_unauthorized_is_permanent_single_attempt() {
         err_is(&err, "Permanent"),
         "401 обязан быть Permanent, получено: {err:?}"
     );
-    mock.assert_hits(1);
+    mock.assert_calls(1);
 }
 
 /// 429: временная ошибка, 3 попытки суммарно.
@@ -145,7 +145,7 @@ async fn stt_rate_limited_is_transient_three_attempts() {
         err_is(&err, "Transient"),
         "429 обязан быть Transient, получено: {err:?}"
     );
-    mock.assert_hits(3);
+    mock.assert_calls(3);
 }
 
 /// Таймаут клиента > задержки мока: все 3 попытки — Transient.
@@ -170,7 +170,7 @@ async fn stt_slow_provider_times_out_all_attempts() {
         err_is(&err, "Transient"),
         "таймаут обязан быть Transient, получено: {err:?}"
     );
-    mock.assert_hits(3);
+    mock.assert_calls(3);
 }
 
 /// 500 → 200: первый запрос бьётся в мок с 500 (Transient, 3 попытки),
@@ -194,7 +194,7 @@ async fn stt_transient_500_then_success() {
         err_is(&err, "Transient"),
         "500 обязан быть Transient, получено: {err:?}"
     );
-    fail_mock.assert_hits(3);
+    fail_mock.assert_calls(3);
 
     // Фаза 2: провайдер на втором адресе, мок с 200 — повторный вызов идёт.
     let healthy = MockServer::start();
@@ -209,7 +209,7 @@ async fn stt_transient_500_then_success() {
         .await
         .expect("после восстановления провайдер отвечает");
     assert_eq!(transcript.text, "всё получилось");
-    ok_mock.assert_hits(1);
+    ok_mock.assert_calls(1);
 }
 
 /// 500 постоянно: 3 Transient-попытки, итог — Transient.
@@ -229,7 +229,7 @@ async fn stt_persistent_500_is_transient_after_three_attempts() {
         err_is(&err, "Transient"),
         "500 обязан быть Transient, получено: {err:?}"
     );
-    mock.assert_hits(3);
+    mock.assert_calls(3);
 }
 
 /// 200 + пустой `text`: перманентная ошибка, 1 попытка.
@@ -251,7 +251,7 @@ async fn stt_empty_text_is_permanent() {
         err_is(&err, "Permanent"),
         "пустой текст обязан быть Permanent, получено: {err:?}"
     );
-    mock.assert_hits(1);
+    mock.assert_calls(1);
 }
 
 /// Без `STT_API_KEY` при `openai`: Permanent без паники, HTTP не подаётся.
@@ -272,7 +272,7 @@ async fn stt_openai_without_key_is_permanent_no_http() {
         err_is(&err, "Permanent"),
         "отсутствие ключа обязан быть Permanent, получено: {err:?}"
     );
-    assert!(_untouched.hits() == 0, "HTTP-запрос не должен уходить");
+    assert!(_untouched.calls() == 0, "HTTP-запрос не должен уходить");
 }
 
 /// Переключение провайдера **конфигом** (`STT_PROVIDER`): ветка `openai` берётся
@@ -314,7 +314,7 @@ async fn stt_provider_switches_by_config() {
         .expect("провайдер из конфига обязан ответить");
     assert_eq!(transcript.text, "из конфига");
     assert_eq!(transcript.provider, "openai");
-    mock.assert_hits(1);
+    mock.assert_calls(1);
 
     if std::env::var_os("STT_PROVIDER").is_none() {
         let default_config = Config::parse_from([
@@ -354,7 +354,7 @@ async fn stt_local_sends_configured_api_key() {
         .expect("успешная транскрипция с ключом");
 
     assert_eq!(transcript.text, "с ключом");
-    mock.assert_hits(1);
+    mock.assert_calls(1);
 }
 
 /// Связка ключа в конструкторе из конфига: задан — `Some`, не задан — `None`.

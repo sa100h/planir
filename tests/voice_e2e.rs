@@ -131,8 +131,8 @@ fn ok_body() -> Value {
 
 /// Ответ на нажатие без текста плашки: `show_alert:false` и нет поля `text`.
 fn is_textless_answer(request: &httpmock::prelude::HttpMockRequest) -> bool {
-    let body = request.body.as_deref().unwrap_or_default();
-    let body = String::from_utf8_lossy(body);
+    let body = request.body().to_vec();
+    let body = String::from_utf8_lossy(&body);
     body.contains("\"show_alert\":false") && !body.contains("\"text\"")
 }
 
@@ -346,7 +346,7 @@ impl Stand {
         self.server.mock(|when, then| {
             when.method(POST)
                 .path("/v1/chat/completions")
-                .body_contains(phrase);
+                .body_includes(phrase);
             then.status(200).json_body(llm_body(title));
         })
     }
@@ -359,7 +359,7 @@ impl Stand {
         self.server.mock(|when, then| {
             when.method(POST)
                 .path(bot_path("answerCallbackQuery"))
-                .matches(is_textless_answer);
+                .is_true(is_textless_answer);
             then.status(200).json_body(ok_body());
         })
     }
@@ -369,7 +369,7 @@ impl Stand {
         self.server.mock(|when, then| {
             when.method(POST)
                 .path(bot_path("sendMessage"))
-                .body_contains(fragment);
+                .body_includes(fragment);
             then.status(200).json_body(ok_body());
         })
     }
@@ -379,7 +379,7 @@ impl Stand {
         self.server.mock(|when, then| {
             when.method(POST)
                 .path(bot_path("answerCallbackQuery"))
-                .body_contains(fragment);
+                .body_includes(fragment);
             then.status(200).json_body(ok_body());
         })
     }
@@ -389,7 +389,7 @@ impl Stand {
         self.server.mock(|when, then| {
             when.method(POST)
                 .path(bot_path("editMessageText"))
-                .body_contains(fragment);
+                .body_includes(fragment);
             then.status(200).json_body(ok_body());
         })
     }
@@ -536,8 +536,8 @@ async fn voice_pipeline_creates_task_on_confirm_and_never_twice() -> Result<(), 
     let preview = stand.server.mock(|when, then| {
         when.method(POST)
             .path(bot_path("sendMessage"))
-            .body_contains("Позвонить маме")
-            .body_contains("cf:c:");
+            .body_includes("Позвонить маме")
+            .body_includes("cf:c:");
         then.status(200).json_body(ok_body());
     });
 
@@ -545,9 +545,9 @@ async fn voice_pipeline_creates_task_on_confirm_and_never_twice() -> Result<(), 
     let payload = stand.queued_payload(&job_id).await;
     stand.run_pipeline(payload.clone()).await;
 
-    assert_eq!(stt.hits(), 1, "аудио ушло в STT один раз");
-    assert_eq!(llm.hits(), 1, "фраза ушла в извлечение один раз");
-    assert_eq!(preview.hits(), 1, "превью с кнопками отправлено");
+    assert_eq!(stt.calls(), 1, "аудио ушло в STT один раз");
+    assert_eq!(llm.calls(), 1, "фраза ушла в извлечение один раз");
+    assert_eq!(preview.calls(), 1, "превью с кнопками отправлено");
 
     let (pending_id, fields) = stand.pending(user_id).await.expect("подтверждение создано");
     assert_eq!(fields["title"], "Позвонить маме");
@@ -595,12 +595,12 @@ async fn voice_pipeline_creates_task_on_confirm_and_never_twice() -> Result<(), 
         "при активном календаре поставлена синхронизация"
     );
     assert_eq!(
-        created.hits(),
+        created.calls(),
         1,
         "сообщение с кнопками обновлено на «создана»"
     );
-    assert_eq!(quiet.hits(), 1, "нажатие подтверждено без текста плашки");
-    assert_eq!(answer.hits(), 0, "отказа быть не должно");
+    assert_eq!(quiet.calls(), 1, "нажатие подтверждено без текста плашки");
+    assert_eq!(answer.calls(), 0, "отказа быть не должно");
 
     // Повторное нажатие: та же задача, второго INSERT нет, ответ «уже создана».
     let already = stand.answer_mock("уже создана");
@@ -622,7 +622,11 @@ async fn voice_pipeline_creates_task_on_confirm_and_never_twice() -> Result<(), 
         1,
         "повторное нажатие не ставит вторую синхронизацию"
     );
-    assert_eq!(already.hits(), 1, "на повтор отвечаем «задача уже создана»");
+    assert_eq!(
+        already.calls(),
+        1,
+        "на повтор отвечаем «задача уже создана»"
+    );
 
     // Ветка «календарь не подключён»: задача создаётся, синхронизации нет.
     stand.deactivate_calendar(user_id).await;
@@ -698,7 +702,7 @@ async fn expired_confirmation_is_refused_and_removed() -> Result<(), Box<dyn Err
         ))
         .await;
 
-    assert_eq!(expired.hits(), 1, "истёкшее подтверждение — явный отказ");
+    assert_eq!(expired.calls(), 1, "истёкшее подтверждение — явный отказ");
     assert_eq!(stand.task_count(user_id).await, 0, "задача не создана");
     assert_eq!(
         stand.pending_count(user_id).await,
@@ -745,7 +749,7 @@ async fn foreign_confirmation_is_refused_without_changes() -> Result<(), Box<dyn
     );
     stand.feed(update).await;
 
-    assert_eq!(refused.hits(), 1, "чужое подтверждение — отказ");
+    assert_eq!(refused.calls(), 1, "чужое подтверждение — отказ");
     assert_eq!(
         stand.pending_count(owner_id).await,
         1,
@@ -792,7 +796,7 @@ async fn edit_is_limited_to_two_extractions() -> Result<(), Box<dyn Error>> {
             504,
         ))
         .await;
-    assert_eq!(prompt.hits(), 1, "«Изменить» просит новую формулировку");
+    assert_eq!(prompt.calls(), 1, "«Изменить» просит новую формулировку");
 
     // Правка 1: следующее текстовое сообщение — новая формулировка.
     let second_llm = stand.llm_mock("позвонить папе", "Позвонить папе");
@@ -805,7 +809,7 @@ async fn edit_is_limited_to_two_extractions() -> Result<(), Box<dyn Error>> {
         .expect("подтверждение на месте");
     assert_eq!(fields["title"], "Позвонить папе", "поля пересобраны");
     assert_eq!(fields["edit_attempts"], 1, "потрачена одна попытка");
-    assert_eq!(second_llm.hits(), 1);
+    assert_eq!(second_llm.calls(), 1);
 
     // Правка 2 — последняя разрешённая.
     let reworked_second = stand.send_mock("Правка 2 из 2");
@@ -831,7 +835,7 @@ async fn edit_is_limited_to_two_extractions() -> Result<(), Box<dyn Error>> {
         .expect("подтверждение на месте");
     assert_eq!(fields["title"], "Позвонить бабушке");
     assert_eq!(fields["edit_attempts"], 2, "вторая попытка потрачена");
-    assert_eq!(third_llm.hits(), 1);
+    assert_eq!(third_llm.calls(), 1);
 
     // Третья правка запрещена: дальше — ручной ввод.
     let limit = stand.answer_mock("Больше править не могу");
@@ -844,17 +848,17 @@ async fn edit_is_limited_to_two_extractions() -> Result<(), Box<dyn Error>> {
         ))
         .await;
     assert_eq!(
-        reworked_first.hits(),
+        reworked_first.calls(),
         1,
         "превью после первой правки отправлено"
     );
     assert_eq!(
-        reworked_second.hits(),
+        reworked_second.calls(),
         1,
         "превью после второй правки отправлено"
     );
-    assert_eq!(limit.hits(), 1, "лимит повторных извлечений объявлен");
-    assert_eq!(first_llm.hits(), 1, "лишних обращений к модели не было");
+    assert_eq!(limit.calls(), 1, "лимит повторных извлечений объявлен");
+    assert_eq!(first_llm.calls(), 1, "лишних обращений к модели не было");
     assert_eq!(
         stand.task_count(user_id).await,
         0,
@@ -890,9 +894,9 @@ async fn cancel_deletes_confirmation_without_task() -> Result<(), Box<dyn Error>
         ))
         .await;
 
-    assert_eq!(toast.hits(), 1, "отмена подтверждается плашкой");
+    assert_eq!(toast.calls(), 1, "отмена подтверждается плашкой");
     assert_eq!(
-        cancelled.hits(),
+        cancelled.calls(),
         1,
         "сообщение с кнопками заменено на «отменено»"
     );

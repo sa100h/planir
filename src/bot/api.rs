@@ -428,7 +428,7 @@ mod tests {
         let mock = server.mock(|when, then| {
             when.method(httpmock::Method::POST)
                 .path("/bot123456:TEST-FIXTURE-TOKEN/sendMessage")
-                .json_body_partial(
+                .json_body_includes(
                     json!({
                         "chat_id": 42,
                         "text": "привет",
