@@ -14,6 +14,12 @@
 //! С `--register-webhook` сервис при старте вызывает `setWebhook` и печатает
 //! `getWebhookInfo` (нужны `TELEGRAM_BOT_TOKEN`, `WEBHOOK_PATH_TOKEN`,
 //! `WEBHOOK_SECRET_TOKEN`, `WEBHOOK_PUBLIC_URL`).
+//!
+//! С `--migrate` сервис применяет миграции к базе (`plannir::db::run_migrations`)
+//! и завершается с кодом 0, **не** поднимая HTTP-сервер. Это отдельный шаг
+//! деплоя: контейнерный стенд запускает его как одноразовый сервис
+//! (`deploy/compose.yaml`: `migrate`) до старта `app`. Повторный прогон
+//! идемпотентен — `sqlx` пропускает уже применённые миграции.
 
 use std::error::Error;
 use std::sync::Arc;
@@ -31,6 +37,14 @@ use plannir::telemetry;
 async fn main() -> Result<(), Box<dyn Error>> {
     let config = Config::load();
     telemetry::init(&config)?;
+
+    // `--migrate`: отдельный шаг деплоя до старта приложения — применить
+    // миграции и завершиться, не поднимая HTTP-сервер (deploy/compose.yaml:
+    // одноразовый сервис `migrate`).
+    if config.migrate {
+        run_migrations_command(&config).await?;
+        return Ok(());
+    }
 
     // Конфигурация webhook-а проверяется до старта: неверный скрытый путь не
     // должен превращаться в молчаливо недоступный маршрут.
@@ -109,6 +123,22 @@ fn build_state(config: &Config, pool: sqlx::PgPool, redis: redis::Client) -> App
     AppState::with_updates(config.clone(), pool, redis, Arc::new(dispatcher))
         .with_storage(store)
         .with_calendar_keyring(keyring)
+}
+
+/// `--migrate`: создать пул к базе, применить миграции, доложить результат и
+/// завершиться. Пул закрывается при выходе из области — соединение не удерживаем.
+///
+/// # Ошибки
+/// Возвращает ошибку, если база недоступна или миграция сломалась; код
+/// возврата процесса — 1 (не 0), чтобы `service_completed_successfully` в
+/// compose не пропустил сломанный шаг.
+async fn run_migrations_command(config: &Config) -> Result<(), Box<dyn Error>> {
+    let pool = db::create_pool(config.database_url.expose(), &PoolConfig::default()).await?;
+    db::run_migrations(&pool).await?;
+    // Явное закрытие пула до возврата из main.
+    pool.close().await;
+    tracing::info!("--migrate: миграции применены, завершение");
+    Ok(())
 }
 
 /// Зарегистрировать webhook в Telegram (`setWebhook`) и показать состояние.
