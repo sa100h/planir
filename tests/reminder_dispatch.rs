@@ -559,10 +559,25 @@ fn джиттер_детерминирован_и_в_границах() {
     );
 }
 
-/// Фиктивные часы: отправка ждёт ровно вычисленный джиттер (виртуальное время),
-/// то есть напоминание не уходит раньше назначенного разброса.
-#[tokio::test(start_paused = true)]
-async fn джиттер_откладывает_отправку_на_фиктивных_часах() -> Result<(), Box<dyn Error>> {
+/// Джиттер откладывается: обработчик ждёт вычисленный джиттер, прежде чем
+/// отдать отправку очереди, то есть напоминание не уходит раньше разброса.
+///
+/// Здесь — **реальные** (монотонные) часы с допуском, а не `start_paused = true`.
+/// С виртуальными часами `elapsed()` — виртуальное время, но внутри
+/// `dispatch()` идёт настоящий Redis (дедупликация, окно лимитов) и HTTP Bot
+/// API: пока рантайм «запаркован» на реальном сетевом ожидании, авто-подъём
+/// виртуальных часов раздувает `elapsed` до минут (в CI замечено `42471s` при
+/// ожидании `19s`), и точное `assert_eq!(elapsed, expected)` падало. Точное
+/// значение джиттера по всему диапазону закрепляет детерминированный чистый
+/// тест `джиттер_детерминирован_и_в_границах`; здесь проверяем **механизм** —
+/// что обработчик действительно дожидается свой джиттер и не уходит раньше.
+///
+/// Джиттер сознательно мал (2 с), а не полный [`DISPATCH_JITTER_SECS`]: на
+/// реальных часах обработчик бы проспал до 59 с, и двадцать приёмочных
+/// прогонов не уложились бы в лимит CI `test`. `with_jitter` для этого и
+/// существует («испытания берут меньшую»).
+#[tokio::test]
+async fn джиттер_откладывает_отправку() -> Result<(), Box<dyn Error>> {
     let Some(pool) = live_pool().await? else {
         return Ok(());
     };
@@ -575,20 +590,34 @@ async fn джиттер_откладывает_отправку_на_фикти�
     let task_id = ensure_task(&pool, user_id, "выпить таблетку", 8).await?;
     let payload = enqueue_reminder(&pool, user_id, task_id).await?;
     let key = payload["job_id"].as_str().unwrap_or_default().to_owned();
-    let expected = dispatch_jitter(&key, DISPATCH_JITTER_SECS);
+
+    // Та же граница, что обработчик передаст `dispatch_jitter` — значит мы
+    // сравниваем с ровно тем сном, что он совершит.
+    let jitter = Duration::from_secs(2);
+    let expected = dispatch_jitter(&key, jitter.as_secs().max(1));
 
     let handler = ReminderDispatchHandler::new(
         pool.clone(),
         Some(Arc::new(bot.queue(redis, Shutdown::new()))),
-    );
+    )
+    .with_jitter(jitter);
     let started = tokio::time::Instant::now();
     let outcome = handler.dispatch(payload).await?;
     let elapsed = started.elapsed();
 
     assert_eq!(outcome, DispatchOutcome::Sent);
-    assert_eq!(
-        elapsed, expected,
-        "отправка должна ждать ровно джиттер: получено {elapsed:?}, ожидалось {expected:?}"
+    // Нижняя граница: таймер не вернётся раньше джиттера, а монотонное время
+    // только идёт — значит обработчик дождался свой джиттер (не ушёл раньше).
+    // Верхняя — допуск на настоящий Redis/HTTP-трафик и зернистость таймера;
+    // точное значение джиттера здесь не гоняется (за ним чистый тест выше).
+    let headroom = Duration::from_secs(8);
+    assert!(
+        elapsed >= expected,
+        "отправка не должна уйти раньше джиттера: ждало {elapsed:?}, джиттер {expected:?}"
+    );
+    assert!(
+        elapsed <= expected + headroom,
+        "отправка не должна заметно превышать джиттер: ждало {elapsed:?}, джиттер {expected:?}"
     );
     assert_eq!(bot.hits(), 1);
     Ok(())
