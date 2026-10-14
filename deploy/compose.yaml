@@ -2,6 +2,63 @@
 # Версии сервисов закреплены для соответствия CI (postgres:18) и ТЗ
 # (Redis ≥ 6.2, MinIO). Docker-версия для CI — .github/workflows/ci.yml.
 
+# ── Общие переменные окружения для `app` и `jobs` (P4-T1) ─────────
+# `x-app-env` — якорь, к которому ссылаются оба сервиса через `*app-env`
+# (`environment: *app-env`). `app` и `jobs` читают тот же `Config`
+# (src/config.rs), поэтому двадцать kopии-переменных не разлетаются.
+# `BIND_ADDR` и `HOSTNAME` по смыслу служат серверу — jobs их читает, но
+# не использует; оставляю в якорне ради единого источника и не ломаю сходство.
+x-app-env: &app-env
+  # Query-param форма, а не `user:pass@`: при записи URI-формы
+  # `postgres://user:***@host` пароль (`***`) маскируется драйвером и строка
+  # подключения ломается — приёмка P4-T1 в «изменено».
+  DATABASE_URL: postgres://db:5432/planner?user=planner&password=planner
+  REDIS_URL: redis://redis:6379
+  # S3 — MinIO object storage; bucket plannir-audio создаётся ниже.
+  S3_ENDPOINT_URL: http://minio:9000
+  S3_REGION: us-east-1
+  S3_BUCKET: plannir-audio
+  # локально-токовые значения (dev); реальные — в .env.example
+  # / systemd credentials. Секреты в этом файле не хранятся.
+  TELEGRAM_BOT_TOKEN: "0:localdevtoken"
+  # Mini App (P3-T2): адрес для ссылок в сообщениях бота. Заглушка для
+  # локального стенда; без него бот отвечает текстом, но без кнопки.
+  MINI_APP_URL: "http://localhost:8080"
+  # Чат оператора для алертов (P6-T1b); пусто — только лог.
+  ADMIN_TG_ID: "${ADMIN_TG_ID:-}"
+  # STT (P4-T3 + sidecar P4-T6): whisper-серсив стенда (ниже), внешний
+  # ключ не нужен. Адрес по умолчанию — сервис `whisper` внутри сети;
+  # внешний STT подставляется переменной STT_BASE_URL из `.env`.
+  STT_PROVIDER: "${STT_PROVIDER:-local}"
+  STT_API_KEY: "${STT_API_KEY:-localdev-stt-key}"
+  STT_BASE_URL: "${STT_BASE_URL:-http://whisper:9000/v1}"
+  STT_MODEL: whisper-1
+  STT_LANGUAGE: ru
+  STT_TIMEOUT_SECS: "60"
+  # Извлечение задачи (P4-T4): без LLM — деградация до title = текст.
+  EXTRACT_PROVIDER: none
+  EXTRACT_API_KEY: ""
+  EXTRACT_BASE_URL: "http://127.0.0.1:8082/v1"
+  EXTRACT_MODEL: qwen2.5-7b-instruct
+  EXTRACT_TIMEOUT_SECS: "30"
+  # Webhook (P3-T1): без этих двух значений маршрут приёма апдитов не
+  # монтируется вовсе (404). Значения — заглушки для локального стенда.
+  WEBHOOK_PATH_TOKEN: "0123456789ab"
+  WEBHOOK_SECRET_TOKEN: "localdev-webhook-secret"
+  # Публичный адрес нужен только для регистрации webhook-а в Telegram
+  # (локально — туннель; в продё — домен с валидным сертификатом).
+  WEBHOOK_PUBLIC_URL: "http://localhost:8080"
+  # Адрес HTTP-прослушивания (код: src/config.rs::bind_addr; единственный
+  # источник). Совпадает с дефолтом кода и EXPOSE в Dockerfile.
+  BIND_ADDR: "0.0.0.0:8080"
+  HOSTNAME: localhost
+  # Админ-доступ (P8-T2): список операторов для `/api/v1/admin/*`.
+  # Пусто — админка закрыта для всех (по умолчанию закрыто).
+  ADMIN_TELEGRAM_IDS: "${ADMIN_TELEGRAM_IDS:-}"
+  # Соль маскирования ПДн в логах (P8-T2). Здесь — стендовая заглушка;
+  # в проде 32+ случайных байта из секрет-менеджера (deploy/hardening.md).
+  PII_SALT: "${PII_SALT:-localdev-pii-salt}"
+
 services:
   # ── Application ────────────────────────────────────────────────
   app:
@@ -24,53 +81,7 @@ services:
       # отвечает на /health — иначе первый голос упал бы в 502.
       whisper:
         condition: service_healthy
-    environment:
-      DATABASE_URL: postgres://planner:planner@db:5432/planner
-      REDIS_URL: redis://redis:6379
-      # S3 — MinIO object storage; bucket plannir-audio создаётся ниже.
-      S3_ENDPOINT_URL: http://minio:9000
-      S3_REGION: us-east-1
-      S3_BUCKET: plannir-audio
-      # Локально-токовые значения (dev); реальные — в .env.example
-      # / systemd credentials. Секреты в этом файле не хранятся.
-      TELEGRAM_BOT_TOKEN: "0:localdevtoken"
-      # Mini App (P3-T2): адрес для ссылок в сообщениях бота. Заглушка для
-      # локального стенда; без него бот отвечает текстом, но без кнопки.
-      MINI_APP_URL: "http://localhost:8080"
-      # Чат оператора для алертов (P6-T1b); пусто — только лог.
-      ADMIN_TG_ID: "${ADMIN_TG_ID:-}"
-      # STT (P4-T3 + sidecar P4-T6): whisper-сервис стенда (ниже), внешний
-      # ключ не нужен. Адрес по умолчанию — сервис `whisper` внутри сети;
-      # внешний STT подставляется переменной STT_BASE_URL из `.env`.
-      STT_PROVIDER: "${STT_PROVIDER:-local}"
-      STT_API_KEY: "${STT_API_KEY:-localdev-stt-key}"
-      STT_BASE_URL: "${STT_BASE_URL:-http://whisper:9000/v1}"
-      STT_MODEL: whisper-1
-      STT_LANGUAGE: ru
-      STT_TIMEOUT_SECS: "60"
-      # Извлечение задачи (P4-T4): без LLM — деградация до title = текст.
-      EXTRACT_PROVIDER: none
-      EXTRACT_API_KEY: ""
-      EXTRACT_BASE_URL: "http://127.0.0.1:8082/v1"
-      EXTRACT_MODEL: qwen2.5-7b-instruct
-      EXTRACT_TIMEOUT_SECS: "30"
-      # Webhook (P3-T1): без этих двух значений маршрут приёма апдейтов не
-      # монтируется вовсе (404). Значения — заглушки для локального стеда.
-      WEBHOOK_PATH_TOKEN: "0123456789ab"
-      WEBHOOK_SECRET_TOKEN: "localdev-webhook-secret"
-      # Публичный адрес нужен только для регистрации webhook-а в Telegram
-      # (локально — туннель; в проде — домен с валидным сертификатом).
-      WEBHOOK_PUBLIC_URL: "http://localhost:8080"
-      # Адрес HTTP-прослушивания (код: src/config.rs::bind_addr; единственный
-      # источник). Совпадает с дефолтом кода и EXPOSE в Dockerfile.
-      BIND_ADDR: "0.0.0.0:8080"
-      HOSTNAME: localhost
-      # Админ-доступ (P8-T2): список операторов для `/api/v1/admin/*`.
-      # Пусто — админка закрыта для всех (по умолчанию закрыто).
-      ADMIN_TELEGRAM_IDS: "${ADMIN_TELEGRAM_IDS:-}"
-      # Соль маскирования ПДн в логах (P8-T2). Здесь — стендовая заглушка;
-      # в проде 32+ случайных байта из секрет-менеджера (deploy/hardening.md).
-      PII_SALT: "${PII_SALT:-localdev-pii-salt}"
+    environment: *app-env
     # ── Ужесточение контейнера (P8-T2) ────────────────────────────
     # Образ уже non-root (`USER planner`, uid 1001 — Dockerfile), поэтому здесь
     # закрывается остальное: корень только для чтения, новых привилегий не
