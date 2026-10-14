@@ -110,6 +110,14 @@ pub struct Config {
     #[arg(long, env = "MINI_APP_URL")]
     pub mini_app_url: Option<String>,
 
+    /// Каталог со статикой Mini App (сборка Vite: `dist/index.html` +
+    /// `dist/assets/…`). Отдаётся сервером как fallback: GET / → index.html,
+    /// известный путь с расширением → файл, неизвестный путь с расширением → 404.
+    /// Отсутствие каталога не блокирует старт — сервер стартует и отдаёт 404
+    /// на всё (ту же статику отдаёт Caddy в проде, deploy/Caddyfile).
+    #[arg(long, env = "STATIC_DIR", default_value = "web/dist")]
+    pub static_dir: String,
+
     /// Telegram-чат оператора для служебных алертов (P6-T1b: переполнение
     /// очереди напоминаний). Не задан — алерт остаётся только в логе: молчаливое
     /// «отправлять некуда» лучше, чем падение.
@@ -374,6 +382,26 @@ mod tests {
     /// молча поднимался на 8080 (см. «Находки» в docs/tasks/P7-T1.md). После
     /// правки единая переменная — `BIND_ADDR`; значение с адресом гарантированно
     /// попадает в конфиг.
+    #[test]
+    fn static_dir_defaults_to_web_dist_and_reads_override() {
+        let _lock = locked_env();
+        let _env = EnvGuard::unset("STATIC_DIR");
+
+        // Дефолт читается из литерала `default_value`.
+        let bare = config_from(&["plannir", "--database-url", "postgres://localhost/db"]);
+        assert_eq!(bare.static_dir, "web/dist");
+
+        // Переменная окружения перекрывает дефолт.
+        let override_env = config_from(&[
+            "plannir",
+            "--database-url",
+            "postgres://localhost/db",
+            "--static-dir",
+            "some/other/dir",
+        ]);
+        assert_eq!(override_env.static_dir, "some/other/dir");
+    }
+
     #[test]
     fn bind_addr_is_read_from_env() {
         let _lock = locked_env();
