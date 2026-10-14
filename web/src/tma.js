@@ -29,6 +29,7 @@ import { createTabBar } from './components/nav.js';
 import { createBacklogScreen } from './screens/backlog/index.js';
 import { createCreateScreen } from './screens/create/index.js';
 import { createVoiceScreen } from './screens/voice/index.js';
+import { createSettingsScreen } from './screens/settings/index.js';
 
 /** Имя параметра строки запроса для локального `initData` (только dev). */
 export const DEV_INIT_DATA_PARAM = 'initData';
@@ -242,6 +243,9 @@ async function bootstrapPage() {
         // получилось» (и обновление тянет свежие данные).
         create: createCreateScreen({ client, container: body, onCreated: () => show('backlog') }),
         voice: createVoiceScreen({ client, container: body, onApproved: () => show('backlog') }),
+        // Экран календаря регистрирует соседняя карта (P7-T4c) вместе со своим
+        // модулем: до неё раздел «Календарь» ведёт на список (фолбэк `show`).
+        settings: createSettingsScreen({ client, container: body }),
       };
 
       async function show(id) {
