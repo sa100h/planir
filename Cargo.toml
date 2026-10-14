@@ -24,7 +24,7 @@ path = "src/bin/seed.rs"
 # --- §4 ТЗ: стек закреплен в декомпозиции P0-T1 ---
 teloxide = { version = "0.17", default-features = false, features = ["rustls", "rustls-native-roots", "webhooks-axum"] }
 axum = { version = "0.8", features = ["multipart"] }
-tower-http = { version = "0.6", features = ["timeout", "trace", "limit", "cors"] }
+tower-http = { version = "0.6", features = ["timeout", "trace", "limit", "cors", "fs"] }
 sqlx = { version = "0.8", features = ["postgres", "runtime-tokio-rustls", "macros", "chrono", "uuid"] }
 redis = { version = "0.27", features = ["tokio-comp"] }
 aws-sdk-s3 = { version = "1", default-features = false, features = ["default-https-client", "http-1x", "rt-tokio", "sigv4a"] }
