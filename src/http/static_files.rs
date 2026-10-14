@@ -15,14 +15,13 @@
 //!
 //! API-запросы без подписи уже обработаны extractor'ом
 //! [`crate::auth::AuthUser`] в [`crate::http::router`], а `/healthz` и `/readyz`
-//! за解析рованы в нём же. Поэтому fallback — это *финал*: тихий 404 или файл
+//! записаны в нём же. Поэтому fallback — это *финал*: тихий 404 или файл
 //! статики, без путей к внутренностям.
 //!
 //! Проверка безопасности (`..`, backslash) находится внутри [`ServeDir`]; от
 //! path traversal-атак защищает библиотека, автор не ответствен за ослабление
 //! её поведения.
 
-use axum::Router;
 use tower_http::services::ServeDir;
 
 use crate::state::AppState;
@@ -30,12 +29,16 @@ use crate::state::AppState;
 /// Отдать статику Mini App через fallback.
 ///
 /// `GET /` → `index.html` (SPA); путь с расширением → файл или 404.
-pub fn route(state: &AppState) -> Router {
+///
+/// Возвращает [`ServeDir`] как есть — это `tower::Service`, а не axum `Handler`,
+/// поэтому он монтируется через [`axum::Router::fallback_service`] в
+/// [`crate::http::router`].
+pub fn route(state: &AppState) -> ServeDir {
     let static_dir = state.config().static_dir.clone();
 
     // Один warn при старте: стенд без фронта должен включиться, но владелец
     // должен увидеть, что `/` теперь отдаёт 404. Директорию проверяем один раз —
-    // router() вызывается в `src/bin/server.rs`.
+    // route() вызывается в `src/bin/server.rs`.
     if !std::path::Path::new(&static_dir).is_dir() {
         tracing::warn!(
             static_dir = %static_dir,
@@ -43,5 +46,5 @@ pub fn route(state: &AppState) -> Router {
         );
     }
 
-    Router::new().fallback(ServeDir::new(static_dir))
+    ServeDir::new(static_dir)
 }
