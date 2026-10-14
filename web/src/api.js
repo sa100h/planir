@@ -271,5 +271,74 @@ export function createApiClient({
     del: (path, options) => request('DELETE', path, options),
     /** Загрузка файла: тело — `FormData`, Content-Type ставит браузер. */
     upload: (path, form, options) => request('POST', path, { ...options, form }),
+    // ── Календарь и профиль (P7-T4) ──────────────────────────────────────────
+    //
+    // Все методы наследуют общую обработку отказов (`ApiError`). Клиенты экранов
+    // (settings/…) реагируют на статусы напрямую: `401/403` —[`ApiError#needsReauth`]/
+    // [`ApiError#needsConsent`], `409` — отключённое подключение, `422` — [`ApiError#isValidation`].
+    /**
+     * Подключить календарь (`POST /api/v1/calendars`), 201 + подключение.
+     *
+     * @param {object} value `{ provider, baseUrl, username, secret, folder? }`.
+     * @returns {Promise<object>} подключение без секретов.
+     */
+    connectCalendar: (value) => {
+      const body = {
+        provider: value.provider,
+        baseUrl: value.baseUrl,
+        username: value.username,
+        secret: value.secret,
+        ...(value.folder ? { folder: value.folder } : {}),
+      };
+      return client.post('/calendars', body);
+    },
+    /**
+     * Получить подключения пользователя (`GET /api/v1/calendars`), 200 + список.
+     *
+     * @returns {Promise<Array<object>|null>} массив подключений (пустой — `[]`).
+     */
+    listCalendars: async () => {
+      const data = await client.get('/calendars');
+      return data?.calendars ?? [];
+    },
+    /**
+     * Поставить синхронизацию вручную (`POST /api/v1/calendars/{id}/sync`), 202.
+     *
+     * @param {string} id UUID подключения.
+     * @returns {Promise<{jobId: string, queued: boolean}>}.
+     */
+    syncCalendar: (id) => client.post(`/calendars/${id}/sync`),
+    /**
+     * Отключить календарь (`DELETE /api/v1/calendars/{id}`), 202.
+     *
+     * @param {string} id UUID подключения.
+     * @returns {Promise<{jobId: string, queued: boolean}>}.
+     */
+    deleteCalendar: (id) => client.del(`/calendars/${id}`),
+    /** Получить профиль и настройки (`GET /api/v1/me`), 200. */
+    getMe: () => client.get('/me'),
+    /**
+     * Обновить настройки (`PUT /api/v1/me`). Поля отправляются только если они
+     * отличны от дефолта: пустое тело — валидный no-op (см. карту P5-T6).
+     *
+     * @param {object} value `{ reminderOffsetMin?, notifyEnabled? }`.
+     * @returns {Promise<object>} обновлённый профиль.
+     */
+    updateMe: (value) => {
+      const body = {};
+      if (value.reminderOffsetMin !== undefined) {
+        body.reminderOffsetMin = value.reminderOffsetMin;
+      }
+      if (value.notifyEnabled !== undefined) {
+        body.notifyEnabled = value.notifyEnabled;
+      }
+      return client.put('/me', body);
+    },
+    /**
+     * Удалить данные пользователя (`DELETE /api/v1/me`), 202 + `deletionId`.
+     *
+     * @returns {Promise<object|null>} тело ответа или `null` (204 / nothing_to_delete).
+     */
+    deleteMe: () => client.del('/me'),
   };
 }
