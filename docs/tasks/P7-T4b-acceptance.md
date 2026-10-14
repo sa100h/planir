@@ -36,7 +36,9 @@ T4b → T4c идут цепочкой, модуля `web/src/screens/calendar/in
 | 6 | (из карты приёмки) `createSettingsScreen` с фиксированной сигнатурой | `web/src/screens/settings/index.js:60,268-271` | `export function createSettingsScreen({ client, container })` → `{ mount, reload }`, обе ведут в `load()` (там `client.getMe()`) | выполнен |
 | 7 | (из карты приёмки) Экран действительно подключён к оболочке, а не только объявлен | прогон `web/src/tma.js` вне браузера (заглушки `@tma.js/sdk`, `document`, `fetch`); маркеры в собранном бандле | живая карта экранов содержит `settings` с `mount`/`reload`; `show('settings')` рисует `.screen-settings`, зовёт `GET /api/v1/me` с заголовком `x-telegram-init-data`; в `dist/assets/index-D4yTp_71.js` есть `screen-settings`, `Удалить навсегда`, `privacy.html` (значит, модуль достижим из точки входа и не выброшен tree-shaking) | выполнен |
 
-Файлы пробы (написаны мной, ветку не трогают):
+Файлы пробы лежат вне репозитория (в ветку приёмки не добавлял: `docs/` — место
+отчётов, а не стендов), запуск — из любого каталога, путь к репозиторию берётся из
+`PROBE_REPO` (по умолчанию `/tmp/acc-p7t4b/web`):
 
 ```
 $TMPDIR/acc-p7t4b/dom-stub.mjs      — стенд DOM (узлы, атрибуты, события, <dialog>)
@@ -48,8 +50,9 @@ $TMPDIR = /home/dev/.hermes/profiles/reviewer-remote/cache/scratch
 
 Вывод: `ПРОБА (dialog.showModal, стенд DOM): 26/26 проверок прошли` и
 `ПРОБА (фолбэк-панель, стенд DOM): 26/26 проверок прошли` — по обоим путям
-`confirmAction`. Копии файлов приложены к карте `t_627c1159` (вложения), потому
-что `$TMPDIR` вычищается по возрасту.
+`confirmAction`. `$TMPDIR` вычищается по возрасту, поэтому файлы стоит сохранить
+до приёмки T4c-1: стенд запускает `web/src/tma.js` как есть и подменяет только
+SDK, `document` и `fetch` — для экрана календаря он годится без правок.
 
 ## Что именно проверено про два шага удаления
 
