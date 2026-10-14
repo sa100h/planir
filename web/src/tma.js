@@ -29,6 +29,7 @@ import { createTabBar } from './components/nav.js';
 import { createBacklogScreen } from './screens/backlog/index.js';
 import { createCreateScreen } from './screens/create/index.js';
 import { createVoiceScreen } from './screens/voice/index.js';
+import { createCalendarScreen } from './screens/calendar/index.js';
 
 /** Имя параметра строки запроса для локального `initData` (только dev). */
 export const DEV_INIT_DATA_PARAM = 'initData';
@@ -242,6 +243,7 @@ async function bootstrapPage() {
         // получилось» (и обновление тянет свежие данные).
         create: createCreateScreen({ client, container: body, onCreated: () => show('backlog') }),
         voice: createVoiceScreen({ client, container: body, onApproved: () => show('backlog') }),
+        calendar: createCalendarScreen({ client, container: body }),
       };
 
       async function show(id) {
