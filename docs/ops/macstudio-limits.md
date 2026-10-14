@@ -408,4 +408,53 @@ Close other apps to free RAM (static cap is 34.50 GB but only …)
 каждый такой вызов — перезагрузка модели. На коротких картах это не проявилось (0 отказов), но
 это остаётся миной под длинными картами: маршруты надо пинить на модель карты.
 
+## 10. Профиль `ornith-agent` — чистый воркер роя (создан 2026-10-14)
+
+Заведён вместо пина маршрутов у `planner-dev`: `hermes profile create ornith-agent --clone-from
+default --description "Воркер роя на omlx-Ornith-1.5-35B-A3B-oQ4e-mtp (нода macstudio)"`.
+
+Что настроено (все значения проверены `hermes -p ornith-agent config get`):
+
+- `model.default` = `omlx-Ornith-1.5-35B-A3B-oQ4e-mtp`, `model.provider` = `custom`,
+  `model.base_url` = `https://macstudio.example.com/v1`;
+- `model.context_length` = 128 000, `compression.threshold_tokens` = 96 000;
+- **все десять** вспомогательных маршрутов (`compression`, `skills_hub`, `approval`, `mcp`,
+  `title_generation`, `triage_specifier`, `kanban_decomposer`, `profile_describer`, `curator`,
+  `goal_judge`) переведены на `custom` + ту же Ornith — ни один вызов профиля не грузит вторую
+  модель;
+- `platform_toolsets.cli` = `[terminal, file, todo]`, `agent.max_turns` = 400,
+  `agent.reasoning_effort` = `"none"`.
+
+Замеры (одна и та же команда, значение `API call #1 … in=` из `profiles/ornith-agent/logs/agent.log`):
+
+| состояние профиля | фиксированный промпт |
+|---|---|
+| 18 наборов инструментов (как в клоне) | **18 111** токенов |
+| `terminal, file, todo` | **7 961** токен (пять прогонов подряд, разброс нулевой) |
+| карта через диспетчер (тело ~600 Б + блок канбана + контекст проекта) | **14 901** токен |
+
+То есть урезание инструментов срезало константу на **10 150 токенов** (2.3×), а перенос 137
+скиллов из профиля не изменил её вовсе (7 961 и там и там) — при выключенном наборе `skills`
+список скиллов в промпт не попадает, так что экономить на нём здесь нечего. Скиллы в итоге
+возвращены на место (137, как в `default`).
+
+Проверка в бою: smoke-карта через диспетчер (без пина модели — проверялись именно настройки
+профиля) закрыта за **35 с**, артефакт `ok.txt` содержит `profile-ready`, в логе модели
+`model=omlx-Ornith-1.5-35B-A3B-oQ4e-mtp provider=custom`, из инструментов использованы только
+`read_file`/`write_file`/`terminal`. Карта после проверки заархивирована.
+
+Ловушки клонирования, на которые я наступил при создании (все воспроизводимы):
+
+- клон записывает **разрешённый ключ в открытом виде** в `config.yaml` (`api_key: sk-…`) — вернуть
+  ссылку `api_key: ${HERMES_CUSTOM_MACSTUDIO_EXAMPLE_COM_API_KEY}` и убедиться, что она именно
+  такой строкой в файле;
+- `hermes config set agent.reasoning_effort none` пишет в YAML `null` (уровень не задан вовсе) —
+  нужен `'"none"'` вместе с `--force`;
+- `hermes config set platform_toolsets.cli terminal,file,todo` **не работает** («must be a list,
+  got a string») — передавать YAML-литерал: `'[terminal, file, todo]'`;
+- перенос каталогов скиллов туда-обратно (`mv skills/* skills-parked/` … `mv skills-parked/* skills/`)
+  **теряет целые категории**: после возврата осталось 67 `SKILL.md` из 137 при том же числе
+  записей верхнего уровня. Восстанавливать `cp -rn ~/.hermes/skills/. <профиль>/skills/` и
+  сверять счёт с `default` (137 = 137), а не с числом записей верхнего уровня.
+
 
