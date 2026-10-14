@@ -162,7 +162,10 @@ function buildUrl(baseUrl, path, query) {
  * @param {number} [options.timeoutMs] предел ожидания ответа.
  * @param {number} [options.uploadTimeoutMs] предел ожидания загрузки файла.
  * @returns {{request: Function, get: Function, post: Function, put: Function,
- *   patch: Function, del: Function, upload: Function, baseUrl: string}}
+ *   patch: Function, del: Function, upload: Function, baseUrl: string,
+ *   getMe: Function, updateMe: Function, deleteMe: Function,
+ *   listCalendars: Function, connectCalendar: Function,
+ *   syncCalendar: Function, deleteCalendar: Function}}
  */
 export function createApiClient({
   baseUrl = DEFAULT_BASE_URL,
@@ -271,5 +274,19 @@ export function createApiClient({
     del: (path, options) => request('DELETE', path, options),
     /** Загрузка файла: тело — `FormData`, Content-Type ставит браузер. */
     upload: (path, form, options) => request('POST', path, { ...options, form }),
+    /**
+     * Клиентские именованные методы (P7-T4a2). Каждый вызов несёт HTTP-метод
+     * первым аргументом — `method` не теряется в `options`, иначе тело уходит
+     * в `path`. Тело PUT/POST уходит JSON-объектом.
+     */
+    getMe: (options) => request('GET', '/me', options),
+    updateMe: (patch, options) => request('PUT', '/me', { ...options, body: patch }),
+    deleteMe: (options) => request('DELETE', '/me', options),
+    listCalendars: (options) => request('GET', '/calendars', options),
+    connectCalendar: (payload, options) =>
+      request('POST', '/calendars', { ...options, body: payload }),
+    syncCalendar: (id, options) =>
+      request('POST', `/calendars/${id}/sync`, options),
+    deleteCalendar: (id, options) => request('DELETE', `/calendars/${id}`, options),
   };
 }
