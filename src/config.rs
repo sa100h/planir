@@ -69,6 +69,15 @@ pub struct Config {
     /// Адрес и порт HTTP-сервера.
     #[arg(long, env = "BIND_ADDR", default_value = "0.0.0.0:8080")]
     pub bind_addr: SocketAddr,
+    // Прокси, доверенным заголовкам которых доверяем в извлечении IP клиента
+    // (axum `ConnectInfo::remote_addr`). Список доверенных прокси — с правого на
+    // левый: крайний правый — непосредственный подписант запроса, крайний левый —
+    // первый визитный прокси. Если в цепочке прокси только один —
+    // указать только его.
+    // Пусто — IP клиента берём из `remote_addr` socket-соединения (для сервисов
+    // за одним прокси или локального запуска), а не из заголовка X-Forwarded-For.
+    #[arg(long, env = "RATE_LIMITER_TRUSTED_PROXIES", default_value = "")]
+    pub rate_limiter_trusted_proxies: Vec<String>,
 
     /// Строка подключения к PostgreSQL.
     #[arg(long, env = "DATABASE_URL", hide_env_values = true)]
