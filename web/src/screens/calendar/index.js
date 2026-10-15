@@ -274,7 +274,7 @@ export function createCalendarScreen({ client, container }) {
           })
         : null;
       const errorBlockEl = errorBlock(state.error, { onRetry: () => load(), title: 'Не удалось показать календари' });
-      // top («Синхронизация запущена») идёт перед ошибкой — нахождение 5 ревью
+      // top («Синхронизация запущена») идёт перед ошибкой — находка 5 ревью
       // t_f39c53e5: ошибка повторной загрузки не пряет уже показанный список.
       const errorsChildren = [top ?? null, errorBlockEl, list].filter(Boolean);
       return errorsChildren.length === 1
