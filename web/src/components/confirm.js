@@ -32,13 +32,13 @@ export function confirmAction({ title, text = '', confirmLabel = 'Удалить
               el('button', {
                 className: 'button',
                 text: confirmLabel,
-                attrs: { type: 'button' },
+                attrs: { type: 'button', 'data-role': 'confirm' },
                 on: { click: () => { panel.remove(); resolve(true); } },
               }),
               el('button', {
                 className: 'button button-ghost',
                 text: 'Отмена',
-                attrs: { type: 'button' },
+                attrs: { type: 'button', 'data-role': 'cancel' },
                 on: { click: () => { panel.remove(); resolve(false); } },
               }),
             ],
