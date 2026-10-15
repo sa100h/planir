@@ -658,7 +658,7 @@ test('флаг занятости держится при перекрытых �
   // занятость id-1 хранится в Set и не перекрывает другой id.
   press(id2Btn);
 
-  // Свея разметка после старта id-2 обязана держать id-1 заблокированным.
+  // Своя разметка после старта id-2 обязана держать id-1 заблокированным.
   const afterSecond = buttonsByRole(container, 'sync');
   const id1After = afterSecond.find((b) => buttonRowFolder(b)?.includes('Личное'));
   assert.equal(id1After.getAttribute('disabled'), 'disabled', 'id-1 всё ещё заблокирован после старта id-2');
