@@ -318,10 +318,13 @@ jobs:
           [ "$(code 'http://127.0.0.1:18081/нет-такого.js')" = "404" ] || fail "GET /нет-такого.js не 404"
           if grep -q 'id="app"' /tmp/ci-static-body; then fail "404 подменён index.html"; fi
 
-          # API не подменён статикой: без подписи — 401/403, не 200-html.
+          # API не подменён статикой: без подписи — ровно 401/403. Не «всё, кроме
+          # 200»: иначе 404/302/500 от опечатки в маршруте сошли бы за защиту.
           API=$(code http://127.0.0.1:18081/api/v1/me)
-          if [ "${API}" = "200" ]; then fail "/api/v1/me без подписи вернул 200 — API подменён статикой"; fi
-          echo "GET /api/v1/me без подписи: HTTP ${API}"
+          case "${API}" in
+            401|403) echo "GET /api/v1/me без подписи: HTTP ${API}" ;;
+            *) fail "GET /api/v1/me без подписи вернул ${API}, ожидались 401/403" ;;
+          esac
 
           # Собранный бандл отдаётся с правильным типом.
           ASSET=$(grep -o '/assets/[A-Za-z0-9._-]*\.js' web/dist/index.html | head -1)
