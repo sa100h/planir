@@ -134,6 +134,17 @@ function markup(container) {
   return container.textContent;
 }
 
+/** Найти в разметке все узлы отказа (`role="alert"`), любой вложенности. */
+function alertNodes(root) {
+  const found = [];
+  const walk = (node) => {
+    if (node.attributes?.get?.('role') === 'alert') found.push(node);
+    for (const child of node.childNodes) walk(child);
+  };
+  walk(root);
+  return found;
+}
+
 /** Найти в разметке первый form (любой вложенности). */
 function formByRole(root) {
   const walk = (node) => {
@@ -278,8 +289,14 @@ test('отказ без значения (undefined) не оставляет ф�
   formByRole(container).dispatchEvent('submit');
   await tick();
 
-  const markupText = markup(container);
-  assert.ok(markupText.length > 0, 'на экране есть хоть какой-то текст отказа');
+  // Находка 1 ревью t_846ef88a: прежнее утверждение `markupText.length > 0` было истинно
+  // по построению — на экране всегда есть подсказка над формой, подписи полей и кнопка,
+  // поэтому испытание оставалось зелёным и при возврате дефекта (измерено мутацией
+  // ревьюера: `state.connectError = error` → 45/45). Утверждаем конкретику: узел отказа
+  // (`role="alert"`) существует и несёт запасной текст.
+  const alerts = alertNodes(container);
+  assert.equal(alerts.length, 1, 'показан узел отказа (role="alert")');
+  assert.match(alerts[0].textContent, /Неизвестная ошибка\./, 'несёт запасной текст отказа');
 });
 
 // --- Регрессия состояний списка T4c-1 -----------------------------------------
