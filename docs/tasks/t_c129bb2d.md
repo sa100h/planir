@@ -14,9 +14,9 @@ Merge-base с `origin/main`: `4a502fbc067b50b2faf3bb12e037d1d1de8de52b`
 `85405e2` → `5e36c4b` → `0a012f7`. Все три рассматриваемые задачи из ТЗ закрыты
 в `deploy/compose.yaml`:
 
-- **DATABASE_URL у `app`** — строка-30 в query-форме, как у `migrate`:
-  `postgres://db:5432/planner?user=planner&password=planner`. Файл промога
-  соответствует ТЗ: секреты в файле отсутствуют.
+- **DATABASE_URL у `app`** — строка в query-форме, как у `migrate`:
+  `postgres://db:5432/planner?user=planner&password=planner`. Файл проверен —
+  соответствует ТЗ: секретов в нём нет.
 - **Сервис `jobs`** — тот же образ (`build: context: ..`, `image: plansrv:local`),
   `command: ["/app/jobs"]`, `depends_on: db (service_healthy), migrate (service_completed_successfully), redis (service_healthy)`, все привилегии как у `app` (`user`, `read_only`, `tmpfs`, `cap_drop: [ALL]`, `no-new-privileges`), `restart: unless-stopped`.
 - **Устаревшие комментарии** — пометка stage-skel снята, `app` restart → `unless-stopped`.
@@ -51,7 +51,7 @@ podman exec deploy_app_1 readlink /proc/1/exe  # /app/server
 podman exec deploy_jobs_1 readlink /proc/1/exe # /app/jobs
 ```
 
-Гетт CI (`config -q`)Passes exit 0 в обоих направлениях (root и `deploy/`).
+Гейт CI (`config -q`) — passes, `exit 0` в обоих направлениях (root и `deploy/`).
 
 ### `/readyz` 200
 
@@ -72,8 +72,8 @@ content-length: 17
 {"status":"ready"}
 ```
 
-Веб-сервер отвечает, DATABASE接続 к БД рабочая, установлена outgoing-связь
-с Telegram API (подтверждено установленным соединением в `app`).
+Веб-сервер отвечает, соединение с БД рабочее, установлена outgoing-связь с
+Telegram API (подтверждено установленным соединением в `app`).
 
 ### Порт 8080
 
@@ -112,15 +112,17 @@ id |         kind         |status |attempts | last_error
 
 ```
 git merge-base HEAD origin/main        # 4a502fbc067b50b2faf3bb12e037d1d1de8de52b
-git diff --stat 4a502fb..HEAD
-#  deploy/compose.yaml | 153 ++++++++++--
+git diff --name-status origin/main..HEAD
+#  M deploy/compose.yaml
+#  A docs/tasks/t_c129bb2d.md
 ```
 
-Единственный файл в диффе карты — `deploy/compose.yaml`. Остальные правки в
-`origin/main..HEAD` (`src/config.rs`, `Cargo.toml`, `Cargo.lock`, `Dockerfile`,
-`src/http/*`, `.github/workflows/ci.yml`, удалённые `docs/tasks/*.md`) — это
-слияния других канбан-кард в `main`, не этого задания; в рабочем дереве карты
-их нет.
+Дифф карты к текущему `main` — два файла: `M deploy/compose.yaml`,
+`A docs/tasks/t_c129bb2d.md`. Остальные файлы видны в `merge-base..HEAD`
+(`src/config.rs`, `Cargo.toml`, `Cargo.lock`, `Dockerfile`, `src/http/*`,
+`.github/workflows/ci.yml`, `docs/tasks/*.md`) — они едут от старой базы `4a502fb`
+и **побайтно равны текущему `main`** (остаточный дифф нулевой): к этому заданию
+они не относятся и конфликта при мерже не дают.
 
 ## Ограничения / незакрытые пункты
 
@@ -129,9 +131,13 @@ git diff --stat 4a502fb..HEAD
   Это изолировано от изменения: db/redis/whisper/caldav/up, app/jobs healthy,
   `/readyz`=200, очередь разобрана. `minio` не влияет на критерии приёмки стенда
   (app+jobs Up, migrate Exited 0, readyz 200, очередь живая).
-- jobs не выводит строки обработки в `podman logs deploy_jobs_1` — воркер
-  отработал без логов (или логирование на debug/в сокет); вставка проверена по
-  состоянию строки в БД (`done`, `attempts=1`), что прямо соответствует требованию.
+- `podman logs deploy_jobs_1` пуст, но так же пусты логи `db`/`redis`/`caldav`:
+  драйвер `journald` (`podman inspect deploy_jobs_1 --format
+  '{{.HostConfig.LogConfig.Type}}'`), чтение через `podman logs` в этом окружении
+  не работает вовсе — это свойство среды, а не отсутствие логирования.
+  Строки обработчика в бинаре есть (`grep -ac 'задача выполнена'` по `/app/jobs`
+  → 2; код: `src/jobs/worker.rs:252`, `:161`, `:211`), а обработка подтверждена
+  состоянием строки в БД (`done`, `attempts=1`).
 
 ## Команды
 

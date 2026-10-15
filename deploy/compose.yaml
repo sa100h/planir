@@ -5,7 +5,7 @@
 # ── Общие переменные окружения для `app` и `jobs` (P4-T1) ─────────
 # `x-app-env` — якорь, к которому ссылаются оба сервиса через `*app-env`
 # (`environment: *app-env`). `app` и `jobs` читают тот же `Config`
-# (src/config.rs), поэтому двадцать kopии-переменных не разлетаются.
+# (src/config.rs), поэтому двадцать копий-переменных не разлетаются.
 # `BIND_ADDR` и `HOSTNAME` по смыслу служат серверу — jobs их читает, но
 # не использует; оставляю в якорне ради единого источника и не ломаю сходство.
 x-app-env: &app-env
@@ -24,7 +24,7 @@ x-app-env: &app-env
   # Mini App (P3-T2): адрес для ссылок в сообщениях бота. Заглушка для
   # локального стенда; без него бот отвечает текстом, но без кнопки.
   MINI_APP_URL: "http://localhost:8080"
-  # STT (P4-T3 + sidecar P4-T6): whisper-серсив стенда (ниже), внешний
+  # STT (P4-T3 + sidecar P4-T6): whisper-сервис стенда (ниже), внешний
   # ключ не нужен. Адрес по умолчанию — сервис `whisper` внутри сети;
   # внешний STT подставляется переменной STT_BASE_URL из `.env`.
   STT_PROVIDER: "${STT_PROVIDER:-local}"
@@ -39,12 +39,12 @@ x-app-env: &app-env
   EXTRACT_BASE_URL: "http://127.0.0.1:8082/v1"
   EXTRACT_MODEL: qwen2.5-7b-instruct
   EXTRACT_TIMEOUT_SECS: "30"
-  # Webhook (P3-T1): без этих двух значений маршрут приёма апдитов не
+  # Webhook (P3-T1): без этих двух значений маршрут приёма апдейтов не
   # монтируется вовсе (404). Значения — заглушки для локального стенда.
   WEBHOOK_PATH_TOKEN: "0123456789ab"
   WEBHOOK_SECRET_TOKEN: "localdev-webhook-secret"
   # Публичный адрес нужен только для регистрации webhook-а в Telegram
-  # (локально — туннель; в продё — домен с валидным сертификатом).
+  # (локально — туннель; в проде — домен с валидным сертификатом).
   WEBHOOK_PUBLIC_URL: "http://localhost:8080"
   # Адрес HTTP-прослушивания (код: src/config.rs::bind_addr; единственный
   # источник). Совпадает с дефолтом кода и EXPOSE в Dockerfile.
@@ -101,7 +101,7 @@ services:
     networks:
       - planner-net
     # HTTP-каркас есть и сервер живёт между перезапусками — поэтому
-    # `unless-stopped` (а не `no` с роботы stage-skel из P0-T1).
+    # `unless-stopped` (а не `no` с работы stage-skel из P0-T1).
     restart: unless-stopped
 
   # ── Миграции БД — отдельный шаг до старта приложения ──────────
