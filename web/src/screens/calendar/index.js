@@ -180,11 +180,11 @@ export function createCalendarScreen({ client, container }) {
       return;
     } finally {
       // busyId снимаем в finally — кнопка снова нажата (флаг занятости).
-      // syncedId держим — «Синхронизация запущена» видна ещё и после reload.
       state.busyId = null;
     }
-    // Успех — перезагружаем список, чтобы обновить время последней синхронизации.
-    // syncedId не трогаем — сообщение «Синхронизация запущена» остаётся над списком.
+    // Успех — запоминаем, что синхронизация запущена, чтобы показать текст,
+    // и перезагружаем список, чтобы обновить время последней синхронизации.
+    state.syncedId = id;
     await load();
   }
 
@@ -220,7 +220,9 @@ export function createCalendarScreen({ client, container }) {
     const top = statusLines ? el('div', { className: 'calendar-status', children: statusLines }) : null;
 
     if (state.loading && state.calendars.length === 0) {
-      return el('div', { children: top ? [top, loadingBlock('Загружаем календари…')] : [loadingBlock('Загружаем календари…')] });
+      return top
+        ? el('div', { children: [top, loadingBlock('Загружаем календари…')] })
+        : loadingBlock('Загружаем календари…');
     }
 
     // Ошибка показывается всегда, когда она есть (находка 5 ревью t_f39c53e5):
@@ -234,16 +236,19 @@ export function createCalendarScreen({ client, container }) {
             children: state.calendars.map((calendar) => renderCalendarRow(calendar)),
           })
         : null;
-      const listEl = top
-        ? el('div', { children: [top, state.error ? errorBlock(state.error, { onRetry: () => load(), title: 'Не удалось показать календари' }) : null, list] })
-        : state.error
-        ? errorBlock(state.error, { onRetry: () => load(), title: 'Не удалось показать календари' })
-        : null;
-      return listEl;
+      const errorBlockEl = errorBlock(state.error, { onRetry: () => load(), title: 'Не удалось показать календари' });
+      // top («Синхронизация запущена») идёт перед ошибкой — нахождение 5 ревью
+      // t_f39c53e5: ошибка повторной загрузки не пряет уже показанный список.
+      const errorsChildren = [top ?? null, errorBlockEl, list].filter(Boolean);
+      return errorsChildren.length === 1
+        ? errorsChildren[0]
+        : el('div', { className: 'calendar-list-with-error', children: errorsChildren });
     }
 
     if (state.calendars.length === 0) {
-      return el('div', { children: top ? [top, emptyBlock({ title: 'Календари не подключены', hint: 'Подключение появится здесь, когда вы добавите календарь.' })] : [emptyBlock({ title: 'Календари не подключены', hint: 'Подключение появится здесь, когда вы добавите календарь.' })] });
+      return top
+        ? el('div', { children: [top, emptyBlock({ title: 'Календари не подключены', hint: 'Подключение появится здесь, когда вы добавите календарь.' })] })
+        : emptyBlock({ title: 'Календари не подключены', hint: 'Подключение появится здесь, когда вы добавите календарь.' });
     }
 
     return el('ul', {
