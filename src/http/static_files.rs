@@ -1,88 +1,145 @@
-//! Отдача статики Mini App (карта t_602d3a3b).
+//! Статика Mini App (карта t_602d3a3b): отдача сборки `web/dist` сервером.
 //!
-//! [`tower_http::services::ServeDir`] — готовый обработчик статических файлов:
-//! защищает от path traversal (`..`, backslash), игнорирует query/fragment,
-//! ограничивает размер тела, ловит range-запросы и определяет mime по расширению.
-//! По умолчанию `append_index_html_on_directories = true`: запрос к
-//! реальному каталогу (в том числе `/`) отдаёт `index.html`.
+//! Файлы отдаёт [`ServeDir`] — библиотека сама закрывает path traversal (`..`,
+//! backslash), диапазонные запросы, `Content-Type` по расширению и `404` на
+//! отсутствующее. Наш код добавляет к нему фолбэк для SPA и один WARN при
+//! старте, если каталога нет вовсе.
 //!
-//! Этого **недостаточно** для SPA. `append_index_html_on_directories` срабатывает
-//! только когда путь указывает на *существующий* каталог — то есть `/` и `/assets/`
-//! возвращают их `index.html`, но произвольный путь без расширения на диске
-//! (`/some/route`) приводит к `FileNotFound`, а значит — к 404. Реальный SPA-фолбэк
-//! делает три вещи и каждое проверяется в CI (`.github/workflows/ci.yml`,
-//! масштабный тест «Статика Mini App отдаётся сервером»):
+//! Почему нужен свой фолбэк, а не голая [`ServeDir`]:
+//! `append_index_html_on_directories = true` отдаёт `index.html` только когда
+//! путь указывает на *существующий* каталог — то есть `/` и `/assets/`.
+//! Произвольный путь без расширения (`/some/route`) на диске не существует,
+//! поэтому `ServeDir` возвращает `FileNotFound`, и клиентский роутер Mini App
+//! получает 404 вместо экрана. Фолбэк [`ServeDir::fallback`] (в отличие от
+//! `not_found_service`) **не переписывает статус** ответа — значит, `index.html`
+//! уезжает с `200`, как и положено SPA.
 //!
-//! - путь без расширения, которого нет на диске (`/some/route`) → отдаёт
-//!   `index.html` (клиент-роутер рисует экран);
-//! - путь **с** расширением, которого нет на диске (`/нет-такого.js`) → 404,
-//!   не `index.html` (неважный 404 не должен пейджить роутер);
-//! - реальный файл на диске (`/assets/index-<hash>.js`) → отдаётся как есть
-//!   с `Content-Type` из расширения.
+//! Правило разбора пути (его воспроизводит CI-шаг «Статика Mini App отдаётся
+//! сервером» в `.github/workflows/ci.yml`):
 //!
-//! Дизайн карты: каркасные (`/healthz`, `/readyz`, `/api/v1/*`, webhook,
-//! `/privacy-policy`) и бизнес-маршруты остаются *поведенчески* симметричными —
-//! все ответы через единый [`crate::error::AppError`] и копирование тела. Отсюда
-//! архитектурное разделение: API-проверка живёт в [`crate::http::router`], а
-//! «всё остальное» — в [`axum::Router::fallback`], где сидит [`ServeDir`].
+//! - есть файл на диске → отдаётся как есть (`/assets/index-<hash>.js` →
+//!   `200`, `Content-Type: text/javascript`);
+//! - пути нет, расширения в последнем сегменте нет → `index.html` (`/`,
+//!   `/some/route`) со статусом `200`;
+//! - пути нет, расширение есть → `404` без подмены на `index.html`
+//!   (`/нет-такого.js`): 404 файла не должен превращаться в HTML-страницу.
 //!
-//! API-запросы без подписи уже обработаны extractor'ом
-//! [`crate::auth::AuthUser`] в [`crate::http::router`], а `/healthz` и `/readyz`
-//! записаны в нём же. Поэтому fallback — это *финал*: SPA (отдача `index.html`),
-//! тихий 404 или файл статики, без путей к внутренностям.
-//!
-//! Проверка безопасности (`..`, backslash) находится внутри [`ServeDir`]; от
-//! path traversal-атак защищает библиотека, автор не ответствен за ослабление
-//! её поведения.
+//! Слои приложения: каркасные маршруты (`/healthz`, `/readyz`), API, webhook и
+//! `/privacy-policy` смонтированы **до** этого фолбэка, поэтому статика не может
+//! перекрыть работающий маршрут — она отвечает только на то, что роутер не
+//! разобрал.
 
+use axum::Router;
+use axum::body::Body;
+use axum::extract::{Request, State};
+use axum::http::{Method, StatusCode};
+use axum::response::{IntoResponse, Response};
 use tower_http::services::{ServeDir, ServeFile};
 
 use crate::state::AppState;
 
-/// Отдать статику Mini App через fallback.
-///
-/// Проверка: `/assets/index-<hash>.js` → файл с `text/javascript`,
-/// `/` → `index.html`, `/some/route` → `index.html`, `/нет-такого.js` → 404.
-///
-/// Берём [`ServeDir`] как есть и вешаем на него [`ServeFile`] с `index.html`,
-//! настроенным на 404 (`not_found_service`). [`ServeDir`] делает всё для
-/// существующих файлов; в режиме `FileNotFound`/`InvalidPath`/
-/// `PermissionDenied`/`NotADirectory` он опускает свой fallback, и мы держим
-/// только одну его версию за раз — [`tower_service::ServiceExt::call`] снимает
-/// билет, поэтому после её вызова [`ServeDir`] перестает быть `Clone`.
-///
-/// `GET /some/route` (расширения нет, файла нет на диске): [`ServeDir`]
-/// возвращает `FileNotFound` → SPA-[`ServeFile`] кладёт `index.html` со статусом
-/// 200. `GET /` ([`ServeDir`] видит реальный калог): `[`ServeDir`]` сам отдаёт
-/// `index.html` — специальный режим маршрута не срабатывает, всё как в`\
-/// `# [cfg(test)]
-/// mod tests {}`.
+/// Точка входа SPA — файл, который отдаётся вместо ненайденного пути.
+const SPA_ENTRY: &str = "index.html";
 
-/// Отдать статику Mini App через fallback.
+/// Собрать фолбэк роутера: статика `web/dist` и SPA поверх неё.
 ///
-/// Проверка: `/assets/index-<hash>.js` → файл с `text/javascript`,
-/// `/` → `index.html`, `/some/route` → `index.html`, `/нет-такого.js` → 404.
-///
-/// [`axum::Router::fallback`] оборачивает сервис в [`axum::routing::Route`],
-/// поэтому [`axum::Router::fallback_service`] принимает [`tower_service::Service`].
-///
-/// `GET /some/route` (расширения нет, файла нет на диске): [`ServeDir`]
-/// возвращает `FileNotFound` → SPA-[`ServeFile`] кладёт `index.html` со статусом
-/// 200. `GET /` ([`ServeDir`] видит реальный калог):[`ServeDir`]сам отдаёт
-/// `index.html`.
-
-pub fn route(state: &AppState) -> ServeDir {
+/// Вызывается один раз при сборке роутера (`crate::http::router`), поэтому
+/// предупреждение об отсутствующем каталоге печатается ровно один раз — на
+/// старте процесса, а не на каждый запрос. Стенд без собранного фронта должен
+/// подниматься: вместо статики он честно отдаёт 404.
+pub fn route(state: &AppState) -> ServeDir<Router> {
     let static_dir = state.config().static_dir.clone();
 
-    // Один warn при старте: стенд без фронта должен включиться, но владелец
-    // должен увидеть, что `/` теперь отдаёт 404. Директорию проверяем один раз —
-    // route() вызывается в `src/bin/server.rs`.
     if !std::path::Path::new(&static_dir).is_dir() {
         tracing::warn!(
             static_dir = %static_dir,
-            "static: каталог статики не найден — `/` и другие пути отправят 404"
+            "static: каталог статики не найден — `/` и пути Mini App отдадут 404"
         );
     }
 
+    let spa = Router::new().fallback(spa).with_state(state.clone());
+
+    // `call_fallback_on_method_not_allowed(true)` — чтобы фолбэк видел и
+    // POST/PUT/DELETE: иначе `ServeDir` сам отвечает на них `405 Method Not
+    // Allowed`, а прежнее поведение роутера на неразобранный путь — `404`
+    // (`tests/webhook_security.rs` это проверяет на ненастроенном webhook).
     ServeDir::new(static_dir)
+        .call_fallback_on_method_not_allowed(true)
+        .fallback(spa)
+}
+
+/// Фолбэк [`ServeDir`]: SPA-путь отдаёт `index.html`, путь с расширением — 404.
+///
+/// Вызывается только когда файла на диске нет, и получает исходный запрос
+/// целиком (метод, URI, заголовки), поэтому решение принимается по настоящему
+/// пути запроса, а не по пути файла.
+async fn spa(State(state): State<AppState>, req: Request) -> Response {
+    // Статика — только чтение: любой другой метод на неразобранном пути
+    // остаётся `404`, как было до появления фолбэка.
+    if req.method() != Method::GET && req.method() != Method::HEAD {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+
+    let path = req.uri().path().to_owned();
+
+    // Путь с расширением — это запрос файла, а не экрана: отдаём 404, чтобы
+    // клиент не получил HTML вместо, например, картинки или модуля.
+    if has_extension(&path) {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+
+    let index = std::path::Path::new(state.config().static_dir.as_str()).join(SPA_ENTRY);
+    // `ServeFile` отдаёт конкретный файл независимо от URI запроса и умеет
+    // всё то же, что `ServeDir` (mime по расширению, диапазоны, потоковая
+    // отдача). Запрос ему нужен только ради заголовков и метода.
+    let mut file = ServeFile::new(&index);
+
+    match file.try_call(Request::new(Body::empty())).await {
+        Ok(response) => response.map(Body::new),
+        Err(err) => {
+            tracing::warn!(
+                path = %index.display(),
+                error = %err,
+                "static: точка входа SPA недоступна — отдаю 404"
+            );
+            StatusCode::NOT_FOUND.into_response()
+        }
+    }
+}
+
+/// Есть ли расширение у последнего сегмента пути.
+///
+/// Точка в начале сегмента — начало скрытого файла, а не расширение (`/.env`);
+/// точка в конце расширением не считается (`/foo.`). Оба случая уходят в SPA,
+/// ровно как и путь без точки вовсе.
+fn has_extension(path: &str) -> bool {
+    let last_segment = path.rsplit('/').next().unwrap_or_default();
+
+    match last_segment.rfind('.') {
+        Some(dot) => dot > 0 && dot + 1 < last_segment.len(),
+        None => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::has_extension;
+
+    #[test]
+    fn extension_is_read_from_the_last_segment_only() {
+        // Реальные файлы сборки Vite.
+        assert!(has_extension("/assets/index-DiwrgTda.js"));
+        assert!(has_extension("/assets/index-DiwrgTda.css"));
+        assert!(has_extension("/favicon.svg"));
+
+        // SPA-пути клиентского роутера.
+        assert!(!has_extension("/"));
+        assert!(!has_extension("/some/route"));
+        assert!(!has_extension("/tasks/42"));
+        assert!(!has_extension("/v1.2/route"));
+
+        // Точка не делает путь файлом, если это скрытый файл или хвостовая точка.
+        assert!(!has_extension("/.env"));
+        assert!(!has_extension("/foo."));
+    }
 }
