@@ -82,6 +82,15 @@ async fn spa(State(state): State<AppState>, req: Request) -> Response {
 
     let path = req.uri().path().to_owned();
 
+    // Путь серверной зоны (`/api`, `/webhook`) — не экран Mini App: неразобранный
+    // путь здесь это опечатка в маршруте, и честный ответ — `404`, как было до
+    // появления фолбэка. Иначе `200 text/html` с `index.html` превращает опечатку
+    // в `JSON.parse` HTML у `web/src/api.js` вместо внятного `ApiError`
+    // (находки 3 и 4 ревью t_0cf6af12).
+    if is_server_owned(&path) {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+
     // Путь с расширением — это запрос файла, а не экрана: отдаём 404, чтобы
     // клиент не получил HTML вместо, например, картинки или модуля.
     if has_extension(&path) {
@@ -121,9 +130,39 @@ fn has_extension(path: &str) -> bool {
     }
 }
 
+/// Префиксы путей, которыми владеет сервер, а не клиентский роутер.
+const SERVER_PREFIXES: [&str; 2] = ["/api", "/webhook"];
+
+/// Лежит ли путь в серверной зоне: сам префикс или сегмент под ним.
+///
+/// Граница проверяется по `/`, поэтому `/webhookish` и `/api-docs` серверными
+/// не считаются и уходят в SPA-фолбэк как обычные экраны.
+fn is_server_owned(path: &str) -> bool {
+    let path = path.trim_end_matches('/');
+    SERVER_PREFIXES
+        .iter()
+        .any(|prefix| path == *prefix || path.starts_with(&format!("{prefix}/")))
+}
+
 #[cfg(test)]
 mod tests {
-    use super::has_extension;
+    use super::{has_extension, is_server_owned};
+
+    #[test]
+    fn server_zone_paths_are_not_spa_screens() {
+        // API и вебхук — зона сервера: неразобранный путь отдаёт 404, а не index.html.
+        assert!(is_server_owned("/api"));
+        assert!(is_server_owned("/api/"));
+        assert!(is_server_owned("/api/v1/нет-такой-ручки"));
+        assert!(is_server_owned("/webhook"));
+        assert!(is_server_owned("/webhook/not-configured-path"));
+
+        // Экраны клиентского роутера и похожие на префикс имена — не зона сервера.
+        assert!(!is_server_owned("/"));
+        assert!(!is_server_owned("/some/route"));
+        assert!(!is_server_owned("/webhookish"));
+        assert!(!is_server_owned("/api-docs"));
+    }
 
     #[test]
     fn extension_is_read_from_the_last_segment_only() {
