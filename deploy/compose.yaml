@@ -98,10 +98,9 @@ services:
       - no-new-privileges:true
     networks:
       - planner-net
-    # Локально `server` — stage-skel (P0-T1/T5) и завершается сразу после
-    # старта, поэтому `unless-stopped` дал бы вечный цикл перезапусков.
-    # Вернуть `unless-stopped` вместе с реальным http-каркасом (P0-T5/P1).
-    restart: "no"
+    # HTTP-каркас есть и сервер живёт между перезапусками — поэтому
+    # `unless-stopped` (а не `no` с роботы stage-skel из P0-T1).
+    restart: unless-stopped
 
   # ── Миграции БД — отдельный шаг до старта приложения ──────────
   #   ТЗ § P9-T1: накат схемы отдельным шагом, а не магией при старте.
@@ -127,6 +126,39 @@ services:
     networks:
       - planner-net
     restart: "no"
+
+  # ── Фоновые работы — второй процесс (P4-T1) ────────────────────
+  #   Тот же образ `plansrv:local`, что и `app`/`migrate`, но команда
+  #   `/app/jobs` — воркеры, что разбирают таблицу `jobs`
+  #   (migrations/20261003000000_initial_schema.sql). Читает тот же `Config`
+  #   (`src/config.rs`), что и `app`, поэтому env — тот же якорь (`*app-env`).
+  #   Зависит от готовой БД, готовой миграции и работающего Redis:
+  #   без них воркер не сможет ни пулить, ни читать REDIS_URL.
+  jobs:
+    build:
+      context: ..
+      dockerfile: Dockerfile
+    image: plansrv:local
+    command: ["/app/jobs"]
+    depends_on:
+      db:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+      redis:
+        condition: service_healthy
+    environment: *app-env
+    user: "1001:1001"
+    read_only: true
+    tmpfs:
+      - /tmp:size=16m,mode=1777
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    networks:
+      - planner-net
+    restart: unless-stopped
 
   # ── PostgreSQL 18 — как в CI ───────────────────────────────────
   db:
