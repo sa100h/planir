@@ -46,6 +46,9 @@ class TestNode {
     return child;
   }
 
+  /** no-op: handler confirm.js ждёт только resolve(true/false). */
+  remove() {}
+
   setAttribute(name, value) {
     this.attributes.set(name, String(value));
   }
@@ -78,6 +81,9 @@ class TestNode {
 }
 
 class TestDocument {
+  constructor() {
+    this.body = new TestNode('body');
+  }
   createElement(tag) {
     return new TestNode(tag);
   }
@@ -114,7 +120,7 @@ function tick() {
 
 /** Малый боевой клиент: `list`/`connect` по индексу вызова решают исход ответа. */
 function makeClient({ list, connect }) {
-  const state = { listCount: 0, connectCalls: [] };
+  const state = { listCount: 0, connectCalls: [], syncCalls: [], deleteCalls: [] };
   const client = {
     connectCalendar: async (payload) => {
       state.connectCalls.push(payload);
@@ -123,6 +129,14 @@ function makeClient({ list, connect }) {
     listCalendars: async () => {
       state.listCount += 1;
       return list(state.listCount);
+    },
+    syncCalendar: async (id) => {
+      state.syncCalls.push(id);
+      return { ok: true };
+    },
+    deleteCalendar: async (id) => {
+      state.deleteCalls.push(id);
+      return { ok: true };
     },
     state,
   };
@@ -388,4 +402,106 @@ test('ошибка reload поверх непустого списка: спис
   assert.match(markupText, /caldav · Личное/, 'список подключений остался после ошибки');
   assert.match(markupText, /Сервер прилёг/, 'текст ошибки видна');
   assert.ok(!/reload is not defined/.test(markupText));
+});
+
+// --- Синхронизация/отключение (P7-T4c-3) -------------------------------------
+
+/** Кнопки по `data-role` (приёмка: `data-role` есть на sync/delete-кнопках). */
+function buttonByRole(root, role) {
+  const walk = (node) => {
+    if (node.tag === 'button' && node.attributes?.get?.('data-role') === role) return node;
+    for (const child of node.childNodes) {
+      const found = walk(child);
+      if (found) return found;
+    }
+    return null;
+  };
+  return walk(root);
+}
+
+/** Нальтать `click` на кнопке (реально вызывает её handler 'click'). */
+function click(node) {
+  for (const handler of node.listeners.get('click') ?? []) handler({});
+}
+
+test('синхронизация: sync/delete-кнопки есть, sync вызывает client.syncCalendar', async () => {
+  const client = makeClient({
+    connect: () => Promise.resolve(),
+    list: () => ({ calendars: [{ id: 'abc-123', provider: 'caldav', folder: 'Личное' }] }),
+  });
+  const container = new TestNode('div');
+  const screen = createCalendarScreen({ client, container });
+  await screen.mount();
+  await tick();
+
+  assert.ok(buttonByRole(container, 'sync'), 'кнопка синхронизации present');
+  assert.ok(buttonByRole(container, 'delete'), 'кнопка отключения present');
+
+  click(buttonByRole(container, 'sync'));
+  await tick();
+
+  assert.equal(client.state.syncCalls, 1, 'syncCalendar вызван');
+});
+
+/** Убрать confirmAction: не удаляем подключение, если пользователь отказался. */
+test('отключение: на «Отмена» DELETE не вызывается', async () => {
+  const client = makeClient({
+    connect: () => Promise.resolve(),
+    list: () => ({ calendars: [{ id: 'abc-123', provider: 'caldav', folder: 'Личное' }] }),
+  });
+  const container = new TestNode('div');
+  const screen = createCalendarScreen({ client, container });
+  await screen.mount();
+  await tick();
+
+  click(buttonByRole(container, 'delete'));
+  await tick();
+  // Диалог confirmAction повесился на document.body — ждём, пока он отрисуется.
+  await tick();
+  const confirm = buttonByRole(document.body, 'cancel');
+  assert.ok(confirm, 'показана кнопка «Отмена» в диалоге');
+  click(confirm);
+  await tick();
+
+  assert.equal(client.state.deleteCalls, 0, 'на «Отмена» DELETE не вызывается');
+});
+
+/** Удалить подключение: confirmAction — обязательный шаг перед DELETE. */
+test('отключение: delete только после подтверждения confirmAction', async () => {
+  const client = makeClient({
+    connect: () => Promise.resolve(),
+    list: () => ({ calendars: [{ id: 'abc-123', provider: 'caldav', folder: 'Личное' }] }),
+  });
+  const container = new TestNode('div');
+  const screen = createCalendarScreen({ client, container });
+  await screen.mount();
+  await tick();
+
+  click(buttonByRole(container, 'delete'));
+  await tick();
+  await tick();
+  assert.equal(client.state.deleteCalls, 0, 'до подтверждения DELETE не вызывается');
+
+  const confirm = buttonByRole(document.body, 'confirm');
+  assert.ok(confirm, 'показана кнопка подтверждения в диалоге');
+  click(confirm);
+  await tick();
+  await tick();
+  assert.equal(client.state.deleteCalls, 1, 'DELETE вызван после подтверждения');
+});
+
+test('синхронизация показана: текст «Синхронизация запущена» после успеха', async () => {
+  const client = makeClient({
+    connect: () => Promise.resolve(),
+    list: () => ({ calendars: [{ id: 'abc-123', provider: 'caldav', folder: 'Личное' }] }),
+  });
+  const container = new TestNode('div');
+  const screen = createCalendarScreen({ client, container });
+  await screen.mount();
+  await tick();
+
+  click(buttonByRole(container, 'sync'));
+  await tick();
+
+  assert.match(markup(container), /Синхронизация запущена/, 'текст запущенной синхронизации виден');
 });
