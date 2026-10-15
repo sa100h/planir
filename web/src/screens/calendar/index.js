@@ -1,18 +1,21 @@
 // web/src/screens/calendar/index.js
-// Экран «Календарь» Mini App — P7-T4c-1 и P7-T4c-2.
+// Экран «Календарь» Mini App — P7-T4c-1, P7-T4c-2 и P7-T4c-3.
 //
 // Показывает список подключённых календарей и три состояния: загрузка, пустой
 // список, ошибка. Здесь же — форма подключения (P7-T4c-2): три поля (адрес,
-// логин, пароль) и кнопка «Подключить». Синхронизация и отключение — следующие
-// карты (T4c-3), поэтому в форме нет доступа к уже подключённым календарям.
+// логин, пароль) и кнопка «Подключить». Синхронизация (P7-T4c-3) запускает
+// задачу на сервере без подтверждения, отключение — только после диалога
+// confirmAction, поэтому в форме нет доступа к уже подключённым календарям.
 //
-// Единственный ход в API — `client.listCalendars()` и `client.connectCalendar()`
-// (`web/src/api.js`). Данные (названия провайдеров, папок) и текст отказы
-// попадают в разметку только через `textContent` — требование по XSS из ТЗ, как
-// в остальных экранах (components/dom.js). Секреты (пароли) в текст не пишем.
+// Единственный ход в API — `client.listCalendars()`, `client.connectCalendar()`,
+// `client.syncCalendar()` и `client.deleteCalendar()` (`web/src/api.js`). Данные
+// (названия провайдеров, папок, время синхронизации) и текст отказа попадают в
+// разметку только через `textContent` — требование по XSS из ТЗ, как в остальных
+// экранах (components/dom.js). Секреты (пароли) в текст не пишем.
 
-import { el, mount } from '../../components/dom.js';
+import { el, formatFull, mount } from '../../components/dom.js';
 import { emptyBlock, errorBlock, loadingBlock } from '../../components/states.js';
+import { confirmAction } from '../../components/confirm.js';
 
 /** Текстовая подсказка над формой подключения. */
 const CONNECTION_HINT =
@@ -47,6 +50,13 @@ export function createCalendarScreen({ client, container }) {
     username: '',
     secret: '',
     connectError: null,
+    // Идентификатор подключения, с которой идёт запрос синхронизации/отключения
+    // (P7-T4c-3). Показывает флаг занятости и блокирует повторный вызов по тому
+    // же подключению пока идёт запрос.
+    busyId: null,
+    // Идентификатор последнего успешно запущенного подключения — для текста
+    // «Синхронизация запущена» (P7-T4c-3).
+    syncedId: null,
   };
 
   /** Загрузить список календарей через `client.listCalendars()`. */
@@ -112,10 +122,109 @@ export function createCalendarScreen({ client, container }) {
     }
   }
 
+  /** Кнопка «Синхронизировать» для подключения (P7-T4c-3). */
+  function syncButton(id) {
+    const busy = state.busyId === id;
+    return el('button', {
+      className: 'button',
+      text: busy ? 'Синхронизируем…' : 'Синхронизировать',
+      attrs: { type: 'button', 'data-role': 'sync', disabled: busy ? 'disabled' : null },
+      on: { click: () => syncCalendar(id) },
+    });
+  }
+
+  /** Кнопка «Отключить» для подключения (P7-T4c-3): действует только после confirmAction. */
+  function deleteButton(id) {
+    const busy = state.busyId === id;
+    return el('button', {
+      className: 'button',
+      text: busy ? 'Отключаем…' : 'Отключить',
+      attrs: { type: 'button', 'data-role': 'delete', disabled: busy ? 'disabled' : null },
+      on: { click: () => deleteCalendar(id) },
+    });
+  }
+
+  /** Строка подключения: провайдер, папка, активность, последние синхронизации. */
+  function renderCalendarRow(calendar) {
+    const statusText = calendar.active === false ? ' · отключён' : '';
+    const lastSyncText = calendar.lastSyncAt
+      ? ` · синхронизировался: ${formatFull(calendar.lastSyncAt)}`
+      : ' · ещё не синхронизировался';
+    return el('li', {
+      className: 'calendar-item',
+      children: [
+        el('span', {
+          className: 'calendar-info',
+          text: `${calendar.provider ?? ''}${
+            calendar.folder ? ` · ${calendar.folder}` : ''
+          }${statusText}${lastSyncText}`,
+        }),
+        el('div', {
+          className: 'calendar-actions',
+          children: [syncButton(calendar.id), deleteButton(calendar.id)],
+        }),
+      ],
+    });
+  }
+
+  /** Синхронизировать подключение (P7-T4c-3): запустить задачу на сервере, потом перезагрузить. */
+  async function syncCalendar(id) {
+    // Очищаем прошлый текст запуска и ставим флаг занятости до запроса.
+    state.syncedId = null;
+    state.busyId = id;
+    render();
+    try {
+      await client.syncCalendar(id);
+    } catch {
+      // Отказ (409/422/401): текст отказом, состояние экрана не сбрасываем.
+      return;
+    } finally {
+      // busyId снимаем в finally — кнопка снова нажата (флаг занятости).
+      state.busyId = null;
+    }
+    // Успех — запоминаем, что синхронизация запущена, чтобы показать текст,
+    // и перезагружаем список, чтобы обновить время последней синхронизации.
+    state.syncedId = id;
+    await load();
+  }
+
+  /** Отключить подключение (P7-T4c-3): запросить confirmAction, затем только DELETE. */
+  async function deleteCalendar(id) {
+    state.syncedId = null;
+    state.busyId = id;
+    render();
+    try {
+      const confirmed = await confirmAction({
+        title: 'Отключить календарь?',
+        text: 'События этого календаря перестанут синхронизироваться.',
+        confirmLabel: 'Отключить',
+      });
+      if (!confirmed) {
+        // Одно нажатие «Отмена» — ничего не удаляем.
+        return;
+      }
+      await client.deleteCalendar(id);
+    } catch {
+      // Отказ (409/422/401): текст отказом, состояние экрана не сбрасываем.
+      return;
+    } finally {
+      state.busyId = null;
+      render();
+    }
+    await load();
+  }
+
   /** Расписать список подключений — строкой на каждое подключение. */
   function renderList() {
+    const statusLines = syncStatusBlock();
+    const top = statusLines
+    ? el('div', { className: 'calendar-status', children: [statusLines] })
+    : null;
+
     if (state.loading && state.calendars.length === 0) {
-      return loadingBlock('Загружаем календари…');
+      return top
+        ? el('div', { children: [top, loadingBlock('Загружаем календари…')] })
+        : loadingBlock('Загружаем календари…');
     }
 
     // Ошибка показывается всегда, когда она есть (находка 5 ревью t_f39c53e5):
@@ -126,42 +235,42 @@ export function createCalendarScreen({ client, container }) {
       const list = state.calendars.length
         ? el('ul', {
             className: 'calendar-list',
-            children: state.calendars.map((calendar) =>
-              el('li', {
-                text: `${calendar.provider ?? ''}${calendar.folder ? ` · ${calendar.folder}` : ''}${
-                  calendar.active === false ? ' (не активен)' : ''
-                }`,
-              }),
-            ),
+            children: state.calendars.map((calendar) => renderCalendarRow(calendar)),
           })
         : null;
-      return list
-        ? el('div', {
-            className: 'calendar-list-with-error',
-            children: [
-              errorBlock(state.error, { onRetry: () => load(), title: 'Не удалось показать календари' }),
-              list,
-            ],
-          })
-        : errorBlock(state.error, { onRetry: () => load(), title: 'Не удалось показать календари' });
+      const errorBlockEl = errorBlock(state.error, { onRetry: () => load(), title: 'Не удалось показать календари' });
+      // top («Синхронизация запущена») идёт перед ошибкой — нахождение 5 ревью
+      // t_f39c53e5: ошибка повторной загрузки не пряет уже показанный список.
+      const errorsChildren = [top ?? null, errorBlockEl, list].filter(Boolean);
+      return errorsChildren.length === 1
+        ? errorsChildren[0]
+        : el('div', { className: 'calendar-list-with-error', children: errorsChildren });
     }
+
+    const bottom = top
+      ? el('div', { children: [top] })
+      : null;
 
     if (state.calendars.length === 0) {
-      return emptyBlock({
-        title: 'Календари не подключены',
-        hint: 'Подключение появится здесь, когда вы добавите календарь.',
-      });
+      return state.error && !top
+        ? errorBlock(state.error, { onRetry: () => load(), title: 'Не удалось показать календари' })
+        : el('div', { children: [top ?? null, emptyBlock({ title: 'Календари не подключены', hint: 'Подключение появится здесь, когда вы добавите календарь.' })] });
     }
 
-    return el('ul', {
-      className: 'calendar-list',
-      children: state.calendars.map((calendar) =>
-        el('li', {
-          text: `${calendar.provider ?? ''}${calendar.folder ? ` · ${calendar.folder}` : ''}${
-            calendar.active === false ? ' (не активен)' : ''
-          }`,
-        }),
-      ),
+    return bottom || state.error
+      ? el('div', { className: 'calendar-list-with-error', children: [bottom ?? null, el('ul', { className: 'calendar-list', children: state.calendars.map((calendar) => renderCalendarRow(calendar)) })] })
+      : el('ul', { className: 'calendar-list', children: state.calendars.map((calendar) => renderCalendarRow(calendar)) });
+  }
+
+  /** Блок над списком: текст «Синхронизация запущена» после успешного запуска задачи (P7-T4c-3). */
+  function syncStatusBlock() {
+    if (state.syncedId === null) {
+      return null;
+    }
+    return el('p', {
+      className: 'state state-success',
+      text: 'Синхронизация запущена',
+      attrs: { role: 'status' },
     });
   }
 
