@@ -127,8 +127,8 @@ function tick() {
   return new Promise((resolve) => setTimeout(resolve, 0));
 }
 
-/** Малый боевой клиент: `list`/`connect` по индексу вызова решают исход ответа. */
-function makeClient({ list, connect }) {
+/** Малый боевой клиент: `list`/`connect`/`sync`/`delete` по индексу вызова решают исход ответа. */
+function makeClient({ list, connect, sync = () => Promise.resolve(), delete: deleteFn = () => Promise.resolve() }) {
   const state = { listCount: 0, connectCalls: [], syncCalls: [], deleteCalls: [] };
   const client = {
     connectCalendar: async (payload) => {
@@ -141,11 +141,11 @@ function makeClient({ list, connect }) {
     },
     syncCalendar: async (id) => {
       state.syncCalls.push(id);
-      return { ok: true };
+      return sync(id);
     },
     deleteCalendar: async (id) => {
       state.deleteCalls.push(id);
-      return { ok: true };
+      return deleteFn(id);
     },
     state,
   };
@@ -426,6 +426,17 @@ function buttonByRole(root, role) {
     return null;
   };
   return walk(root);
+}
+
+/** Все кнопки с данным `data-role` (для различения строк с одинаковыми ролями). */
+function buttonsByRole(root, role) {
+  const found = [];
+  const walk = (node) => {
+    if (node.tag === 'button' && node.attributes?.get?.('data-role') === role) found.push(node);
+    for (const child of node.childNodes) walk(child);
+  };
+  walk(root);
+  return found;
 }
 
 /** Нажать кнопку (реально вызывает её handler 'click'). */
