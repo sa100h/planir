@@ -5,9 +5,9 @@
 //! ниже — минимальная поддельная модель `document.createElement` + элементов: достаточно
 //! `className`, `textContent` (текст + вложенные узлы), `setAttribute`, `addEventListener`,
 //! `append`/`removeChild`/`firstChild`, чтобы `el`/`mount` отработали, а испытание читало
-//! разметку через `container.textContent`. Поведение клиента (`tcp` `listCalendars`/
-//! `connectCalendar`) подменяется фикстурой: испытания не лезут в сеть, поэтому не помечены
-//! как требующие стенда.
+//! разметку через `textContent`. Поведение клиента (`listCalendars`/`connectCalendar`)
+//! подменяется фикстурой: испытания не лезут в сеть, поэтому не помечены как требующие
+//! стенда.
 //!
 //! Здесь испытывается весь экран целиком: тело запроса подключения, перезагрузка списка
 //! после 201, вид текста отказа при 422/409/401 и пустом отказе, три состояния списка и
@@ -60,6 +60,11 @@ class TestNode {
     this.listeners.set(type, handlers);
   }
 
+  /** Вызвать все обработчики данного события с пустым event-объектом. */
+  dispatchEvent() {
+    for (const handler of this.listeners.get('submit') ?? []) handler({ preventDefault() {} });
+  }
+
   set textContent(value) {
     this._text = String(value);
     this.childNodes = [];
@@ -82,7 +87,7 @@ globalThis.document = new TestDocument();
 
 // --- Малые вспомогательные функции -------------------------------------------
 
-/** Найти в разметке первый узлов-элемент (тег 'input') с данным data-role. */
+/** Найти в разметке первый input с данным data-role (любой вложенности). */
 function inputByRole(root, role) {
   const walk = (node) => {
     if (node.tag === 'input' && node.attributes.get('data-role') === role) return node;
@@ -124,6 +129,24 @@ function makeClient({ list, connect }) {
   return client;
 }
 
+/** Развернуть текст всей разметки (для макросных утверждений). */
+function markup(container) {
+  return container.textContent;
+}
+
+/** Найти в разметке первый form (любой вложенности). */
+function formByRole(root) {
+  const walk = (node) => {
+    if (node.tag === 'form') return node;
+    for (const child of node.childNodes) {
+      const found = walk(child);
+      if (found) return found;
+    }
+    return null;
+  };
+  return walk(root);
+}
+
 // --- Тело запроса подключения (приёмка: ключи ровно {provider, baseUrl, username, secret}) ---
 
 test('подключение шлёт тело ровно {provider, baseUrl, username, secret}', async () => {
@@ -136,13 +159,11 @@ test('подключение шлёт тело ровно {provider, baseUrl, us
   await screen.mount();
   await tick();
 
-  client.state.connectCalls.length = 0;
   fillField(inputByRole(container, 'address'), 'https://caldav.example.com');
   fillField(inputByRole(container, 'username'), 'me@example.com');
   fillField(inputByRole(container, 'secret'), 'app-pass-1234');
 
-  const form = container.childNodes.find((n) => n.tag === 'form');
-  form.dispatchEvent('submit');
+  formByRole(container).dispatchEvent('submit');
   await tick();
 
   assert.equal(client.state.connectCalls.length, 1);
@@ -155,9 +176,9 @@ test('подключение шлёт тело ровно {provider, baseUrl, us
   assert.ok(!('password' in payload), 'в теле нет поля password');
 });
 
-// --- Успех: 201 -> lista перезагружается, отказ-текст исчезает ----------------
+// --- Успех: 201 -> список перезагружается, текст отказа не появляется --------
 
-test('после 201 список перезагружается вторым GET и текст пропадает', async () => {
+test('после 201 список перезагружается вторым GET и текст отказа нет', async () => {
   const client = makeClient({
     connect: () => Promise.resolve(),
     list: (call) => ({ calendars: call === 1 ? [] : [{ provider: 'caldav', folder: 'Личное' }] }),
@@ -169,12 +190,10 @@ test('после 201 список перезагружается вторым GE
 
   assert.match(markup(container), /Календари не подключены/);
 
-  client.state.connectCalls.length = 0; // стираем вызов mount
   fillField(inputByRole(container, 'address'), 'https://caldav.icloud.com');
   fillField(inputByRole(container, 'username'), 'me@example.com');
   fillField(inputByRole(container, 'secret'), 'app-pass-1234');
-  container.querySelector ? null : null; // placeholder для читаемости
-  container.dispatchEvent('submit');
+  formByRole(container).dispatchEvent('submit');
   await tick();
 
   assert.equal(client.state.listCount, 2, 'второй GET /calendars прошёл после 201');
@@ -182,18 +201,17 @@ test('после 201 список перезагружается вторым GE
   assert.ok(!/reload is not defined/.test(markup(container)), 'нет текста внутренней ошибки JS');
 });
 
-// --- Отказ 422: текст полей-причин, введённое сохранено, список не тронут ------
+// --- Отказ 422: текст отказа виден, введённое сохранено, список не тронут -----
 
-test('отказ 422 показывает текст полей и сохраняет введённое, список не тронут', async () => {
+test('отказ 422 показывает текст и сохраняет введённое, список не запросается повторно', async () => {
   const client = makeClient({
-    connect: () => Promise.reject(new Error('')),
+    connect: () => {
+      const err = new Error('Отклонено');
+      err.userMessage = 'Адрес отклонён: проверьте адрес';
+      return Promise.reject(err);
+    },
     list: () => ({ calendars: [] }),
   });
-  // 422 → ApiError: добавим fields, как делает api.js.
-  const err = new Error('Отклонено');
-  err.userMessage = 'Адрес отклонён: проверьте адрес';
-  client.listCalendars = () => ({ calendars: [] });
-
   const container = new TestNode('div');
   const screen = createCalendarScreen({ client, container });
   await screen.mount();
@@ -203,19 +221,14 @@ test('отказ 422 показывает текст полей и сохран�
   fillField(inputByRole(container, 'username'), 'me@example.com');
   fillField(inputByRole(container, 'secret'), 'pass');
 
-  await assert.rejects(
-    () => {
-      container.dispatchEvent('submit');
-      return tick();
-    },
-    /Отклонено/,
-  );
+  formByRole(container).dispatchEvent('submit');
   await tick();
 
   const markupText = markup(container);
   assert.match(markupText, /Отклонено/);
-  assert.match(markupText, /me@example.com/, 'введённый логин не сброшен');
-  assert.equal(client.state.listCount, 1, 'список после отказа не перезапрашивался');
+  assert.equal(inputByRole(container, 'username').getAttribute('value'), 'me@example.com',
+    'введённый логин не сброшен');
+  assert.equal(client.state.listCount, 1, 'список после отказа не запрашивался');
 });
 
 // --- Отказ 401: видна общая подсказка «откройте Mini App заново» ---------------
@@ -238,8 +251,7 @@ test('отказ 401 показывает подсказку повторног�
   fillField(inputByRole(container, 'username'), 'me@example.com');
   fillField(inputByRole(container, 'secret'), 'pass');
 
-  const form = container.childNodes.find((n) => n.tag === 'form');
-  form.dispatchEvent('submit');
+  formByRole(container).dispatchEvent('submit');
   await tick();
 
   const markupText = markup(container);
@@ -262,8 +274,7 @@ test('отказ без значения (undefined) не оставляет ф�
   fillField(inputByRole(container, 'username'), 'me@example.com');
   fillField(inputByRole(container, 'secret'), 'pass');
 
-  const form = container.childNodes.find((n) => n.tag === 'form');
-  form.dispatchEvent('submit');
+  formByRole(container).dispatchEvent('submit');
   await tick();
 
   const markupText = markup(container);
@@ -272,31 +283,63 @@ test('отказ без значения (undefined) не оставляет ф�
 
 // --- Регрессия состояний списка T4c-1 -----------------------------------------
 
-test('состояния списка: загрузка / пустой / список', async () => {
-  // загрузка
-  let started = false;
-  const client = makeClient({
+test('состояния списка: загрузка, пустой, список, ошибка', async () => {
+  // загрузка: первый GET ждёт внешнего разрешения — экран видит loading
+  let resolveList;
+  const firstList = new Promise((resolve) => {
+    resolveList = resolve;
+  });
+  const clientLoading = makeClient({
     connect: () => Promise.resolve(),
     list: async () => {
-      if (!started) {
-        started = true;
-        await tick(); // искусственно задерживаем — экран видит loading
-      }
+      await firstList;
       return { calendars: [{ provider: 'caldav', folder: 'Работа' }] };
     },
   });
-  const container = new TestNode('div');
-  const screen = createCalendarScreen({ client, container });
-  await screen.mount();
+  const loadingContainer = new TestNode('div');
+  const loadingScreen = createCalendarScreen({ client: clientLoading, container: loadingContainer });
+  const mountLoading = loadingScreen.mount();
   await tick();
-  assert.match(markup(container), /Загружаем календари/, 'показана загрузка');
+  assert.match(markup(loadingContainer), /Загружаем календари/, 'показана загрузка');
+  resolveList({ calendars: [] });
+  await mountLoading;
 
-  // пустой
-  const clientEmpty = makeClient({ connect: () => Promise.resolve(), list: () => ({ calendars: [] }) });
-  const screenEmpty = createCalendarScreen({ client: clientEmpty, container });
-  await screenEmpty.mount();
+  // пустой список
+  const clientEmpty = makeClient({
+    connect: () => Promise.resolve(),
+    list: () => ({ calendars: [] }),
+  });
+  const emptyContainer = new TestNode('div');
+  const emptyScreen = createCalendarScreen({ client: clientEmpty, container: emptyContainer });
+  await emptyScreen.mount();
   await tick();
-  assert.match(markup(container), /Календари не подключены/, 'показано пустое состояние');
+  assert.match(markup(emptyContainer), /Календари не подключены/, 'показано пустое состояние');
+
+  // список подключений
+  const clientList = makeClient({
+    connect: () => Promise.resolve(),
+    list: () => ({ calendars: [{ provider: 'caldav', folder: 'Работа' }] }),
+  });
+  const listContainer = new TestNode('div');
+  const listScreen = createCalendarScreen({ client: clientList, container: listContainer });
+  await listScreen.mount();
+  await tick();
+  assert.match(markup(listContainer), /caldav · Работа/, 'показаны подключения');
+
+  // ошибка (пустой список + rejected load)
+  const clientError = makeClient({
+    connect: () => Promise.resolve(),
+    list: () => {
+      const err = new Error('Баг сервера');
+      err.userMessage = 'Сервер прилёг';
+      return Promise.reject(err);
+    },
+  });
+  const errorContainer = new TestNode('div');
+  const errorScreen = createCalendarScreen({ client: clientError, container: errorContainer });
+  await errorScreen.mount();
+  await tick();
+  assert.match(markup(errorContainer), /Баг сервера/, 'показано состояние ошибки');
 });
 
 // --- Ошибка повторной загрузки не пряет уже показанный список ------------------
@@ -319,7 +362,7 @@ test('ошибка reload поверх непустого списка: спис
   await tick();
   assert.match(markup(container), /caldav · Личное/, 'список показан');
 
-  // Повторная загрузка через метод reload() — имитируем повторное нажатие «Повторить».
+  // Повторная загрузка через метод reload() — повторное нажатие «Повторить».
   await screen.reload();
   await tick();
 
