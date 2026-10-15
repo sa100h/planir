@@ -68,13 +68,13 @@ pub fn router(state: AppState) -> Router {
         // из конфигурации, каждый вход (и отказ) ложится в `audit_log`.
         .merge(crate::admin::routes::router());
 
-    // Статика Mini App (карта t_602d3a3b): fallback — ServeDir отдаёт
-    // `web/dist`. Без расширения → SPA (GET / → index.html), путь с
-    // расширением → файл или 404. Проверяется extractor'ом `AuthUser` API-
-    // запросы остаются выше, а каркасные `/healthz`, `/readyz`, `/privacy-
-    // policy` — в роуте до fallback. Отсутствие каталога → WARN при старте и
-    // 404 на всё (ту же статику отдаёт Caddy в проде, deploy/Caddyfile).
-    app = app.fallback(static_files::route(&state));
+    // Статика Mini App (карта t_602d3a3b): fallback отдаёт сборку `web/dist`.
+    // Пути API, webhook, `/healthz`, `/readyz` и `/privacy-policy` смонтированы
+    // выше, поэтому статика отвечает только на то, что роутер не разобрал:
+    // существующий файл (в том числе `/` → `index.html`), путь без расширения →
+    // `index.html` (SPA) и путь с расширением → 404. Каталога нет — один WARN
+    // при старте и 404 на всё: стенд без собранного фронта поднимается.
+    app = app.fallback_service(static_files::route(&state));
 
     // Webhook монтируется только при настроенном скрытом пути (P3-T1): без
     // конфигурации маршрута нет вовсе, поэтому «включить» приём апдейтов

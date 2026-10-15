@@ -45,7 +45,7 @@ FROM node:22-alpine AS web-builder
 WORKDIR /app
 COPY web/package.json web/package-lock.json ./
 # Кэш пакетов между прогонами Docker: `npm ci` читает зависимости из кэша.
-RUN npm ci --prefer-offline --no-fund --no-audit
+RUN --mount=type=cache,target=/root/.npm npm ci --prefer-offline --no-fund --no-audit
 # Настоящие исходники статики — поверх package-lock (npm ci уже прочитал lock).
 COPY web/ ./web/
 RUN npm run build
