@@ -269,6 +269,78 @@ jobs:
           esac
           kill "${APP_PID}" 2>/dev/null || true
           wait "${APP_PID}" 2>/dev/null || true
+      # Статика Mini App (карта t_602d3a3b). Сборка фронта сама по себе ничего
+      # не доказывает: шаг сверяет **коды** ответов сервера, который её отдаёт.
+      # Пропуск неотличим от успеха, поэтому каждый код сравнивается явно, а
+      # расхождение даёт exit 1.
+      - name: Статика Mini App отдаётся сервером (коды ответов)
+        run: |
+          set -euo pipefail
+          export DATABASE_URL="postgres:///planner?host=/var/run/postgresql&user=planner"
+          export REDIS_URL="redis://127.0.0.1:6379"
+          export TELEGRAM_BOT_TOKEN="123456:TEST-FIXTURE-TOKEN"
+          export BIND_ADDR="127.0.0.1:18081"
+          export STATIC_DIR="web/dist"
+
+          # Сборка статики тем же способом, что и джоба web: lock-файл + кэш npm.
+          npm --prefix web ci --prefer-offline --no-fund --no-audit
+          npm --prefix web run build
+          test -f web/dist/index.html
+
+          # Порт занимается не мгновенно (пул БД, инициализация бота).
+          start_server() {
+            "${CARGO_TARGET_DIR}/release/server" > "$1" 2>&1 &
+            APP_PID=$!
+            for _ in $(seq 1 30); do
+              if curl -fsS http://127.0.0.1:18081/healthz >/dev/null 2>&1; then return 0; fi
+              sleep 1
+            done
+            echo "ФЕЙЛ: сервер не ответил на /healthz за 30 с"; exit 1
+          }
+          stop_server() {
+            kill "${APP_PID}" 2>/dev/null || true
+            wait "${APP_PID}" 2>/dev/null || true
+          }
+          code() { curl -s -o /tmp/ci-static-body -w '%{http_code}' "$1"; }
+          fail() { echo "ФЕЙЛ: $1"; stop_server; exit 1; }
+
+          start_server /tmp/ci-static.log
+
+          # GET / → 200 и каркас Mini App в теле (не пустая страница).
+          [ "$(code http://127.0.0.1:18081/)" = "200" ] || fail "GET / не 200"
+          grep -q 'id="app"' /tmp/ci-static-body || fail 'в теле GET / нет id="app"'
+
+          # SPA-путь без расширения → index.html, а не 404.
+          [ "$(code http://127.0.0.1:18081/some/route)" = "200" ] || fail "GET /some/route не 200 (SPA-фолбэк)"
+          grep -q 'id="app"' /tmp/ci-static-body || fail "SPA-путь не отдал index.html"
+
+          # Путь с расширением, которого нет → 404, и он не подменён index.html.
+          [ "$(code 'http://127.0.0.1:18081/нет-такого.js')" = "404" ] || fail "GET /нет-такого.js не 404"
+          if grep -q 'id="app"' /tmp/ci-static-body; then fail "404 подменён index.html"; fi
+
+          # API не подменён статикой: без подписи — 401/403, не 200-html.
+          API=$(code http://127.0.0.1:18081/api/v1/me)
+          if [ "${API}" = "200" ]; then fail "/api/v1/me без подписи вернул 200 — API подменён статикой"; fi
+          echo "GET /api/v1/me без подписи: HTTP ${API}"
+
+          # Собранный бандл отдаётся с правильным типом.
+          ASSET=$(grep -o '/assets/[A-Za-z0-9._-]*\.js' web/dist/index.html | head -1)
+          test -n "${ASSET}" || fail "в web/dist/index.html нет ссылки на бандл"
+          CT=$(curl -s -o /dev/null -w '%{content_type}' "http://127.0.0.1:18081${ASSET}")
+          case "${CT}" in
+            *javascript*) echo "GET ${ASSET}: ${CT}" ;;
+            *) fail "GET ${ASSET}: Content-Type ${CT}" ;;
+          esac
+
+          stop_server
+
+          # Каталога нет → сервер всё равно поднимается, `/` отдаёт 404, в логе WARN.
+          export STATIC_DIR=/nonexistent
+          start_server /tmp/ci-static-empty.log
+          [ "$(code http://127.0.0.1:18081/)" = "404" ] || fail "с пустым STATIC_DIR `/` не 404"
+          grep -q 'каталог статики не найден' /tmp/ci-static-empty.log || fail "нет WARN про отсутствующий каталог"
+          stop_server
+          echo "статика Mini App: / 200, SPA 200, расширение 404, api ${API}, WARN без каталога"
       # Стенд (P4-T6): конфигурация compose должна разбираться — иначе
       # разворачивание проекта на новой ноде падает ещё до запуска сервисов.
       # На хосте раннера docker нет, есть rootless podman-compose; образы здесь
