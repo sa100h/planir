@@ -238,6 +238,7 @@ test('отказ 401 показывает подсказку повторног�
     connect: () => {
       const err = new Error('unauthorized');
       err.needsReauth = true;
+      err.userMessage = 'Вход устарел';
       return Promise.reject(err);
     },
     list: () => ({ calendars: [] }),
@@ -255,7 +256,7 @@ test('отказ 401 показывает подсказку повторног�
   await tick();
 
   const markupText = markup(container);
-  assert.match(markupText, /откройте Mini App заново/, 'подсказка повторного входа видна');
+  assert.match(markupText, /Откройте Mini App заново/, 'подсказка повторного входа видна');
 });
 
 // --- Пустой отказ (falsy): текст всё равно показывается ------------------------
@@ -339,7 +340,7 @@ test('состояния списка: загрузка, пустой, спис�
   const errorScreen = createCalendarScreen({ client: clientError, container: errorContainer });
   await errorScreen.mount();
   await tick();
-  assert.match(markup(errorContainer), /服务端器 прилёг/, 'показано состояние ошибки');
+  assert.match(markup(errorContainer), /Сервер прилёг/, 'показано состояние ошибки');
 });
 
 // --- Ошибка повторной загрузки не пряет уже показанный список ------------------
@@ -368,6 +369,6 @@ test('ошибка reload поверх непустого списка: спис
 
   const markupText = markup(container);
   assert.match(markupText, /caldav · Личное/, 'список подключений остался после ошибки');
-  assert.match(markupText, /Баг сервера/, 'текст ошибки видна');
+  assert.match(markupText, /Сервер прилёг/, 'текст ошибку видна');
   assert.ok(!/reload is not defined/.test(markupText));
 });
