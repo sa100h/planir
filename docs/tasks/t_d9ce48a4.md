@@ -281,8 +281,11 @@ exit=0
 ## 9. Как воспроизвести
 
 Вложения карты: `probe_static.py` (живой прогон), `dockerfile-ab.sh` (A/B находки 1),
-`ci-api-case-dryrun.sh` (логика шага CI), `podman-build.log` (полный журнал сборки),
-`cargo-test.log` (полный журнал испытаний), `probe-run.log` (полный вывод пробы).
+`ci-api-case-dryrun.sh` (логика шага CI), `probe-run.log` (полный вывод пробы).
+Полные сырые журналы (`podman-build.log` 29 КБ, `cargo-test.log` 53 КБ) лежат в scratch-каталоге
+прогона и после его уборки не сохранятся — их ключевые фрагменты приведены выше дословно, включая
+строку `Successfully tagged`, строку страховки `бинарник живой: plannir 0.1.0`, `TEST_EXIT=0`
+и нулевое число `[пропуск]`.
 
 ```bash
 git worktree add --detach /tmp/rev-70888b6 70888b6 && cd /tmp/rev-70888b6
