@@ -36,7 +36,10 @@ class TestNode {
 
   append(...nodes) {
     for (const node of nodes) {
-      if (node) this.childNodes.push(node);
+      if (node) {
+        node.parentNode = this;
+        this.childNodes.push(node);
+      }
     }
   }
 
@@ -46,8 +49,14 @@ class TestNode {
     return child;
   }
 
-  /** no-op: handler confirm.js ждёт только resolve(true/false). */
-  remove() {}
+  /** Убрать узла из родительского списка. */
+  remove() {
+    const parent = this.parentNode;
+    if (parent) {
+      const i = parent.childNodes.indexOf(this);
+      if (i !== -1) parent.childNodes.splice(i, 1);
+    }
+  }
 
   setAttribute(name, value) {
     this.attributes.set(name, String(value));
