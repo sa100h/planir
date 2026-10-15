@@ -217,7 +217,9 @@ export function createCalendarScreen({ client, container }) {
   /** Расписать список подключений — строкой на каждое подключение. */
   function renderList() {
     const statusLines = syncStatusBlock();
-    const top = statusLines ? el('div', { className: 'calendar-status', children: statusLines }) : null;
+    const top = statusLines
+    ? el('div', { className: 'calendar-status', children: [statusLines] })
+    : null;
 
     if (state.loading && state.calendars.length === 0) {
       return top

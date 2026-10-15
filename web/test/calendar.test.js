@@ -419,9 +419,26 @@ function buttonByRole(root, role) {
   return walk(root);
 }
 
-/** Нальтать `click` на кнопке (реально вызывает её handler 'click'). */
+/** Нажать кнопку (реально вызывает её handler 'click'). */
 function click(node) {
   for (const handler of node.listeners.get('click') ?? []) handler({});
+}
+
+/** Снять все микрозадачи. */
+async function settle() {
+  await tick();
+  await tick();
+  await tick();
+}
+
+/**
+ * Нажать кнопку и дождаться, пока confirmAction/async-функции проедут все awaits.
+ * confirm.js рисует fallback-панель на document.body синхронно внутри executor Promise,
+ * поэтому после первого click она уже лежит на document.body.
+ */
+async function press(node) {
+  click(node);
+  await settle();
 }
 
 test('синхронизация: sync/delete-кнопки есть, sync вызывает client.syncCalendar', async () => {
@@ -437,13 +454,12 @@ test('синхронизация: sync/delete-кнопки есть, sync выз
   assert.ok(buttonByRole(container, 'sync'), 'кнопка синхронизации present');
   assert.ok(buttonByRole(container, 'delete'), 'кнопка отключения present');
 
-  click(buttonByRole(container, 'sync'));
-  await tick();
+  await press(buttonByRole(container, 'sync'));
 
-  assert.equal(client.state.syncCalls, 1, 'syncCalendar вызван');
+  assert.equal(client.state.syncCalls.length, 1, 'syncCalendar вызван');
 });
 
-/** Убрать confirmAction: не удаляем подключение, если пользователь отказался. */
+/** Снять confirmAction: не удаляем подключение, если пользователь отказался. */
 test('отключение: на «Отмена» DELETE не вызывается', async () => {
   const client = makeClient({
     connect: () => Promise.resolve(),
@@ -454,16 +470,12 @@ test('отключение: на «Отмена» DELETE не вызываетс
   await screen.mount();
   await tick();
 
-  click(buttonByRole(container, 'delete'));
-  await tick();
-  // Диалог confirmAction повесился на document.body — ждём, пока он отрисуется.
-  await tick();
-  const confirm = buttonByRole(document.body, 'cancel');
-  assert.ok(confirm, 'показана кнопка «Отмена» в диалоге');
-  click(confirm);
-  await tick();
+  await press(buttonByRole(container, 'delete'));
+  // Панель confirmAction лежит на document.body — жмём «Отмена».
+  click(buttonByRole(document.body, 'cancel'));
+  await settle();
 
-  assert.equal(client.state.deleteCalls, 0, 'на «Отмена» DELETE не вызывается');
+  assert.equal(client.state.deleteCalls.length, 0, 'на «Отмена» DELETE не вызывается');
 });
 
 /** Удалить подключение: confirmAction — обязательный шаг перед DELETE. */
@@ -477,17 +489,12 @@ test('отключение: delete только после подтвержде�
   await screen.mount();
   await tick();
 
-  click(buttonByRole(container, 'delete'));
-  await tick();
-  await tick();
-  assert.equal(client.state.deleteCalls, 0, 'до подтверждения DELETE не вызывается');
+  await press(buttonByRole(container, 'delete'));
+  assert.equal(client.state.deleteCalls.length, 0, 'до подтверждения DELETE не вызывается');
 
-  const confirm = buttonByRole(document.body, 'confirm');
-  assert.ok(confirm, 'показана кнопка подтверждения в диалоге');
-  click(confirm);
-  await tick();
-  await tick();
-  assert.equal(client.state.deleteCalls, 1, 'DELETE вызван после подтверждения');
+  click(buttonByRole(document.body, 'confirm'));
+  await settle();
+  assert.equal(client.state.deleteCalls.length, 1, 'DELETE вызван после подтверждения');
 });
 
 test('синхронизация показана: текст «Синхронизация запущена» после успеха', async () => {
@@ -500,8 +507,9 @@ test('синхронизация показана: текст «Синхрони
   await screen.mount();
   await tick();
 
-  click(buttonByRole(container, 'sync'));
-  await tick();
+  await press(buttonByRole(container, 'sync'));
 
+  assert.equal(client.state.syncCalls.length, 1, 'syncCalendar вызван');
   assert.match(markup(container), /Синхронизация запущена/, 'текст запущенной синхронизации виден');
+  assert.equal(client.state.listCount, 2, 'список перезагружен после sync');
 });
