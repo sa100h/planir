@@ -118,39 +118,51 @@ export function createCalendarScreen({ client, container }) {
       return loadingBlock('Загружаем календари…');
     }
 
-    // Показываем список всегда, когда он непуст, — даже если загрузка только что
-    // упала (находка 5 ревью t_f39c53e5): ошибки не положено прятать уже
-    // отрисованные подключения, поэтому блок добавляется, а не заменяет список.
-    const items = state.calendars.map((calendar) =>
-      el('li', {
-        text: `${calendar.provider ?? ''}${calendar.folder ? ` · ${calendar.folder}` : ''}${
-          calendar.active === false ? ' (не активен)' : ''
-        }`,
-      }),
-    );
+    // Ошибка показывается всегда, когда она есть (находка 5 ревью t_f39c53e5):
+    // при неудачном reload() поверх непустого списка список остаётся, а ошибка —
+    // добавляется. На пустом списке рисуется только блок ошибки — он заменяет
+    // «Календари не подключены» и не прячет то, чего ещё нет.
+    if (state.error) {
+      const list = state.calendars.length
+        ? el('ul', {
+            className: 'calendar-list',
+            children: state.calendars.map((calendar) =>
+              el('li', {
+                text: `${calendar.provider ?? ''}${calendar.folder ? ` · ${calendar.folder}` : ''}${
+                  calendar.active === false ? ' (не активен)' : ''
+                }`,
+              }),
+            ),
+          })
+        : null;
+      return list
+        ? el('div', {
+            className: 'calendar-list-with-error',
+            children: [
+              errorBlock(state.error, { onRetry: () => load(), title: 'Не удалось показать календари' }),
+              list,
+            ],
+          })
+        : errorBlock(state.error, { onRetry: () => load(), title: 'Не удалось показать календари' });
+    }
 
-    if (items.length === 0) {
+    if (state.calendars.length === 0) {
       return emptyBlock({
         title: 'Календари не подключены',
         hint: 'Подключение появится здесь, когда вы добавите календарь.',
       });
     }
 
-    const list = el('ul', { className: 'calendar-list', children: items });
-
-    // Находка 5: при неудачном reload() (напр. повторное нажатие «Повторить»)
-    // список должен остаться, а ошибка — показаться вместе с ним.
-    if (state.error) {
-      return el('div', {
-        className: 'calendar-list-with-error',
-        children: [
-          errorBlock(state.error, { onRetry: () => load(), title: 'Не удалось показать календари' }),
-          list,
-        ],
-      });
-    }
-
-    return list;
+    return el('ul', {
+      className: 'calendar-list',
+      children: state.calendars.map((calendar) =>
+        el('li', {
+          text: `${calendar.provider ?? ''}${calendar.folder ? ` · ${calendar.folder}` : ''}${
+            calendar.active === false ? ' (не активен)' : ''
+          }`,
+        }),
+      ),
+    });
   }
 
   /** Форма подключения CalDAV. */
