@@ -1,25 +1,39 @@
 // web/src/screens/calendar/index.js
-// Экран «Календарь» Mini App — P7-T4c-1.
+// Экран «Календарь» Mini App — P7-T4c-1 и P7-T4c-2.
 //
 // Показывает список подключённых календарей и три состояния: загрузка, пустой
-// список, ошибка. Подключение, синхронизация и отключение — следующие карты
-// (T4c-2, T4c-3), поэтому здесь нет кнопки «Подключить» и форм: область ввода
-// человека пока пуста.
+// список, ошибка. Здесь же — форма подключения (P7-T4c-2): три поля (адрес,
+// логин, пароль) и кнопка «Подключить». Синхронизация и отключение — следующие
+// карты (T4c-3), поэтому в форме нет доступа к уже подключённым календарям.
 //
-// Единственный ход в API — `client.listCalendars()` (`web/src/api.js`), ответ —
-// `{ calendars: [...] }`. Внешние данные (названия провайдеров, папок) попадают в
-// разметку только через `textContent` — требование по XSS из ТЗ, как и в остальных
-// экранах (components/dom.js).
+// Единственный ход в API — `client.listCalendars()` и `client.connectCalendar()`
+// (`web/src/api.js`). Данные (названия провайдеров, папок) и текст отказы
+// попадают в разметку только через `textContent` — требование по XSS из ТЗ, как
+// в остальных экранах (components/dom.js). Секреты (пароли) в текст не пишем.
 
 import { el, mount } from '../../components/dom.js';
 import { emptyBlock, errorBlock, loadingBlock } from '../../components/states.js';
+
+/** Текстовая подсказка над формой подключения. */
+const CONNECTION_HINT =
+  'Для iCloud адрес https://caldav.icloud.com, логин — Apple ID, пароль — пароль приложения.';
+
+/**
+ * Разобрать отказ подключения в текст рядом с формой (экспорт — для испытания).
+ *
+ * `||`, а не `??`: отказ бывает с пустым `message` (422/409/401 с пустым телом),
+ * и `??` пропустил бы пустую строку как значение — человек увидел бы молчащую форму.
+ */
+export function connectMessage(error) {
+  return error?.userMessage || error?.message || 'Неизвестная ошибка.';
+}
 
 /**
  * Создать экран «Календарь».
  *
  * @param {object} options
- * @param {{ listCalendars: Function }} options.client клиент API (api.js).
- * @param {HTMLElement} options.container узел, куда рисуются календари.
+ * @param {{ listCalendars: Function, connectCalendar: Function }} options.client клиент API (api.js).
+ * @param {HTMLElement} options.container узел, где рисуется экран.
  * @returns {{ mount: () => Promise<void>, reload: () => Promise<void>}}
  */
 export function createCalendarScreen({ client, container }) {
@@ -27,6 +41,12 @@ export function createCalendarScreen({ client, container }) {
     calendars: [],
     loading: false,
     error: null,
+    // Поля формы подключения.
+    connecting: false,
+    baseUrl: '',
+    username: '',
+    secret: '',
+    connectError: null,
   };
 
   /** Загрузить список календарей через `client.listCalendars()`. */
@@ -45,14 +65,87 @@ export function createCalendarScreen({ client, container }) {
     }
   }
 
-  /** Нарисовать список подключений — строкой на каждое подключение. */
+  /** Отправить заявку на подключение: `connectCalendar` с полем `secret`. */
+  async function connect() {
+    if (state.connecting) {
+      return;
+    }
+    state.connecting = true;
+    state.connectError = null;
+    render(); // «Подключаем…» — показываем, что идёт работа, но поля не трогаем
+
+    let connected = false;
+    try {
+      await client.connectCalendar({
+        provider: 'caldav',
+        baseUrl: state.baseUrl,
+        username: state.username,
+        secret: state.secret,
+      });
+      // Успех — очищаем форму, список перечитает load() и сам отрисует экран.
+      // `reload` — метод возвращаемого объекта, а не замыкания connect(): голое
+      // `reload()` здесь давало ReferenceError (блокирующее ревью t_f39c53e5).
+      connected = true;
+      state.baseUrl = '';
+      state.username = '';
+      state.secret = '';
+    } catch (error) {
+      // 422/409/401 и отказ без сообщения — текст рядом с формой, поля не трогаем.
+      // Храним нормализованный объект, а не сырое значение отказа: `if
+      // (state.connectError)` в форме должно быть истинным даже когда клиент
+      // отверг запрос без объекта ошибки (находка 3 ревью t_f39c53e5). `needsReauth`
+      // держим отдельно, чтобы для 401 добавить общую подсказку (находка 4).
+      state.connectError = {
+        message: connectMessage(error),
+        needsReauth: Boolean(error?.needsReauth),
+      };
+    } finally {
+      // Флаг снимаем **до** отрисовки: иначе кнопка осталась бы «Подключаем…» и
+      // disabled до следующего render, а его в успешном пути больше нет.
+      state.connecting = false;
+    }
+
+    if (connected) {
+      await load();
+    } else {
+      render();
+    }
+  }
+
+  /** Расписать список подключений — строкой на каждое подключение. */
   function renderList() {
     if (state.loading && state.calendars.length === 0) {
       return loadingBlock('Загружаем календари…');
     }
-    if (state.error && state.calendars.length === 0) {
-      return errorBlock(state.error, { onRetry: () => load(), title: 'Не удалось показать календари' });
+
+    // Ошибка показывается всегда, когда она есть (находка 5 ревью t_f39c53e5):
+    // при неудачном reload() поверх непустого списка список остаётся, а ошибка —
+    // добавляется. На пустом списке рисуется только блок ошибки — он заменяет
+    // «Календари не подключены» и не прячет то, чего ещё нет.
+    if (state.error) {
+      const list = state.calendars.length
+        ? el('ul', {
+            className: 'calendar-list',
+            children: state.calendars.map((calendar) =>
+              el('li', {
+                text: `${calendar.provider ?? ''}${calendar.folder ? ` · ${calendar.folder}` : ''}${
+                  calendar.active === false ? ' (не активен)' : ''
+                }`,
+              }),
+            ),
+          })
+        : null;
+      return list
+        ? el('div', {
+            className: 'calendar-list-with-error',
+            children: [
+              errorBlock(state.error, { onRetry: () => load(), title: 'Не удалось показать календари' }),
+              list,
+            ],
+          })
+        : errorBlock(state.error, { onRetry: () => load(), title: 'Не удалось показать календари' });
     }
+
     if (state.calendars.length === 0) {
       return emptyBlock({
         title: 'Календари не подключены',
@@ -72,12 +165,114 @@ export function createCalendarScreen({ client, container }) {
     });
   }
 
+  /** Форма подключения CalDAV. */
+  function connectionForm() {
+    const addressField = el('label', {
+      className: 'field',
+      children: [
+        el('span', { text: 'Адрес сервера' }),
+        el('input', {
+          attrs: {
+            type: 'url',
+            placeholder: 'https://caldav.icloud.com',
+            value: state.baseUrl,
+            autocomplete: 'off',
+            'data-role': 'address',
+          },
+          on: { input: (event) => { state.baseUrl = event.target.value; } },
+        }),
+      ],
+    });
+
+    const loginField = el('label', {
+      className: 'field',
+      children: [
+        el('span', { text: 'Логин' }),
+        el('input', {
+          attrs: {
+            type: 'text',
+            placeholder: 'Apple ID',
+            value: state.username,
+            autocomplete: 'off',
+            'data-role': 'username',
+          },
+          on: { input: (event) => { state.username = event.target.value; } },
+        }),
+      ],
+    });
+
+    const passwordField = el('label', {
+      className: 'field',
+      children: [
+        el('span', { text: 'Пароль' }),
+        el('input', {
+          attrs: {
+            type: 'password',
+            placeholder: 'пароль приложения',
+            value: state.secret,
+            autocomplete: 'current-password',
+            'data-role': 'secret',
+          },
+          on: { input: (event) => { state.secret = event.target.value; } },
+        }),
+      ],
+    });
+
+    const button = el('button', {
+      className: 'button',
+      text: state.connecting ? 'Подключаем…' : 'Подключить',
+      attrs: { type: 'button', 'data-role': 'connect', disabled: state.connecting ? 'disabled' : null },
+      on: { click: () => connect() },
+    });
+
+    const children = [
+      el('p', { className: 'state-hint', text: CONNECTION_HINT }),
+      addressField,
+      loginField,
+      passwordField,
+      button,
+    ];
+
+    if (state.connectError) {
+      children.push(
+        el('p', {
+          className: 'state state-error',
+          text: connectMessage(state.connectError),
+          attrs: { role: 'alert' },
+        }),
+      );
+      // Для 401 — общая подсказка «откройте Mini App заново» (находка 4 ревью
+      // t_f39c53e5): errorBlock добавляет её сам, но здесь мы рисуем текст вручную,
+      // поэтому отдельной строкой, только когда сессия устарела.
+      if (state.connectError.needsReauth) {
+        children.push(
+          el('p', {
+            className: 'state-hint',
+            text: 'Откройте Mini App заново — вход устарел.',
+          }),
+        );
+      }
+    }
+
+    return el('form', {
+      className: 'connection-form',
+      attrs: { noValidate: true },
+      on: {
+        submit: (event) => {
+          event.preventDefault();
+          connect();
+        },
+      },
+      children,
+    });
+  }
+
   function render() {
     mount(
       container,
       el('div', {
         className: 'screen',
-        children: [renderList()],
+        children: [renderList(), connectionForm()],
       }),
     );
   }
