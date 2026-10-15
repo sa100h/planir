@@ -141,7 +141,13 @@ services:
       context: ..
       dockerfile: Dockerfile
     image: plansrv:local
-    command: ["/app/jobs"]
+    # Тот же образ plansrv:local, что и app/migrate, но бинарник воркеров
+    # /app/jobs. В образе установлен ENTRYPOINT /app/server (Dockerfile),
+    # поэтому команде сервиса command: ["/app/jobs"] compose склеит её с
+    # entrypointом и получится /app/server /app/jobs — сервер отвергёт
+    # /app/jobs как неверный clap-аргумент и выйдет с кодом 2. Поэтому
+    # entrypoint явно переопределяем на воркер, чтобы передался только бинарник.
+    entrypoint: ["/app/jobs"]
     depends_on:
       db:
         condition: service_healthy
