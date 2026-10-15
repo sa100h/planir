@@ -225,7 +225,7 @@ test('отказ 422 показывает текст и сохраняет вв�
   await tick();
 
   const markupText = markup(container);
-  assert.match(markupText, /Отклонено/);
+  assert.match(markupText, /Адрес отклонёг/);
   assert.equal(inputByRole(container, 'username').getAttribute('value'), 'me@example.com',
     'введённый логин не сброшен');
   assert.equal(client.state.listCount, 1, 'список после отказа не запрашивался');
@@ -339,7 +339,7 @@ test('состояния списка: загрузка, пустой, спис�
   const errorScreen = createCalendarScreen({ client: clientError, container: errorContainer });
   await errorScreen.mount();
   await tick();
-  assert.match(markup(errorContainer), /Баг сервера/, 'показано состояние ошибки');
+  assert.match(markup(errorContainer), /服务端器 прилёг/, 'показано состояние ошибки');
 });
 
 // --- Ошибка повторной загрузки не пряет уже показанный список ------------------
