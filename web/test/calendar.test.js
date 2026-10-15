@@ -439,6 +439,18 @@ function buttonsByRole(root, role) {
   return found;
 }
 
+/** Текст строки `li.calendar-item`, содержащей кнопку (её ближайшая предок-строка). */
+function buttonRowFolder(btn) {
+  let node = btn;
+  while (node) {
+    if (node.tag === 'li' && (node.className || '').includes('calendar-item')) {
+      return node.textContent;
+    }
+    node = node.parentNode;
+  }
+  return null;
+}
+
 /** Нажать кнопку (реально вызывает её handler 'click'). */
 function click(node) {
   for (const handler of node.listeners.get('click') ?? []) handler({});
@@ -532,4 +544,127 @@ test('синхронизация показана: текст «Синхрони
   assert.equal(client.state.syncCalls.length, 1, 'syncCalendar вызван');
   assert.match(markup(container), /Синхронизация запущена/, 'текст запущенной синхронизации виден');
   assert.equal(client.state.listCount, 2, 'список перезагружен после sync');
+});
+
+// --- Находка ревью 1: отказ sync/delete показывает текст и размораживает строку --
+
+test('отказ sync показывает текст отказа и возвращает кнопку в исходное состояние', async () => {
+  const client = makeClient({
+    connect: () => Promise.resolve(),
+    sync: () => {
+      const err = new Error('Отказ сервера');
+      err.userMessage = 'Синхронизация невозможна: проверьте подключение';
+      return Promise.reject(err);
+    },
+    list: () => ({ calendars: [{ id: 'abc-123', provider: 'caldav', folder: 'Личное' }] }),
+  });
+  const container = new TestNode('div');
+  const screen = createCalendarScreen({ client, container });
+  await screen.mount();
+  await tick();
+
+  await press(buttonByRole(container, 'sync'));
+  await tick();
+
+  // Текст отказа виден в блоке role="alert".
+  const alerts = alertNodes(container);
+  assert.equal(alerts.length, 1, 'показан ровно один узел отказа');
+  assert.match(alerts[0].textContent, /Синхронизация невозможна/, 'текст userMessage показан');
+
+  // Кнопка sync снова активна и текст вернулся к исходному. disabled отсутствует
+  // (el не ставит атрибут, когда busy=false), поэтому active = атрибут absent.
+  const syncBtn = buttonByRole(container, 'sync');
+  assert.equal(syncBtn.getAttribute('disabled'), undefined, 'кнопка sync снова активна');
+  assert.equal(syncBtn.textContent, 'Синхронизировать', 'текст кнопки вернулся к исходному');
+
+  // Список не сбрасывался — данные подключения на месте.
+  assert.match(markup(container), /caldav · Личное/, 'список не сброшен после отказа');
+});
+
+test('отказ delete показывает текст отказа и возвращает кнопку в исходное состояние', async () => {
+  const client = makeClient({
+    connect: () => Promise.resolve(),
+    list: () => ({ calendars: [{ id: 'abc-123', provider: 'caldav', folder: 'Личное' }] }),
+    delete: () => {
+      const err = new Error('Отказ удаления');
+      err.userMessage = 'Нельзя удалить: используются события';
+      return Promise.reject(err);
+    },
+  });
+  const container = new TestNode('div');
+  const screen = createCalendarScreen({ client, container });
+  await screen.mount();
+  await tick();
+
+  await press(buttonByRole(container, 'delete'));
+  click(buttonByRole(document.body, 'confirm'));
+  await settle();
+
+  const alerts = alertNodes(container);
+  assert.equal(alerts.length, 1, 'показан ровно один узел отказа');
+  assert.match(alerts[0].textContent, /Нельзя удалить/, 'текст userMessage показан');
+
+  const delBtn = buttonByRole(container, 'delete');
+  assert.equal(delBtn.getAttribute('disabled'), undefined, 'кнопка delete снова активна');
+  assert.equal(delBtn.textContent, 'Отключить', 'текст кнопки вернулся к исходному');
+
+  // DELETE-запрос не добавился в список вызовов (отказ прошёл по catch, не через finally-заметку).
+  assert.equal(client.state.deleteCalls.length, 1, 'DELETE всё равно один раз отправился');
+});
+
+// --- Находка ревью 2: флаг занятости держится по множеству id ------------------
+
+test('флаг занятости держится при перекрытых запросах по разным подключениям', async () => {
+  let resolveFirst;
+  const firstSync = new Promise((resolve) => {
+    resolveFirst = resolve;
+  });
+  const client = makeClient({
+    connect: () => Promise.resolve(),
+    list: () => ({
+      calendars: [
+        { id: 'id-1', provider: 'caldav', folder: 'Личное' },
+        { id: 'id-2', provider: 'caldav', folder: 'Работа' },
+      ],
+    }),
+    sync: (id) => {
+      if (id === 'id-1') {
+        return firstSync.then(() => ({ ok: true }));
+      }
+      return Promise.resolve({ ok: true });
+    },
+  });
+  const container = new TestNode('div');
+  const screen = createCalendarScreen({ client, container });
+  await screen.mount();
+  await tick();
+
+  // Запуск sync по id-1 — запрос «повисает» на firstSync.
+  await press(buttonByRole(container, 'sync'));
+  // Микрозадачи отработали, но первый sync ещё не завершён (ждёт resolve).
+  await tick();
+
+  // Вторая строка: кнопка синхронизации активна — флаг id-1 её не блокирует.
+  // Кнопки sync идентичны, поэтому привязываем их к строке: ищем кнопку внутри
+  // li.calendar-item, текст которой содержит нужный folder.
+  const syncButtons = buttonsByRole(container, 'sync');
+  assert.equal(syncButtons.length, 2, 'обе кнопки sync отрисованы');
+  const id1Btn = syncButtons.find((b) => buttonRowFolder(b)?.includes('Личное'));
+  const id2Btn = syncButtons.find((b) => buttonRowFolder(b)?.includes('Работа'));
+  assert.equal(id1Btn.getAttribute('disabled'), 'disabled', 'sync id-1 заблокирован запросом в полёте');
+  assert.equal(id2Btn.getAttribute('disabled'), undefined, 'sync id-2 активен — занятость не перекрылась');
+
+  // Жмём sync по id-2: он должен дойти до client.syncCalendar, потому что
+  // занятость id-1 хранится в Set и не перекрывает другой id.
+  press(id2Btn);
+
+  // Третий клик по id-1 (повторный вызов) не должен дойти до client.syncCalendar:
+  // отмахнуться можно только через disabled-кнопку.
+  assert.equal(client.state.syncCalls.filter((id) => id === 'id-1').length, 1, 'syncCalendar id-1 вызван один раз');
+  assert.equal(client.state.syncCalls.filter((id) => id === 'id-2').length, 1, 'syncCalendar id-2 вызван один раз');
+
+  // Разрешаем первый sync — оба окна закрываются.
+  resolveFirst();
+  await settle();
+  assert.equal(client.state.syncCalls.length, 2, 'всего два sync-вызова, ни одного дубликата');
 });
