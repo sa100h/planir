@@ -18,9 +18,14 @@ import { emptyBlock, errorBlock, loadingBlock } from '../../components/states.js
 const CONNECTION_HINT =
   'Для iCloud адрес https://caldav.icloud.com, логин — Apple ID, пароль — пароль приложения.';
 
-/** Разобрать отказ подключения в текст рядом с формой. */
-function connectMessage(error) {
-  return error?.userMessage ?? error?.message ?? 'Неизвестная ошибка.';
+/**
+ * Разобрать отказ подключения в текст рядом с формой (экспорт — для испытания).
+ *
+ * `||`, а не `??`: отказ бывает с пустым `message` (422/409/401 с пустым телом),
+ * и `??` пропустил бы пустую строку как значение — человек увидел бы молчащую форму.
+ */
+export function connectMessage(error) {
+  return error?.userMessage || error?.message || 'Неизвестная ошибка.';
 }
 
 /**
@@ -67,7 +72,9 @@ export function createCalendarScreen({ client, container }) {
     }
     state.connecting = true;
     state.connectError = null;
-    render();
+    render(); // «Подключаем…» — показываем, что идёт работа, но поля не трогаем
+
+    let connected = false;
     try {
       await client.connectCalendar({
         provider: 'caldav',
@@ -75,17 +82,27 @@ export function createCalendarScreen({ client, container }) {
         username: state.username,
         secret: state.secret,
       });
-      // Успех — очищаем форму и перечитываем список.
+      // Успех — очищаем форму, список перечитает load() и сам отрисует экран.
+      // `reload` — метод возвращаемого объекта, а не замыкания connect(): голое
+      // `reload()` здесь давало ReferenceError (блокирующее ревью t_f39c53e5).
+      connected = true;
       state.baseUrl = '';
       state.username = '';
       state.secret = '';
-      state.connectError = null;
-      await reload();
     } catch (error) {
-      // 422/409/401 и прочие отказы — текст рядом с формой, поля не трогаем.
-      state.connectError = error;
+      // 422/409/401 и отказ без сообщения — текст рядом с формой, поля не трогаем.
+      // Храним объект, а не сырое значение отказы: `if (state.connectError)` в форме
+      // должно быть истинным даже когда клиент отверг запрос без объекта ошибки.
+      state.connectError = { message: connectMessage(error) };
     } finally {
+      // Флаг снимаем **до** отрисовки: иначе кнопка осталась бы «Подключаем…» и
+      // disabled до следующего render, а его в успешном пути больше нет.
       state.connecting = false;
+    }
+
+    if (connected) {
+      await load();
+    } else {
       render();
     }
   }
@@ -173,7 +190,7 @@ export function createCalendarScreen({ client, container }) {
     const button = el('button', {
       className: 'button',
       text: state.connecting ? 'Подключаем…' : 'Подключить',
-      attrs: { type: 'button', 'data-role': 'connect' },
+      attrs: { type: 'button', 'data-role': 'connect', disabled: state.connecting ? 'disabled' : null },
       on: { click: () => connect() },
     });
 
