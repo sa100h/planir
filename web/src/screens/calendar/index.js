@@ -91,9 +91,14 @@ export function createCalendarScreen({ client, container }) {
       state.secret = '';
     } catch (error) {
       // 422/409/401 и отказ без сообщения — текст рядом с формой, поля не трогаем.
-      // Храним объект, а не сырое значение отказы: `if (state.connectError)` в форме
-      // должно быть истинным даже когда клиент отверг запрос без объекта ошибки.
-      state.connectError = { message: connectMessage(error) };
+      // Храним нормализованный объект, а не сырое значение отказа: `if
+      // (state.connectError)` в форме должно быть истинным даже когда клиент
+      // отверг запрос без объекта ошибки (находка 3 ревью t_f39c53e5). `needsReauth`
+      // держим отдельно, чтобы для 401 добавить общую подсказку (находка 4).
+      state.connectError = {
+        message: connectMessage(error),
+        needsReauth: Boolean(error?.needsReauth),
+      };
     } finally {
       // Флаг снимаем **до** отрисовки: иначе кнопка осталась бы «Подключаем…» и
       // disabled до следующего render, а его в успешном пути больше нет.
@@ -107,31 +112,45 @@ export function createCalendarScreen({ client, container }) {
     }
   }
 
-  /** Разписать список подключений — строкой на каждое подключение. */
+  /** Расписать список подключений — строкой на каждое подключение. */
   function renderList() {
     if (state.loading && state.calendars.length === 0) {
       return loadingBlock('Загружаем календари…');
     }
-    if (state.error) {
-      return errorBlock(state.error, { onRetry: () => load(), title: 'Не удалось показать календари' });
-    }
-    if (state.calendars.length === 0) {
+
+    // Показываем список всегда, когда он непуст, — даже если загрузка только что
+    // упала (находка 5 ревью t_f39c53e5): ошибки не положено прятать уже
+    // отрисованные подключения, поэтому блок добавляется, а не заменяет список.
+    const items = state.calendars.map((calendar) =>
+      el('li', {
+        text: `${calendar.provider ?? ''}${calendar.folder ? ` · ${calendar.folder}` : ''}${
+          calendar.active === false ? ' (не активен)' : ''
+        }`,
+      }),
+    );
+
+    if (items.length === 0) {
       return emptyBlock({
         title: 'Календари не подключены',
         hint: 'Подключение появится здесь, когда вы добавите календарь.',
       });
     }
 
-    return el('ul', {
-      className: 'calendar-list',
-      children: state.calendars.map((calendar) =>
-        el('li', {
-          text: `${calendar.provider ?? ''}${calendar.folder ? ` · ${calendar.folder}` : ''}${
-            calendar.active === false ? ' (не активен)' : ''
-          }`,
-        }),
-      ),
-    });
+    const list = el('ul', { className: 'calendar-list', children: items });
+
+    // Находка 5: при неудачном reload() (напр. повторное нажатие «Повторить»)
+    // список должен остаться, а ошибка — показаться вместе с ним.
+    if (state.error) {
+      return el('div', {
+        className: 'calendar-list-with-error',
+        children: [
+          errorBlock(state.error, { onRetry: () => load(), title: 'Не удалось показать календари' }),
+          list,
+        ],
+      });
+    }
+
+    return list;
   }
 
   /** Форма подключения CalDAV. */
@@ -210,6 +229,17 @@ export function createCalendarScreen({ client, container }) {
           attrs: { role: 'alert' },
         }),
       );
+      // Для 401 — общая подсказка «откройте Mini App заново» (находка 4 ревью
+      // t_f39c53e5): errorBlock добавляет её сам, но здесь мы рисуем текст вручную,
+      // поэтому отдельной строкой, только когда сессия устарела.
+      if (state.connectError.needsReauth) {
+        children.push(
+          el('p', {
+            className: 'state-hint',
+            text: 'Откройте Mini App заново — вход устарел.',
+          }),
+        );
+      }
     }
 
     return el('form', {
