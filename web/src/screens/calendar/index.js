@@ -247,16 +247,19 @@ export function createCalendarScreen({ client, container }) {
         : el('div', { className: 'calendar-list-with-error', children: errorsChildren });
     }
 
+    const bottom = top
+      ? el('div', { children: [top] })
+      : null;
+
     if (state.calendars.length === 0) {
-      return top
-        ? el('div', { children: [top, emptyBlock({ title: 'Календари не подключены', hint: 'Подключение появится здесь, когда вы добавите календарь.' })] })
-        : emptyBlock({ title: 'Календари не подключены', hint: 'Подключение появится здесь, когда вы добавите календарь.' });
+      return state.error && !top
+        ? errorBlock(state.error, { onRetry: () => load(), title: 'Не удалось показать календари' })
+        : el('div', { children: [top ?? null, emptyBlock({ title: 'Календари не подключены', hint: 'Подключение появится здесь, когда вы добавите календарь.' })] });
     }
 
-    return el('ul', {
-      className: 'calendar-list',
-      children: state.calendars.map((calendar) => renderCalendarRow(calendar)),
-    });
+    return bottom || state.error
+      ? el('div', { className: 'calendar-list-with-error', children: [bottom ?? null, el('ul', { className: 'calendar-list', children: state.calendars.map((calendar) => renderCalendarRow(calendar)) })] })
+      : el('ul', { className: 'calendar-list', children: state.calendars.map((calendar) => renderCalendarRow(calendar)) });
   }
 
   /** Блок над списком: текст «Синхронизация запущена» после успешного запуска задачи (P7-T4c-3). */
