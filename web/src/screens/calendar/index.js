@@ -1,18 +1,21 @@
 // web/src/screens/calendar/index.js
-// Экран «Календарь» Mini App — P7-T4c-1 и P7-T4c-2.
+// Экран «Календарь» Mini App — P7-T4c-1, P7-T4c-2 и P7-T4c-3.
 //
 // Показывает список подключённых календарей и три состояния: загрузка, пустой
 // список, ошибка. Здесь же — форма подключения (P7-T4c-2): три поля (адрес,
-// логин, пароль) и кнопка «Подключить». Синхронизация и отключение — следующие
-// карты (T4c-3), поэтому в форме нет доступа к уже подключённым календарям.
+// логин, пароль) и кнопка «Подключить». Синхронизация (P7-T4c-3) запускает
+// задачу на сервере без подтверждения, отключение — только после диалога
+// confirmAction, поэтому в форме нет доступа к уже подключённым календарям.
 //
-// Единственный ход в API — `client.listCalendars()` и `client.connectCalendar()`
-// (`web/src/api.js`). Данные (названия провайдеров, папок) и текст отказы
-// попадают в разметку только через `textContent` — требование по XSS из ТЗ, как
-// в остальных экранах (components/dom.js). Секреты (пароли) в текст не пишем.
+// Единственный ход в API — `client.listCalendars()`, `client.connectCalendar()`,
+// `client.syncCalendar()` и `client.deleteCalendar()` (`web/src/api.js`). Данные
+// (названия провайдеров, папок, время синхронизации) и текст отказы попадают в
+// разметку только через `textContent` — требование по XSS из ТЗ, как в остальных
+// экранах (components/dom.js). Секреты (пароли) в текст не пишем.
 
-import { el, mount } from '../../components/dom.js';
+import { el, formatFull, mount } from '../../components/dom.js';
 import { emptyBlock, errorBlock, loadingBlock } from '../../components/states.js';
+import { confirmAction } from '../../components/confirm.js';
 
 /** Текстовая подсказка над формой подключения. */
 const CONNECTION_HINT =
@@ -47,6 +50,10 @@ export function createCalendarScreen({ client, container }) {
     username: '',
     secret: '',
     connectError: null,
+    // Идентификатор подключения, с которым идёт запрос синхронизации/отключения
+    // (P7-T4c-3). Показывает флаг занятости и блокирует повторный вызов по тому
+    // же подключению пока идёт запрос.
+    busyId: null,
   };
 
   /** Загрузить список календарей через `client.listCalendars()`. */
