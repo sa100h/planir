@@ -48,7 +48,11 @@ COPY web/package.json web/package-lock.json ./
 RUN --mount=type=cache,target=/root/.npm npm ci --prefer-offline --no-fund --no-audit
 # Настоящие исходники статики — поверх package-lock (npm ci уже прочитал lock).
 COPY web/ ./web/
-RUN npm run build
+# `--prefix web` обязателен: cwd этой строки — /app, а vite считает корнем
+# именно cwd, поэтому голый `npm run build` искал index.html/vite.config.js
+# в /app и падал с UNRESOLVED_ENTRY (блокирующая находка 1 ревью t_0cf6af12),
+# из-за чего COPY --from=web-builder /app/web/dist не находил каталог.
+RUN npm --prefix web run build
 
 # ══ STAGE 2: builder — релизная сборка ════════════════════════
 FROM rust:1.99.0 AS builder
