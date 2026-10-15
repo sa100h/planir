@@ -12,6 +12,10 @@
 #   после которого слой зависимостей кэшивается в Docker-слой,
 #   пока не меняются manifest/lock.
 #
+# ─ STAGE 1.5: web-builder — сборка статики Mini App ───────────
+#   npm ci (по lock) → npm run build → /app/web/dist. Копируется в runtime,
+#   поэтому GET / отдаёт index.html (SPA), а не 404.
+#
 # ─ STAGE 2: builder — релизная сборка ─────────────────────────
 #   Отдельный stage, чтобы Rust-тулчейн не попал в runtime-образ.
 #
@@ -29,6 +33,26 @@ WORKDIR /app
 COPY Cargo.toml Cargo.lock ./
 RUN mkdir -p src && echo 'fn main() {}' > src/main.rs  \
     && cargo chef prepare
+
+# ══ STAGE 1.5: web-builder — сборка статики Mini App ═══════════
+# Node и npm на хосте раннера уже стоят, но здесь — изолированная стадия,
+# чтобы node-тулчейн не попал в runtime-образ. npm ci (по lock) берёт пакеты
+# из кэша ~/.npm (buildkit-монтаж), npm run build собирает /app/web/dist.
+# web/dist в .gitignore (отработанный release/npm-dev — карта P7-T1), в образ
+# его нужно скопировать из web-builder. Проверку «нет инлайновых <script>»
+# (CI-джоба web) доверяем веб-сборке: в runtime её повторять не нужно.
+FROM node:22-alpine AS web-builder
+WORKDIR /app
+COPY web/package.json web/package-lock.json ./
+# Кэш пакетов между прогонами Docker: `npm ci` читает зависимости из кэша.
+RUN --mount=type=cache,target=/root/.npm npm ci --prefer-offline --no-fund --no-audit
+# Настоящие исходники статики — поверх package-lock (npm ci уже прочитал lock).
+COPY web/ ./web/
+# `--prefix web` обязателен: cwd этой строки — /app, а vite считает корнем
+# именно cwd, поэтому голый `npm run build` искал index.html/vite.config.js
+# в /app и падал с UNRESOLVED_ENTRY (блокирующая находка 1 ревью t_0cf6af12),
+# из-за чего COPY --from=web-builder /app/web/dist не находил каталог.
+RUN npm --prefix web run build
 
 # ══ STAGE 2: builder — релизная сборка ════════════════════════
 FROM rust:1.99.0 AS builder
@@ -88,6 +112,11 @@ RUN useradd --system --uid 1001 --home /nonexistent planner \
 WORKDIR /app
 COPY --from=builder /app/target/release/server /app/server
 COPY --from=builder /app/target/release/jobs  /app/jobs
+# Статика Mini App (карта t_602d3a3b): buildkit-версия web-builder стейдж.
+# `/app/server` отдаёт её через `ServeDir` fallback (STATIC_DIR=web/dist),
+# поэтому GET / → index.html. web/dist в .gitignore — в образе его нет без
+# этой строки.
+COPY --from=web-builder /app/web/dist ./web/dist
 # Релизная сборка уже оптимизирована (--release + LTO); strip не нужен
 # (в slim-образах его нет — это пакет binutils).
 
