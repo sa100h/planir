@@ -658,9 +658,13 @@ test('флаг занятости держится при перекрытых �
   // занятость id-1 хранится в Set и не перекрывает другой id.
   press(id2Btn);
 
-  // Третий клик по id-1 (повторный вызов) не должен дойти до client.syncCalendar:
-  // отмахнуться можно только через disabled-кнопку.
-  assert.equal(client.state.syncCalls.filter((id) => id === 'id-1').length, 1, 'syncCalendar id-1 вызван один раз');
+  // Свея разметка после старта id-2 обязана держать id-1 заблокированным.
+  const afterSecond = buttonsByRole(container, 'sync');
+  const id1After = afterSecond.find((b) => buttonRowFolder(b)?.includes('Личное'));
+  assert.equal(id1After.getAttribute('disabled'), 'disabled', 'id-1 всё ещё заблокирован после старта id-2');
+  // Программный повтор по id-1 (мимо disabled) не должен дойти до клиента.
+  click(id1After);
+  assert.equal(client.state.syncCalls.filter((id) => id === 'id-1').length, 1, 'повтор по id-1 не прошёл');
   assert.equal(client.state.syncCalls.filter((id) => id === 'id-2').length, 1, 'syncCalendar id-2 вызван один раз');
 
   // Разрешаем первый sync — оба окна закрываются.
