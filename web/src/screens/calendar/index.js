@@ -50,10 +50,11 @@ export function createCalendarScreen({ client, container }) {
     username: '',
     secret: '',
     connectError: null,
-    // Идентификатор подключения, с которой идёт запрос синхронизации/отключения
+    // Множество id, по которым сейчас идёт запрос синхронизации/отключения
     // (P7-T4c-3). Показывает флаг занятости и блокирует повторный вызов по тому
-    // же подключению пока идёт запрос.
-    busyId: null,
+    // же подключению пока идёт запрос. Скаляр busyId выше (ниже удалён) не держал
+    // охрану при перекрытых запросах по разным подключениям — находка ревью.
+    busyIds: new Set(),
     // Идентификатор последнего успешно запущенного подключения — для текста
     // «Синхронизация запущена» (P7-T4c-3).
     syncedId: null,
@@ -124,7 +125,7 @@ export function createCalendarScreen({ client, container }) {
 
   /** Кнопка «Синхронизировать» для подключения (P7-T4c-3). */
   function syncButton(id) {
-    const busy = state.busyId === id;
+    const busy = state.busyIds.has(id);
     return el('button', {
       className: 'button',
       text: busy ? 'Синхронизируем…' : 'Синхронизировать',
@@ -135,9 +136,11 @@ export function createCalendarScreen({ client, container }) {
 
   /** Кнопка «Отключить» для подключения (P7-T4c-3): действует только после confirmAction. */
   function deleteButton(id) {
-    const busy = state.busyId === id;
+    const busy = state.busyIds.has(id);
     return el('button', {
-      className: 'button',
+      // Строка «Отключить» опасна для пользователя — помечаем button-danger как
+      // у подтверждающей кнопки диалога (находка 8 ревью).
+      className: 'button button-danger',
       text: busy ? 'Отключаем…' : 'Отключить',
       attrs: { type: 'button', 'data-role': 'delete', disabled: busy ? 'disabled' : null },
       on: { click: () => deleteCalendar(id) },
