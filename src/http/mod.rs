@@ -19,6 +19,7 @@
 pub mod dto;
 pub mod middleware;
 pub mod routes;
+pub mod static_files;
 
 use axum::extract::State;
 use axum::routing::get;
@@ -66,6 +67,14 @@ pub fn router(state: AppState) -> Router {
         // P8-T2: админ-маршруты (`src/admin/routes.rs`) — доступ по allowlist'у
         // из конфигурации, каждый вход (и отказ) ложится в `audit_log`.
         .merge(crate::admin::routes::router());
+
+    // Статика Mini App (карта t_602d3a3b): fallback отдаёт сборку `web/dist`.
+    // Пути API, webhook, `/healthz`, `/readyz` и `/privacy-policy` смонтированы
+    // выше, поэтому статика отвечает только на то, что роутер не разобрал:
+    // существующий файл (в том числе `/` → `index.html`), путь без расширения →
+    // `index.html` (SPA) и путь с расширением → 404. Каталога нет — один WARN
+    // при старте и 404 на всё: стенд без собранного фронта поднимается.
+    app = app.fallback_service(static_files::route(&state));
 
     // Webhook монтируется только при настроенном скрытом пути (P3-T1): без
     // конфигурации маршрута нет вовсе, поэтому «включить» приём апдейтов
