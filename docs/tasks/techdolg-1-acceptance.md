@@ -211,3 +211,81 @@ bash <scratch>/acc-webrepro.sh                    # стадия web-builder: н
 
 (`<scratch>` = `/home/dev/.hermes/profiles/reviewer-remote/cache/scratch`; пробы, скрипты и
 логи лежат там и в `/tmp`, в репозиторий добавлен только этот отчёт.)
+
+## Приложение. Вывод команд дословно
+
+`acc-probe-full.out` (проба живого сервера, порт 18091, `STATIC_DIR=web/dist`; строка про
+сырой UTF-8 путь — баг моей пробы, а не сервера: `http.client` не принимает `bytes` в пути;
+тот же запрос отдельно выполнен сокетом, вывод в пункте 3.5 — `404`):
+
+```
+проверка       запрос                             измерено
+--------------------------------------------------------------------------------------------------------------
+к3 GET /       GET /                              код=200 (ждали 200); ct=text/html; id="app"=да OK
+к3 SPA-путь    GET /some/route                    код=200 (ждали 200); id="app"=да           OK
+к3 бандл js    GET /assets/index-2Qvz7Kwp.js      код=200 (ждали 200); ct=text/javascript    OK
+к3 нет-такого.js GET /%D0%BD%D0%B5%D1%82-%D1%82%D0%B0%D0%BA%D0%BE%D0%B3%D0%BE.js код=404 (ждали 404); id="app"=нет; bytes=0 OK
+к3 нет-такого.js (сырой UTF-8) GET /нет-такого.js                 EXC cannot use a string pattern on a bytes-like object FAIL
+к4 GET /api/v1/me без подписи GET /api/v1/me                     код=401 (ждали 401/403); id="app"=нет; bytes=93 OK
+к4 GET /healthz GET /healthz                       код=200 (ждали 200)                        OK
+к4 GET /privacy-policy GET /privacy-policy                код=200 (ждали 200); id="app"=нет; bytes=10674; content-security-policy=ЕСТЬ; x-content-type-options=ЕСТЬ OK
+к4 POST /webhook без конфигурации POST /webhook                      код=404 (ждали 404); id="app"=нет; bytes=0 OK
+н2 GET / заголовки CSP/nosniff GET /                              код=200 (ждали 200); content-security-policy=НЕТ; x-content-type-options=НЕТ; referrer-policy=НЕТ OK
+н3 GET /api/v1/no-such-handler GET /api/v1/no-such-handler        код=200 (ждали 404); id="app"=да; bytes=1419 FAIL
+н3 GET /api/нет GET /api/%D0%BD%D0%B5%D1%82        код=200 (ждали 404); id="app"=да; bytes=1419 FAIL
+н4 GET /webhook GET /webhook                       код=200 (ждали 404); id="app"=да; bytes=1419 FAIL
+--------------------------------------------------------------------------------------------------------------
+провалов: 4 из 13
+```
+
+`gates/summary.log` (гейты Rust, мой прогон; `npm ci`/`npm run build` в рабочей площадке упали
+по месту — диск ноды 0 байт, см. раздел про гейты npm; их прогон в `/tmp` — все три exit 0):
+
+```
+host=ci-host date=2026-10-15T06:09:36+00:00 head=0bb84509a1002a9f7f4cbfa2ea58378be2842726 branch=HEAD
+CARGO_TARGET_DIR=/home/dev/projects/planner/target
+=== cargo fmt --check ===
+fmt_exit=0
+=== cargo clippy --all-targets -- -D warnings ===
+clippy_exit=0
+=== cargo test --workspace ===
+test_exit=0
+passed=452 failed=0 ignored=0
+=== cargo deny check ===
+deny_exit=0
+=== cargo audit ===
+audit_exit=0
+=== cargo build --bins ===
+build_exit=0
+-rwxrwxr-x 2 dev dev 131637984 Oct 15 00:53 /home/dev/projects/planner/target/debug/server
+=== npm ci ===
+npmci_exit=1
+=== npm test ===
+npmtest_exit=0
+=== npm run build ===
+npmbuild_exit=228
+=== df ===
+/dev/sda1        77G   77G     0 100% /
+DONE_GATES
+```
+
+`/tmp/acc-npm-test.log` (гейты npm в `/tmp`, свежий кэш): `ℹ pass 38`, `ℹ fail 0`, `ℹ cancelled 0`,
+`ℹ skipped 0`, `ℹ duration_ms 332.200069`; `/tmp/acc-npm-build.log`: `✓ 157 modules transformed`,
+`✓ built in 311ms`, `dist/index.html 1.41 kB`, `dist/assets/index-BNn6JcAe.css 4.69 kB`,
+`dist/assets/index-2Qvz7Kwp.js 98.09 kB`.
+
+Проверка сырым UTF-8 путём (сокет, порт 18093, тот же `STATIC_DIR=web/dist`):
+
+```
+сырой UTF-8 путь (как curl в CI): HTTP/1.1 404 Not Found
+процентное кодирование          : HTTP/1.1 404 Not Found
+существующий бандл              : HTTP/1.1 200 OK
+Cyrillic SPA-путь /нет          : HTTP/1.1 200 OK
+```
+
+`acc-log-empty.log` (`STATIC_DIR=/nonexistent`) — предупреждение целиком:
+
+```
+{"level":"warn","message":"static: каталог статики не найден — `/` и пути Mini App отдадут 404","static_dir":"/nonexistent","target":"plannir::http::static_files","timestamp":"2026-10-15T06:07:21.209300155+00:00"}
+```
+
