@@ -225,7 +225,7 @@ test('отказ 422 показывает текст и сохраняет вв�
   await tick();
 
   const markupText = markup(container);
-  assert.match(markupText, /Адрес отклонёг/);
+  assert.match(markupText, /Адрес отклонён:/);
   assert.equal(inputByRole(container, 'username').getAttribute('value'), 'me@example.com',
     'введённый логин не сброшен');
   assert.equal(client.state.listCount, 1, 'список после отказа не запрашивался');
