@@ -369,6 +369,6 @@ test('ошибка reload поверх непустого списка: спис
 
   const markupText = markup(container);
   assert.match(markupText, /caldav · Личное/, 'список подключений остался после ошибки');
-  assert.match(markupText, /Сервер прилёг/, 'текст ошибку видна');
+  assert.match(markupText, /Сервер прилёг/, 'текст ошибки видна');
   assert.ok(!/reload is not defined/.test(markupText));
 });
