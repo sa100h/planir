@@ -55,6 +55,10 @@ export function createCalendarScreen({ client, container }) {
     // же подключению пока идёт запрос. Скаляр busyId выше (ниже удалён) не держал
     // охрану при перекрытых запросах по разным подключениям — находка ревью.
     busyIds: new Set(),
+    // Текст отказа sync/delete: показывает пользователю текст отказа, пока
+    // идёт запрос (находка ревью — отказывал sync/delete молча, строка
+    // замерзала). Пустой — отказа нет.
+    actionError: null,
     // Идентификатор последнего успешно запущенного подключения — для текста
     // «Синхронизация запущена» (P7-T4c-3).
     syncedId: null,
@@ -172,30 +176,50 @@ export function createCalendarScreen({ client, container }) {
 
   /** Синхронизировать подключение (P7-T4c-3): запустить задачу на сервере, потом перезагрузить. */
   async function syncCalendar(id) {
+    // Гвард (находка ревью 2/3): по занятому подключению повтор не идёт — как
+    // программно, так и через disabled-кнопку. Скаляр busyId не держал охрану
+    // при перекрытых запросах по разным подключениям.
+    if (state.busyIds.has(id)) {
+      return;
+    }
     // Очищаем прошлый текст запуска и ставим флаг занятости до запроса.
     state.syncedId = null;
-    state.busyId = id;
+    state.actionError = null;
+    state.busyIds.add(id);
     render();
+    let rejected = false;
     try {
       await client.syncCalendar(id);
-    } catch {
-      // Отказ (409/422/401): текст отказом, состояние экрана не сбрасываем.
-      return;
+    } catch (error) {
+      // Отказ (409/422/401): показываем текст из userMessage/message (находка ревью 1),
+      // состояние экрана не сбрасываем, список не перезагружаем.
+      rejected = true;
+      state.actionError = error?.userMessage || error?.message || 'Неизвестная ошибка.';
     } finally {
-      // busyId снимаем в finally — кнопка снова нажата (флаг занятости).
-      state.busyId = null;
+      // busyIds снимаем до перерисовки: кнопка должна снова нажаться.
+      state.busyIds.delete(id);
     }
+    // Перерисовываем экран (находка ревью 1): после отказа строка не замерзает —
+    // иначе disabled-кнопка не получала бы кликов, а reload() вызывал бы sync.
+    render();
     // Успех — запоминаем, что синхронизация запущена, чтобы показать текст,
     // и перезагружаем список, чтобы обновить время последней синхронизации.
-    state.syncedId = id;
-    await load();
+    if (!rejected) {
+      state.syncedId = id;
+      await load();
+    }
   }
 
   /** Отключить подключение (P7-T4c-3): запросить confirmAction, затем только DELETE. */
   async function deleteCalendar(id) {
+    if (state.busyIds.has(id)) {
+      return;
+    }
     state.syncedId = null;
-    state.busyId = id;
+    state.actionError = null;
+    state.busyIds.add(id);
     render();
+    let rejected = false;
     try {
       const confirmed = await confirmAction({
         title: 'Отключить календарь?',
@@ -204,15 +228,22 @@ export function createCalendarScreen({ client, container }) {
       });
       if (!confirmed) {
         // Одно нажатие «Отмена» — ничего не удаляем.
+        rejected = true;
         return;
       }
       await client.deleteCalendar(id);
-    } catch {
-      // Отказ (409/422/401): текст отказом, состояние экрана не сбрасываем.
-      return;
+    } catch (error) {
+      // Отказ (409/422/401): показываем текст из userMessage/message (находка ревью 1).
+      rejected = true;
+      state.actionError = error?.userMessage || error?.message || 'Неизвестная ошибка.';
     } finally {
-      state.busyId = null;
+      // busyIds снимаем в finally — кнопка снова нажата (флаг занятости).
+      state.busyIds.delete(id);
+    }
+    if (rejected) {
+      // Перерисовываем экран (находка ревью 1): после отказа кнопка не замерзает.
       render();
+      return;
     }
     await load();
   }
@@ -220,9 +251,10 @@ export function createCalendarScreen({ client, container }) {
   /** Расписать список подключений — строкой на каждое подключение. */
   function renderList() {
     const statusLines = syncStatusBlock();
-    const top = statusLines
-    ? el('div', { className: 'calendar-status', children: [statusLines] })
-    : null;
+    const actionErrorEl = actionErrorBlock();
+    const top =
+      (statusLines ? el('div', { className: 'calendar-status', children: [statusLines] }) : null) ||
+      actionErrorEl;
 
     if (state.loading && state.calendars.length === 0) {
       return top
@@ -274,6 +306,18 @@ export function createCalendarScreen({ client, container }) {
       className: 'state state-success',
       text: 'Синхронизация запущена',
       attrs: { role: 'status' },
+    });
+  }
+
+  /** Блок над списком: текст отказа sync/delete (находка ревью 1). */
+  function actionErrorBlock() {
+    if (!state.actionError) {
+      return null;
+    }
+    return el('p', {
+      className: 'state state-error',
+      text: state.actionError,
+      attrs: { role: 'alert' },
     });
   }
 
