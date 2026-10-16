@@ -289,6 +289,9 @@ mod tests {
     fn tz_offset_bounds_cover_world_range() {
         assert_eq!(MIN_TZ_OFFSET_MINUTES, -18 * 60, "нижняя граница — −18:00");
         assert_eq!(MAX_TZ_OFFSET_MINUTES, 18 * 60, "верхняя граница — +18:00");
-        assert!(MIN_TZ_OFFSET_MINUTES < 0 && MAX_TZ_OFFSET_MINUTES > 0);
+        assert!(
+            MIN_TZ_OFFSET_MINUTES < 0 && MAX_TZ_OFFSET_MINUTES > 0,
+            "диапазон симметричен относительно UTC"
+        );
     }
 }

@@ -265,6 +265,96 @@ async fn uidemp_generator_is_unique() {
     assert!(dup.is_err(), "двойной uidemp должен нарушать уникальность");
 }
 
+/// P4-T4b: `users.tz_offset_minutes` появляется на чистой БД с дефолтом +180
+/// (MSK), `NOT NULL` и CHECK в −1080..=1080 минут.
+#[tokio::test]
+async fn users_tz_offset_column_defaults_and_check() {
+    let _guard = schema_lock().lock().await;
+    let pool = fresh_pool().await;
+
+    // Колонка объявлена NOT NULL с дефолтом 180 (миграция накатана на чистой БД).
+    let (is_nullable, column_default): (String, Option<String>) = sqlx::query_as(
+        "SELECT is_nullable, column_default FROM information_schema.columns \
+         WHERE table_name = 'users' AND column_name = 'tz_offset_minutes'",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("колонка tz_offset_minutes существует");
+    assert_eq!(is_nullable, "NO", "колонка обязана быть NOT NULL");
+    let default = column_default.unwrap_or_default();
+    assert!(default.contains("180"), "дефолт колонки — 180: {default}");
+
+    // Строка без явной настройки получает дефолт.
+    let tz: i32 = sqlx::query_scalar(
+        "INSERT INTO users (tg_user_id) VALUES ($1) RETURNING tz_offset_minutes",
+    )
+    .bind(-9_000_000_001_i64)
+    .fetch_one(&pool)
+    .await
+    .expect("пользователь без настроек получает дефолт");
+    assert_eq!(tz, 180, "дефолт из схемы — +180 (MSK)");
+
+    // CHECK: значения вне −1080..=1080 отклоняет БД.
+    for bad in [1_081_i64, -1_081, 100_000, -100_000] {
+        let r = sqlx::query("UPDATE users SET tz_offset_minutes = $1 WHERE tg_user_id = $2")
+            .bind(bad)
+            .bind(-9_000_000_001_i64)
+            .execute(&pool)
+            .await;
+        assert!(
+            r.is_err(),
+            "CHECK(tz_offset_minutes) должен отклонять {bad}"
+        );
+    }
+}
+
+/// P4-T4b: миграция накатывается и на БД, где уже есть пользователи — их строки
+/// получают дефолт `+180`, ограничение снова на месте.
+///
+/// Схема уже мигрирована (`fresh_pool`); колонку снимаем и накатываем ровно файл
+/// миграции карты заново — это и есть «накат на БД с существующими строками».
+#[tokio::test]
+async fn users_tz_offset_migration_backfills_existing_rows() {
+    let _guard = schema_lock().lock().await;
+    let pool = fresh_pool().await;
+
+    // Пользователь, живущий до повторного наката миграции.
+    sqlx::query("INSERT INTO users (tg_user_id, consent_at) VALUES ($1, now())")
+        .bind(-9_000_000_002_i64)
+        .execute(&pool)
+        .await
+        .expect("существующий пользователь");
+
+    // Возвращаем схему к состоянию «до P4-T4b»: колонки ещё нет.
+    sqlx::query("ALTER TABLE users DROP COLUMN tz_offset_minutes")
+        .execute(&pool)
+        .await
+        .expect("колонка снята");
+
+    // Накатываем файл миграции карты на непустую таблицу.
+    sqlx::raw_sql(include_str!(
+        "../migrations/20261014000000_users_time_zone.sql"
+    ))
+    .execute(&pool)
+    .await
+    .expect("миграция накатывается на БД с пользователями");
+
+    // Существующая строка получила дефолт.
+    let tz: i32 = sqlx::query_scalar("SELECT tz_offset_minutes FROM users WHERE tg_user_id = $1")
+        .bind(-9_000_000_002_i64)
+        .fetch_one(&pool)
+        .await
+        .expect("значение читается");
+    assert_eq!(tz, 180, "существующая строка получила дефолт +180");
+
+    // Ограничение восстановлено вместе с колонкой.
+    let r = sqlx::query("UPDATE users SET tz_offset_minutes = 2000 WHERE tg_user_id = $1")
+        .bind(-9_000_000_002_i64)
+        .execute(&pool)
+        .await;
+    assert!(r.is_err(), "CHECK восстановлен вместе с колонкой");
+}
+
 /// Генератор UUID v4 (для foreign keys); для FOREIGN KEY несущественен.
 fn uuid_v4() -> uuid::Uuid {
     uuid::Uuid::new_v4()
