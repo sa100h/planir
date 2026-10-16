@@ -510,6 +510,39 @@ test('отключение: на «Отмена» DELETE не вызываетс
   assert.equal(client.state.deleteCalls.length, 0, 'на «Отмена» DELETE не вызывается');
 });
 
+/**
+ * По «Отмена» строка не должна замерзать: кнопка снова активна, текст
+ * вернулся к исходному, DELETE не вызывался (P7-T4c-3-fix-3 — ранний return
+ * был вне try/finally, и render() на этом пути не срабатывал).
+ */
+test('отключение: на «Отмена» строка размораживается (кнопка снова активна)', async () => {
+  const client = makeClient({
+    connect: () => Promise.resolve(),
+    list: () => ({ calendars: [{ id: 'abc-123', provider: 'caldav', folder: 'Личное' }] }),
+  });
+  const container = new TestNode('div');
+  const screen = createCalendarScreen({ client, container });
+  await screen.mount();
+  await tick();
+
+  await press(buttonByRole(container, 'delete'));
+  // Панель confirmAction лежит на document.body — жмём «Отмена».
+  click(buttonByRole(document.body, 'cancel'));
+  await settle();
+
+  // DELETE не вызван (путь «Отмена»).
+  assert.equal(client.state.deleteCalls.length, 0, 'на «Отмена» DELETE не вызывается');
+
+  // Кнопка снова активна: disabled отсутствует (el не ставит атрибут,
+  // когда busy=false), текст вернулся к исходному.
+  const delBtn = buttonByRole(container, 'delete');
+  assert.equal(delBtn.getAttribute('disabled'), undefined, 'кнопка delete снова активна');
+  assert.equal(delBtn.textContent, 'Отключить', 'текст кнопки вернулся к исходному');
+
+  // Список не сброшен и не перезагружен — данные подключения на месте.
+  assert.match(markup(container), /caldav · Личное/, 'список не сброшен после «Отмена»');
+});
+
 /** Удалить подключение: confirmAction — обязательный шаг перед DELETE. */
 test('отключение: delete только после подтверждения confirmAction', async () => {
   const client = makeClient({
