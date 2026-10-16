@@ -512,7 +512,8 @@ mod tests {
         println!("PROBE ::ffff:10.0.0.9:0 => {:?}", ok_ipv6_peer);
         let ok_ipv6_ip: Option<IpAddr> = "2001:db8::2:0".parse().ok();
         println!("PROBE 2001:db8::2:0 => {:?}", ok_ipv6_ip);
-        let v = "203.0.113.7, 10.0.0.1, 10.0.0.5".to_string();
+        let ok_peer: Option<SocketAddr> = "[2001:db8::2]:5000".parse().ok();
+        println!("PROBE [2001:db8::2]:5000 => {:?}", ok_peer);
         println!("PROBE rsplit next: {:?}, last (right): {:?}",
             v.rsplit(',').next(),
             v.rsplit(',').next_back());
