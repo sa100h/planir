@@ -76,8 +76,8 @@ pub struct Config {
     // указать только его.
     // Пусто — IP клиента берём из `remote_addr` socket-соединения (для сервисов
     // за одним прокси или локального запуска), а не из заголовка X-Forwarded-For.
-    #[arg(long, env = "RATE_LIMITER_TRUSTED_PROXIES", default_value = "")]
-    pub rate_limiter_trusted_proxies: Vec<String>,
+    #[arg(long, env = "TRUSTED_PROXY_CIDRS", default_value = "")]
+    pub trusted_proxy_cidrs: Vec<String>,
 
     /// Строка подключения к PostgreSQL.
     #[arg(long, env = "DATABASE_URL", hide_env_values = true)]
