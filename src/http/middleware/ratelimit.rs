@@ -216,26 +216,18 @@ fn real_ip(request: &Request) -> Option<String> {
 /// IPv6-адрес, содержащий IPv4-in-IPv6 (`::ffff:1.2.3.4`), маппится в
 /// шестнадцатеричную форму, прежде чем масцировать по битам.
 fn in_subnet(ip: &IpAddr, proxy_ip: IpAddr, prefix_len: usize) -> bool {
-    // Снять IPv4-in-IPv6 маппинг с обоих адресов (входящий и проверяемый) и
-    // сверить по старшим битам в одном семействе. IPv6-адрес после снятия
-    // маппинга сохраняется в 16-октетной форме, IPv4 — в 4-октетной; доверяем
-    // только совпадению семейств (иначе маппинг привёл бы к ложному матчу по
-    // началом совпадающим 0xffff, что слишком слабо).
-    let (a, b) = match (ip, proxy_ip) {
-        (IpAddr::V4(a), IpAddr::V4(b)) => (a.octets(), b.octets()),
-        (IpAddr::V4(a), IpAddr::V6(b)) => (a.octets(), strip_v4_mapped(b.octets())),
-        (IpAddr::V6(a), IpAddr::V4(b)) => (strip_v4_mapped(a.octets()), b.octets()),
-        (IpAddr::V6(a), IpAddr::V6(b)) => (
+    match (ip, proxy_ip) {
+        // IPv4 сверяется со свернутым в IPv4 IPv4-in-IPv6 адресом.
+        (IpAddr::V4(a), IpAddr::V4(b)) => in_subnet_v4(a.octets(), b.octets(), prefix_len),
+        // IPv6 сверяется со снятым IPv4-in-IPv6 адресом.
+        (IpAddr::V6(a), IpAddr::V6(b)) => in_subnet_v6(
             strip_v4_mapped(a.octets()),
             strip_v4_mapped(b.octets()),
+            prefix_len,
         ),
-        // Семейства не совпадают — доверять нельзя.
-        _ => return false,
-    };
-    if a.len() == 16 {
-        in_subnet_v6(a, b, prefix_len)
-    } else {
-        in_subnet_v4(a, b, prefix_len)
+        // Разные семейства не совпадают — доверять нельзя (иначе маппинг
+        // IPv4-in-IPv6 привёл бы к ложному matю по старшим битам).
+        _ => false,
     }
 }
 
@@ -285,7 +277,7 @@ fn in_subnet_v6(a: [u8; 16], b: [u8; 16], prefix_len: usize) -> bool {
 /// Если проверяемый адрес — `::ffff:1.2.3.4`, обнуляем направляющие 80 бит,
 /// чтобы маска из двух октетов `ff ff` верно попала на iPv4-часть. Входящий
 /// адрес прокса не трогает (он уже шестнадцатеричный), только проверяемый.
-fn strip_v4_mapped(a: [u8; 16], _b: [u8; 16]) -> [u8; 16] {
+fn strip_v4_mapped(a: [u8; 16]) -> [u8; 16] {
     if a[10..12] == [0xff, 0xff] {
         let mut mapped = a;
         mapped[10..16].copy_from_slice(&[0, 0, 0, 0, 0, 0]);
