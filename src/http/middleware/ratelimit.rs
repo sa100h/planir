@@ -167,7 +167,9 @@ fn client_ip(request: &Request, proxies: &[TrustedProxy]) -> Option<String> {
     let trusted = peer_ip.map(|ip| is_trusted(&ip, proxies)).unwrap_or(false);
     let last_hop = forwarded_for_last_hop(request).or_else(|| real_ip(request));
     match (trusted, peer_ip) {
-        (true, _) => last_hop,
+        // Доверенный пир — доверяем крайнему правому хопу, но если X-Forwarded-For/
+        // X-Real-IP нет, не теряем пир: берём сам доверенный сокет-адрес.
+        (true, _) => last_hop.or(peer_ip.map(|ip| ip.to_string())),
         (false, Some(ip)) => Some(ip.to_string()),
         (false, None) => None,
     }
@@ -193,7 +195,7 @@ fn forwarded_for_last_hop(request: &Request) -> Option<String> {
     let raw = headers
         .get(FORWARDED_FOR)
         .and_then(|value| value.to_str().ok())?;
-    if let Some(hop) = raw.rsplit(',').next_back() {
+    if let Some(hop) = raw.rsplit(',').next() {
         let hop = hop.trim();
         let parsed = IpAddr::from_str(hop)
             .ok()
