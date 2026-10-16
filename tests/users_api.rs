@@ -242,6 +242,16 @@ impl Harness {
         )
     }
 
+    /// Сдвиг таймзоны из строки `users` (P4-T4b).
+    async fn tz_offset(&self, uid: i64) -> Result<i32, Box<dyn Error>> {
+        Ok(
+            sqlx::query_scalar("SELECT tz_offset_minutes FROM users WHERE tg_user_id = $1")
+                .bind(uid)
+                .fetch_one(&self.pool)
+                .await?,
+        )
+    }
+
     async fn consent_is_null(&self, uid: i64) -> Result<bool, Box<dyn Error>> {
         Ok(
             sqlx::query_scalar::<_, Option<chrono::DateTime<chrono::Utc>>>(
@@ -357,6 +367,7 @@ async fn me_returns_profile_after_consent() -> Result<(), Box<dyn Error>> {
     assert_eq!(body["tgUserId"], uid);
     assert_eq!(body["reminderOffsetMin"], 60, "дефолт из схемы");
     assert_eq!(body["notifyEnabled"], true);
+    assert_eq!(body["tzOffsetMinutes"], 180, "дефолт таймзоны (+180, MSK)");
     assert!(body["consentAt"].is_string(), "consentAt заполнен: {body}");
     assert!(
         Uuid::parse_str(body["id"].as_str().unwrap_or_default()).is_ok(),
@@ -465,6 +476,64 @@ async fn put_updates_settings_partially() -> Result<(), Box<dyn Error>> {
 
     assert_eq!(app.offset(uid).await?, 120);
     assert!(app.notify_enabled(uid).await?);
+    Ok(())
+}
+
+#[tokio::test]
+async fn put_validates_tz_offset_and_updates_partially() -> Result<(), Box<dyn Error>> {
+    let Some(app) = live_app().await? else {
+        return Ok(());
+    };
+    let uid = unique_uid();
+    app.grant_consent(uid).await?;
+
+    // Дефолт из схемы — +180 (MSK).
+    assert_eq!(app.tz_offset(uid).await?, 180);
+
+    // Вне −1080..=1080 — 422 общей обёрткой, значение не пишется.
+    for bad in [1_081, -1_081] {
+        let response = app.put_me(uid, &json!({ "tzOffsetMinutes": bad })).await?;
+        assert_eq!(
+            response.status(),
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "сдвиг {bad} обязан отклоняться (422)"
+        );
+        let body = error_body(response).await?;
+        assert_eq!(body["error"]["code"], "bad_request");
+        assert_eq!(
+            app.tz_offset(uid).await?,
+            180,
+            "отклонённое значение не записывается"
+        );
+    }
+
+    // Границы диапазона принимаются.
+    for good in [-1_080, 1_080] {
+        let response = app.put_me(uid, &json!({ "tzOffsetMinutes": good })).await?;
+        assert_eq!(response.status(), StatusCode::OK, "сдвиг {good} допустим");
+        let body = error_body(response).await?;
+        assert_eq!(body["tzOffsetMinutes"], good);
+        assert_eq!(app.tz_offset(uid).await?, good);
+    }
+
+    // Частичное обновление: сдвиг держится, когда клиент меняет только его...
+    let response = app.put_me(uid, &json!({ "tzOffsetMinutes": 600 })).await?;
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = error_body(response).await?;
+    assert_eq!(body["tzOffsetMinutes"], 600);
+    assert_eq!(body["reminderOffsetMin"], 60, "напоминание не тронуто");
+
+    // ...и остаётся, когда меняется другое поле.
+    let response = app.put_me(uid, &json!({ "notifyEnabled": false })).await?;
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = error_body(response).await?;
+    assert_eq!(body["notifyEnabled"], false);
+    assert_eq!(body["tzOffsetMinutes"], 600, "сдвиг таймзоны не сбросился");
+    assert_eq!(app.tz_offset(uid).await?, 600);
+
+    // GET отдаёт тот же сдвиг.
+    let body = error_body(app.get_me(uid).await?).await?;
+    assert_eq!(body["tzOffsetMinutes"], 600);
     Ok(())
 }
 

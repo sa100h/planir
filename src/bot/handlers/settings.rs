@@ -191,6 +191,7 @@ mod tests {
             cross_border_consent_at: Some(chrono::Utc::now()),
             reminder_offset_min: offset,
             notify_enabled,
+            tz_offset_minutes: 180,
         }
     }
 
