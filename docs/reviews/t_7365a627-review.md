@@ -158,6 +158,10 @@ python3 /tmp/rev-t7365-tools/mutants.py                              # чист�
 REV_PRISTINE=/tmp/rev-base-6f5dd75/web REV_MUT=/tmp/mut-t7365-base/web python3 /tmp/rev-t7365-tools/mutants.py
 ```
 
+Временные worktree (`/tmp/rev-t7365`, `/tmp/rev-base-6f5dd75`) сняты после замера — блок команд выше
+воссоздаёт их; вывод замеров сохранён в `/tmp/rev-t7365-tools/mutants_head.txt`,
+`mutants_base.txt`, `probe_head.txt`, `probe_base.txt`.
+
 ## Заключение
 
 Волна 2 закрыла ровно то, что требовал вердикт `t_926b3288`: испытание занятости перестало быть
