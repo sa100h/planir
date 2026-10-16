@@ -70,10 +70,12 @@ cargo fmt --check
 
 cargo clippy --all-targets -- -D warnings
 # CLIPPY_EXIT=0
-#     Finished `dev` profile [unoptimized + debuginfo] target(s) in 9.83s
+
+cargo clippy --all-targets --all-features -- -D warnings
+# CLIPPY_EXIT=0  (и с --all-features)
 
 cargo test --workspace
-# весь вывод — /tmp/p4t4b-test.log
+# весь вывод — /tmp/p4t4b-final-test.log
 # 461 passed; 0 failed; 0 ignored; 0 filtered out   ← суммарно по всем бинарям
 # пропусков стенда: 0  (grep -c '\[пропуск\]' = 0)
 ```
