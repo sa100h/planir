@@ -392,13 +392,6 @@ mod tests {
         assert_eq!(config.log_format, LogFormat::Json);
     }
 
-    /// Приёмка карты: переменная `BIND_ADDR` читается и разбирается как
-    /// `SocketAddr` (точный адрес с хостом и портом). До неё `deploy/compose.yaml`
-    /// и `Dockerfile` задавали `PORT`, а код читал `BIND_ADDR` — совпадение
-    /// держалось только на одинаковом дефолте 8080, и запуск с `PORT=8123`
-    /// молча поднимался на 8080 (см. «Находки» в docs/tasks/P7-T1.md). После
-    /// правки единая переменная — `BIND_ADDR`; значение с адресом гарантированно
-    /// попадает в конфиг.
     #[test]
     fn trusted_proxy_cidrs_split_by_comma_and_repeat_flag() {
         let _lock = locked_env();
@@ -431,6 +424,13 @@ mod tests {
         assert!(none.trusted_proxy_cidrs.iter().all(String::is_empty));
     }
 
+    /// Приёмка карты: переменная `BIND_ADDR` читается и разбирается как
+    /// `SocketAddr` (точный адрес с хостом и портом). До неё `deploy/compose.yaml`
+    /// и `Dockerfile` задавали `PORT`, а код читал `BIND_ADDR` — совпадение
+    /// держалось только на одинаковом дефолте 8080, и запуск с `PORT=8123`
+    /// молча поднимался на 8080 (см. «Находки» в docs/tasks/P7-T1.md). После
+    /// правки единая переменная — `BIND_ADDR`; значение с адресом гарантированно
+    /// попадает в конфиг.
     #[test]
     fn static_dir_defaults_to_web_dist_and_reads_override() {
         let _lock = locked_env();
