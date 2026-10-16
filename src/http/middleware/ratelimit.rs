@@ -195,7 +195,7 @@ fn forwarded_for_last_hop(request: &Request) -> Option<String> {
     let raw = headers
         .get(FORWARDED_FOR)
         .and_then(|value| value.to_str().ok())?;
-    if let Some(hop) = raw.rsplit(',').next() {
+    if let Some(hop) = raw.rsplit(',').next_back() {
         let hop = hop.trim();
         let parsed = IpAddr::from_str(hop)
             .ok()
