@@ -227,11 +227,13 @@ export function createCalendarScreen({ client, container }) {
         confirmLabel: 'Отключить',
       });
       if (!confirmed) {
-        // Одно нажатие «Отмена» — ничего не удаляем.
+        // Одно нажатие «Отмена» — ничего не удаляем. Убрали ранний return:
+        // иначе строка замерзает до следующего reload()/перерисовки —
+        // кнопка «Отключить/Синхронизировать» остаётся disabled.
         rejected = true;
-        return;
+      } else {
+        await client.deleteCalendar(id);
       }
-      await client.deleteCalendar(id);
     } catch (error) {
       // Отказ (409/422/401): показываем текст из userMessage/message (находка ревью 1).
       rejected = true;
