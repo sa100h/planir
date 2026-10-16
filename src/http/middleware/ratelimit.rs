@@ -6,7 +6,7 @@
 //! Откуда берётся адрес клиента — с учётом доверенных прокси:
 //!
 //! - **Непосредственный клиент доверенный** (из
-//! `Config::trusted_proxy_cidrs`): это подписанный шифер/прокси.
+//!   `Config::trusted_proxy_cidrs`): это подписанный шифер/прокси.
 //!   Разбираем только **крайний правый** валидный хоп из заголовков
 //!   `X-Forwarded-For`/`X-Real-IP` (ТЗ P1-T3, ответвление схемы). Пркси
 //!   последовательно приписывает адрес справа, поэтому доверяем только
@@ -51,6 +51,7 @@ const UNKNOWN_SUBJECT: &str = "anon:unknown";
 /// # Ошибки
 /// `None` (пропускается как «не доверенный прокси») — пустой или корректно
 /// не разбирающийся литерал. Явно невалидный адрес не делает прокси доверенным.
+#[derive(Clone, Debug, PartialEq)]
 struct TrustedProxy {
     /// Адрес прокси в сопоставимом семействе с проверяемым IP.
     addr: IpAddr,
@@ -118,7 +119,7 @@ pub fn route_layer(routes: Router<AppState>, state: AppState, scope: Scope) -> R
 
 /// Middleware: учесть запрос в квоте области или ответить `429`.
 pub async fn limit(state: AppState, scope: Scope, request: Request, next: Next) -> Response {
-    let proxies = parsed_proxies(&state.config());
+    let proxies = parsed_proxies(state.config());
     let subject = subject_of(&request, &proxies);
     match ratelimit::check(&state, scope, &subject).await {
         Decision::Limited { retry_after } => {
@@ -190,7 +191,7 @@ fn forwarded_for_last_hop(request: &Request) -> Option<String> {
     let raw = headers
         .get(FORWARDED_FOR)
         .and_then(|value| value.to_str().ok())?;
-    for hop in raw.rsplit(',').rev() {
+    if let Some(hop) = raw.rsplit(',').next_back() {
         let hop = hop.trim();
         let parsed = IpAddr::from_str(hop)
             .ok()
@@ -239,7 +240,7 @@ fn in_subnet_v4(a: [u8; 4], b: [u8; 4], prefix_len: usize) -> bool {
             return false;
         }
     }
-    let remaining_bits = if prefix_len % 8 == 0 {
+    let remaining_bits = if prefix_len.is_multiple_of(8) {
         0
     } else {
         8 - (prefix_len % 8)
@@ -260,7 +261,7 @@ fn in_subnet_v6(a: [u8; 16], b: [u8; 16], prefix_len: usize) -> bool {
             return false;
         }
     }
-    let remaining_bits = if prefix_len % 8 == 0 {
+    let remaining_bits = if prefix_len.is_multiple_of(8) {
         0
     } else {
         8 - (prefix_len % 8)
@@ -321,18 +322,19 @@ mod tests {
 
     /// Запрос с заголовком и сокет-пиром.
     fn request_with(header: &str, value: &str, peer: Option<SocketAddr>) -> Request {
-        let mut builder = HttpRequest::builder().uri("/limited").body(Body::empty());
+        let mut builder = HttpRequest::builder().uri("/limited");
         if let Some(peer) = peer {
-            builder = builder.header(header, value).extension(ConnectInfo(peer));
-        } else {
-            builder = builder.header(header, value);
+            builder = builder.extension(ConnectInfo(peer));
         }
-        builder.unwrap_or_else(|_| HttpRequest::new(Body::empty()))
+        builder
+            .header(header, value)
+            .body(Body::empty())
+            .expect("valid request")
     }
 
     #[test]
     fn auth_user_wins_over_client_ip() {
-        let request = request_with(
+        let mut request = request_with(
             FORWARDED_FOR,
             "10.0.0.1",
             Some("10.0.0.1:54321".parse().unwrap()),
@@ -347,7 +349,7 @@ mod tests {
         let request = request_with(
             FORWARDED_FOR,
             "1.2.3.4, 5.6.7.8",
-            Some("203.0.113.7".parse().unwrap()),
+            Some("203.0.113.7:0".parse().unwrap()),
         );
         assert_eq!(subject_of(&request, &[]), "anon:203.0.113.7");
     }
@@ -359,7 +361,7 @@ mod tests {
         let request = request_with(
             FORWARDED_FOR,
             "203.0.113.7, 10.0.0.1, 10.0.0.5",
-            Some("10.0.0.5".parse().unwrap()),
+            Some("10.0.0.5:0".parse().unwrap()),
         );
         assert_eq!(subject_of(&request, &proxies), "anon:10.0.0.5");
     }
@@ -376,7 +378,7 @@ mod tests {
     fn empty_forwarded_for_when_trusted_falls_back_to_peer() {
         // Прокси доверенный, X-Forwarded-For пуст — берём сокет-пир.
         let proxies = vec![proxy("10.0.0.5")];
-        let request = request_with(FORWARDED_FOR, "", Some("10.0.0.5".parse().unwrap()));
+        let request = request_with(FORWARDED_FOR, "", Some("10.0.0.5:0".parse().unwrap()));
         assert_eq!(subject_of(&request, &proxies), "anon:10.0.0.5");
     }
 
@@ -395,7 +397,7 @@ mod tests {
         let request = request_with(
             FORWARDED_FOR,
             "2001:dead::1, 2001:db8::1",
-            Some("2001:db8::2".parse().unwrap()),
+            Some("2001:db8::2:0".parse().unwrap()),
         );
         assert_eq!(subject_of(&request, &proxies), "anon:2001:db8::1");
     }
@@ -407,7 +409,7 @@ mod tests {
         let request = request_with(
             FORWARDED_FOR,
             "::ffff:10.0.0.9",
-            Some("::ffff:10.0.0.9".parse().unwrap()),
+            Some("::ffff:10.0.0.9:0".parse().unwrap()),
         );
         assert_eq!(subject_of(&request, &proxies), "anon:10.0.0.9");
     }
@@ -419,7 +421,7 @@ mod tests {
         let request = request_with(
             FORWARDED_FOR,
             "192.0.2.1",
-            Some("192.0.2.1".parse().unwrap()),
+            Some("192.0.2.1:0".parse().unwrap()),
         );
         assert_eq!(subject_of(&request, &proxies), "anon:192.0.2.1");
     }
@@ -428,16 +430,24 @@ mod tests {
     fn masked_trailing_bits_are_matched() {
         // Префкс не кратный 8: стираем/сравниваем только старшие значимые биты.
         let proxies = vec![proxy("10.0.0.0/25")];
-        let request = request_with(FORWARDED_FOR, "10.0.0.5", Some("10.0.0.5".parse().unwrap()));
+        let request = request_with(
+            FORWARDED_FOR,
+            "10.0.0.5",
+            Some("10.0.0.5:0".parse().unwrap()),
+        );
         assert_eq!(subject_of(&request, &proxies), "anon:10.0.0.5");
-        let request = request_with(FORWARDED_FOR, "10.0.0.6", Some("10.0.0.6".parse().unwrap()));
+        let request = request_with(
+            FORWARDED_FOR,
+            "10.0.0.6",
+            Some("10.0.0.6:0".parse().unwrap()),
+        );
         assert_eq!(subject_of(&request, &proxies), "anon:10.0.0.6");
     }
 
     #[test]
     fn real_ip_is_used_when_forwarded_for_is_absent_and_trusted() {
         let proxies = vec![proxy("10.0.0.5")];
-        let request = request_with(REAL_IP, "198.51.100.9", Some("10.0.0.5".parse().unwrap()));
+        let request = request_with(REAL_IP, "198.51.100.9", Some("10.0.0.5:0".parse().unwrap()));
         assert_eq!(subject_of(&request, &proxies), "anon:198.51.100.9");
     }
 
