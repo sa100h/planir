@@ -169,8 +169,8 @@ fn client_ip(request: &Request, proxies: &[TrustedProxy]) -> Option<String> {
     match (trusted, peer_ip) {
         // Доверенный пир — доверяем крайнему правому хопу, но если X-Forwarded-For/
         // X-Real-IP нет, не теряем пир: берём сам доверенный сокет-адрес.
-        (true, _) => last_hop.or(peer_ip.map(|ip| ip.to_string())),
-        (false, Some(ip)) => Some(ip.to_string()),
+        (true, _) => last_hop.or(peer_ip.map(normalize_ip)),
+        (false, Some(ip)) => Some(normalize_ip(ip)),
         (false, None) => None,
     }
 }
@@ -188,21 +188,18 @@ fn is_trusted(ip: &IpAddr, proxies: &[TrustedProxy]) -> bool {
 /// Собрать крайний правый валидный хоп из `X-Forwarded-For`.
 ///
 /// Строится справа налево, пока встречается допустимый IPv4/IPv6 адрес
-/// (отбрасывая служебные `IPv4-mapped` и `unknown`); `None` — хопов нет или все
+/// (неразбираемые и `unknown` пропускаются, IPv4-mapped нормализуется в IPv4);
+/// `None` — хопов нет или все
 /// плохие.
 fn forwarded_for_last_hop(request: &Request) -> Option<String> {
     let headers = request.headers();
     let raw = headers
         .get(FORWARDED_FOR)
         .and_then(|value| value.to_str().ok())?;
-    if let Some(hop) = raw.rsplit(',').next_back() {
-        let hop = hop.trim();
-        let parsed = IpAddr::from_str(hop)
-            .ok()
-            .filter(|ip| !ip.is_unspecified())?;
-        return Some(parsed.to_string());
-    }
-    None
+    raw.rsplit(',')
+        .map(str::trim)
+        .find_map(|hop| IpAddr::from_str(hop).ok().filter(|ip| !ip.is_unspecified()))
+        .map(normalize_ip)
 }
 
 /// Собрать валидный адрес из `X-Real-IP`.
@@ -212,7 +209,18 @@ fn real_ip(request: &Request) -> Option<String> {
     let ip = IpAddr::from_str(raw.trim())
         .ok()
         .filter(|ip| !ip.is_unspecified())?;
-    Some(ip.to_string())
+    Some(normalize_ip(ip))
+}
+
+/// Привести адрес к строке без IPv4-in-IPv6 обёртки: `::ffff:10.0.0.9` → `10.0.0.9`.
+fn normalize_ip(ip: IpAddr) -> String {
+    match ip {
+        IpAddr::V6(v6) => match v6.to_ipv4_mapped() {
+            Some(v4) => v4.to_string(),
+            None => v6.to_string(),
+        },
+        IpAddr::V4(v4) => v4.to_string(),
+    }
 }
 
 /// Попал ли `ip` в подсеть доверенного прокса (в одном семействе, маскируя IPv4-mapped).
@@ -221,74 +229,57 @@ fn real_ip(request: &Request) -> Option<String> {
 /// IPv6-адрес, содержащий IPv4-in-IPv6 (`::ffff:1.2.3.4`), маппится в
 /// шестнадцатеричную форму, прежде чем масцировать по битам.
 fn in_subnet(ip: &IpAddr, proxy_ip: IpAddr, prefix_len: usize) -> bool {
-    match (ip, proxy_ip) {
-        // IPv4 сверяется со свернутым в IPv4 IPv4-in-IPv6 адресом.
+    match (*ip, proxy_ip) {
         (IpAddr::V4(a), IpAddr::V4(b)) => in_subnet_v4(a.octets(), b.octets(), prefix_len),
-        // IPv6 сверяется со снятым IPv4-in-IPv6 адресом.
-        (IpAddr::V6(a), IpAddr::V6(b)) => in_subnet_v6(
-            strip_v4_mapped(a.octets()),
-            strip_v4_mapped(b.octets()),
-            prefix_len,
-        ),
-        // Разные семейства не совпадают — доверять нельзя (иначе маппинг
-        // IPv4-in-IPv6 привёл бы к ложному matю по старшим битам).
-        _ => false,
+        (IpAddr::V6(a), IpAddr::V6(b)) => match (a.to_ipv4_mapped(), b.to_ipv4_mapped()) {
+            (Some(x), Some(y)) => in_subnet_v4(x.octets(), y.octets(), prefix_len),
+            (None, None) => in_subnet_v6(a.octets(), b.octets(), prefix_len),
+            // mapped против нативного IPv6 — разные пространства адресов.
+            _ => false,
+        },
+        // «Чистый» IPv4 и литерал `::ffff:a.b.c.d` — один и тот же адрес.
+        (IpAddr::V4(a), IpAddr::V6(b)) => b
+            .to_ipv4_mapped()
+            .is_some_and(|y| in_subnet_v4(a.octets(), y.octets(), prefix_len)),
+        (IpAddr::V6(a), IpAddr::V4(b)) => a
+            .to_ipv4_mapped()
+            .is_some_and(|x| in_subnet_v4(x.octets(), b.octets(), prefix_len)),
     }
 }
 
-/// Сверить два IPv4-октета по старшим битам.
+/// Сверить два IPv4-адреса по старшим битам префикса.
 fn in_subnet_v4(a: [u8; 4], b: [u8; 4], prefix_len: usize) -> bool {
-    let bytes = prefix_len.div_ceil(8);
-    for i in 0..bytes {
-        if a[i] != b[i] {
-            return false;
-        }
+    if prefix_len > 32 {
+        return false;
     }
-    let remaining_bits = if prefix_len.is_multiple_of(8) {
-        0
-    } else {
-        8 - (prefix_len % 8)
-    };
-    if remaining_bits == 0 {
+    let full = prefix_len / 8;
+    if a[..full] != b[..full] {
+        return false;
+    }
+    let rest = prefix_len % 8;
+    if rest == 0 {
         return true;
     }
-    // Оставшиеся младшие биты последнего октета должны совпадать.
-    let mask = 0xff >> remaining_bits;
-    (a[bytes - 1] & mask) == (b[bytes - 1] & mask)
+    // Значимы СТАРШИЕ биты последнего неполного октета.
+    let mask = 0xffu8 << (8 - rest);
+    (a[full] & mask) == (b[full] & mask)
 }
 
-/// Сверить два IPv6-октета по старшим битам.
+/// Сверить два IPv6-адреса по старшим битам префикса.
 fn in_subnet_v6(a: [u8; 16], b: [u8; 16], prefix_len: usize) -> bool {
-    let bytes = prefix_len.div_ceil(8);
-    for i in 0..bytes {
-        if a[i] != b[i] {
-            return false;
-        }
+    if prefix_len > 128 {
+        return false;
     }
-    let remaining_bits = if prefix_len.is_multiple_of(8) {
-        0
-    } else {
-        8 - (prefix_len % 8)
-    };
-    if remaining_bits == 0 {
+    let full = prefix_len / 8;
+    if a[..full] != b[..full] {
+        return false;
+    }
+    let rest = prefix_len % 8;
+    if rest == 0 {
         return true;
     }
-    let mask = 0xff >> remaining_bits;
-    (a[bytes - 1] & mask) == (b[bytes - 1] & mask)
-}
-
-/// Снять IPv4-in-IPv6 маппинг из шестнадцатеричного литерала.
-///
-/// Если проверяемый адрес — `::ffff:1.2.3.4`, обнуляем направляющие 80 бит,
-/// чтобы маска из двух октетов `ff ff` верно попала на iPv4-часть. Входящий
-/// адрес прокса не трогает (он уже шестнадцатеричный), только проверяемый.
-fn strip_v4_mapped(a: [u8; 16]) -> [u8; 16] {
-    if a[10..12] == [0xff, 0xff] {
-        let mut mapped = a;
-        mapped[10..16].copy_from_slice(&[0, 0, 0, 0, 0, 0]);
-        return mapped;
-    }
-    a
+    let mask = 0xffu8 << (8 - rest);
+    (a[full] & mask) == (b[full] & mask)
 }
 
 #[cfg(test)]
@@ -401,7 +392,7 @@ mod tests {
         let request = request_with(
             FORWARDED_FOR,
             "2001:dead::1, 2001:db8::1",
-            Some("2001:db8::2:0".parse().unwrap()),
+            Some("[2001:db8::2:0]:0".parse().unwrap()),
         );
         assert_eq!(subject_of(&request, &proxies), "anon:2001:db8::1");
     }
@@ -413,7 +404,7 @@ mod tests {
         let request = request_with(
             FORWARDED_FOR,
             "::ffff:10.0.0.9",
-            Some("::ffff:10.0.0.9:0".parse().unwrap()),
+            Some("[::ffff:10.0.0.9]:0".parse().unwrap()),
         );
         assert_eq!(subject_of(&request, &proxies), "anon:10.0.0.9");
     }
@@ -499,24 +490,16 @@ mod tests {
 
     #[test]
     fn in_subnet_matches_prefix_edges() {
-        let proxy = proxy("10.0.0.128/25");
-        assert!(in_subnet(&"10.0.0.5".parse().unwrap(), proxy.addr, 25));
-        assert!(!in_subnet(&"10.0.0.6".parse().unwrap(), proxy.addr, 25));
-    }
-
-    // TEMP PROBE
-    #[test]
-    fn probe_parse_and_rsplit() {
-        use std::net::{IpAddr, SocketAddr};
-        let ok_ipv6_peer: Option<SocketAddr> = "::ffff:10.0.0.9:0".parse().ok();
-        println!("PROBE ::ffff:10.0.0.9:0 => {:?}", ok_ipv6_peer);
-        let ok_ipv6_ip: Option<IpAddr> = "2001:db8::2:0".parse().ok();
-        println!("PROBE 2001:db8::2:0 => {:?}", ok_ipv6_ip);
-        let ok_peer: Option<SocketAddr> = "[2001:db8::2]:5000".parse().ok();
-        println!("PROBE [2001:db8::2]:5000 => {:?}", ok_peer);
-        println!("PROBE rsplit next: {:?}, last (right): {:?}",
-            v.rsplit(',').next(),
-            v.rsplit(',').next_back());
+        // /25 от 10.0.0.128 — входят только адреса второй половины последнего октета.
+        let subnet = proxy("10.0.0.128/25");
+        assert!(in_subnet(&"10.0.0.129".parse().unwrap(), subnet.addr, 25));
+        assert!(in_subnet(&"10.0.0.255".parse().unwrap(), subnet.addr, 25));
+        assert!(!in_subnet(&"10.0.0.127".parse().unwrap(), subnet.addr, 25));
+        assert!(!in_subnet(&"10.0.1.1".parse().unwrap(), subnet.addr, 25));
+        // /32 — только точное совпадение.
+        let host = proxy("10.0.0.5");
+        assert!(in_subnet(&"10.0.0.5".parse().unwrap(), host.addr, 32));
+        assert!(!in_subnet(&"10.0.0.6".parse().unwrap(), host.addr, 32));
     }
 
     #[test]
