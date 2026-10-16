@@ -24,10 +24,17 @@ pub const MIN_REMINDER_OFFSET_MIN: i32 = 0;
 /// Верхняя граница `reminderOffsetMin`: 10080 минут = 7 дней.
 pub const MAX_REMINDER_OFFSET_MIN: i32 = 10_080;
 
+/// Нижняя граница `tzOffsetMinutes`: −1080 минут (−18:00).
+pub const MIN_TZ_OFFSET_MINUTES: i32 = -1_080;
+
+/// Верхняя граница `tzOffsetMinutes`: +1080 минут (+18:00).
+pub const MAX_TZ_OFFSET_MINUTES: i32 = 1_080;
+
 /// Профиль пользователя — тело ответов `GET/PUT /api/v1/me` и `whoami`.
 ///
 /// Поля отдаются в camelCase (`tgUserId`, `firstName`, `consentAt`,
-/// `reminderOffsetMin`, `notifyEnabled`) — Mini App читает их как есть.
+/// `reminderOffsetMin`, `notifyEnabled`, `tzOffsetMinutes`) — Mini App читает их
+/// как есть.
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UserProfile {
@@ -47,6 +54,9 @@ pub struct UserProfile {
     pub reminder_offset_min: i32,
     /// Включены ли уведомления.
     pub notify_enabled: bool,
+    /// Смещение местного времени пользователя от UTC, минуты (−1080..=1080).
+    /// P4-T4b: по нему парсер сроков считает местное время фразы.
+    pub tz_offset_minutes: i32,
 }
 
 impl UserProfile {
@@ -60,6 +70,7 @@ impl UserProfile {
             cross_border_consent_at: row.try_get("cross_border_consent_at")?,
             reminder_offset_min: row.try_get("reminder_offset_min")?,
             notify_enabled: row.try_get("notify_enabled")?,
+            tz_offset_minutes: row.try_get("tz_offset_minutes")?,
         })
     }
 
@@ -93,7 +104,7 @@ pub async fn ensure_user(pool: &PgPool, tg_user_id: i64) -> Result<UserProfile, 
 /// `AppError::Database` — сбой запроса.
 pub async fn get_user(pool: &PgPool, tg_user_id: i64) -> Result<Option<UserProfile>, AppError> {
     let row = sqlx::query(
-        "SELECT id, tg_user_id, first_name, consent_at, cross_border_consent_at, reminder_offset_min, notify_enabled \
+        "SELECT id, tg_user_id, first_name, consent_at, cross_border_consent_at, reminder_offset_min, notify_enabled, tz_offset_minutes \
          FROM users WHERE tg_user_id = $1",
     )
     .bind(tg_user_id)
@@ -125,7 +136,7 @@ pub async fn grant_consent(pool: &PgPool, tg_user_id: i64) -> Result<UserProfile
          cross_border_consent_at = COALESCE(cross_border_consent_at, now()), \
          updated_at = now() \
          WHERE tg_user_id = $1 \
-         RETURNING id, tg_user_id, first_name, consent_at, cross_border_consent_at, reminder_offset_min, notify_enabled",
+         RETURNING id, tg_user_id, first_name, consent_at, cross_border_consent_at, reminder_offset_min, notify_enabled, tz_offset_minutes",
     )
     .bind(tg_user_id)
     .fetch_optional(pool)
@@ -139,6 +150,10 @@ pub async fn grant_consent(pool: &PgPool, tg_user_id: i64) -> Result<UserProfile
 
 /// Частично обновить настройки: `None` — поле не трогаем (`COALESCE`).
 ///
+/// Обёртка над [`update_settings_with_tz`] без сдвига таймзоны: подпись сохранена
+/// для существующих вызовов (бот настроек, P4-T5), которым `tzOffsetMinutes` не
+/// нужен. Новый код (`PUT /api/v1/me`) зовёт [`update_settings_with_tz`].
+///
 /// # Ошибки
 /// `AppError::Database` — сбой запроса; `AppError::NotFound` — записи нет
 /// (вызывающий обязан сначала выполнить [`ensure_user`]).
@@ -148,15 +163,36 @@ pub async fn update_settings(
     reminder_offset_min: Option<i32>,
     notify_enabled: Option<bool>,
 ) -> Result<UserProfile, AppError> {
+    update_settings_with_tz(pool, tg_user_id, reminder_offset_min, notify_enabled, None).await
+}
+
+/// Частично обновить настройки, включая сдвиг таймзоны (`PUT /api/v1/me`).
+///
+/// `None` — поле не трогаем (`COALESCE($n, <колонка>)`): пустое тело `PUT` —
+/// валидный no-op, а `tz_offset_minutes` не сбрасывается, когда клиент меняет
+/// только напоминание. Значения — только bind-параметры, сборки SQL строкой нет.
+///
+/// # Ошибки
+/// `AppError::Database` — сбой запроса; `AppError::NotFound` — записи нет
+/// (вызывающий обязан сначала выполнить [`ensure_user`]).
+pub async fn update_settings_with_tz(
+    pool: &PgPool,
+    tg_user_id: i64,
+    reminder_offset_min: Option<i32>,
+    notify_enabled: Option<bool>,
+    tz_offset_minutes: Option<i32>,
+) -> Result<UserProfile, AppError> {
     let row = sqlx::query(
         "UPDATE users SET reminder_offset_min = COALESCE($2, reminder_offset_min), \
-         notify_enabled = COALESCE($3, notify_enabled), updated_at = now() \
+         notify_enabled = COALESCE($3, notify_enabled), \
+         tz_offset_minutes = COALESCE($4, tz_offset_minutes), updated_at = now() \
          WHERE tg_user_id = $1 \
-         RETURNING id, tg_user_id, first_name, consent_at, cross_border_consent_at, reminder_offset_min, notify_enabled",
+         RETURNING id, tg_user_id, first_name, consent_at, cross_border_consent_at, reminder_offset_min, notify_enabled, tz_offset_minutes",
     )
     .bind(tg_user_id)
     .bind(reminder_offset_min)
     .bind(notify_enabled)
+    .bind(tz_offset_minutes)
     .fetch_optional(pool)
     .await?;
 
@@ -164,6 +200,25 @@ pub async fn update_settings(
         Some(row) => UserProfile::from_row(&row),
         None => Err(AppError::NotFound),
     }
+}
+
+/// Сдвиг таймзоны из настроек пользователя по UUID записи.
+///
+/// `None` — строки нет либо значение не задано (NULL): вызывающий берёт дефолт
+/// (`DEFAULT_TZ_OFFSET_MINUTES`, +180) у парсера сроков. Колонка объявлена
+/// `NOT NULL DEFAULT 180`, поэтому штатно значение есть всегда, а пустой ответ
+/// остаётся безопасным фоллбеком — правило «нет настройки → +180» живёт рядом
+/// с парсером, а не дублируется в SQL.
+///
+/// # Ошибки
+/// `AppError::Database` — сбой запроса.
+pub async fn get_tz_offset_minutes(pool: &PgPool, user_id: Uuid) -> Result<Option<i32>, AppError> {
+    let value: Option<i32> =
+        sqlx::query_scalar("SELECT tz_offset_minutes FROM users WHERE id = $1")
+            .bind(user_id)
+            .fetch_optional(pool)
+            .await?;
+    Ok(value)
 }
 
 #[cfg(test)]
@@ -179,6 +234,7 @@ mod tests {
             cross_border_consent_at: None,
             reminder_offset_min: DEFAULT_REMINDER_OFFSET_MIN,
             notify_enabled: true,
+            tz_offset_minutes: crate::voice::extract::dates::DEFAULT_TZ_OFFSET_MINUTES,
         }
     }
 
@@ -193,12 +249,17 @@ mod tests {
             "crossBorderConsentAt",
             "reminderOffsetMin",
             "notifyEnabled",
+            "tzOffsetMinutes",
         ] {
             assert!(json.get(key).is_some(), "в JSON нет поля {key}: {json}");
         }
         assert_eq!(json["tgUserId"], 42);
         assert_eq!(json["reminderOffsetMin"], DEFAULT_REMINDER_OFFSET_MIN);
         assert_eq!(json["notifyEnabled"], true);
+        assert_eq!(
+            json["tzOffsetMinutes"],
+            crate::voice::extract::dates::DEFAULT_TZ_OFFSET_MINUTES
+        );
     }
 
     #[test]
@@ -222,5 +283,12 @@ mod tests {
             default >= min && default <= max,
             "дефолт {default} вне диапазона {min}..={max}"
         );
+    }
+
+    #[test]
+    fn tz_offset_bounds_cover_world_range() {
+        assert_eq!(MIN_TZ_OFFSET_MINUTES, -18 * 60, "нижняя граница — −18:00");
+        assert_eq!(MAX_TZ_OFFSET_MINUTES, 18 * 60, "верхняя граница — +18:00");
+        assert!(MIN_TZ_OFFSET_MINUTES < 0 && MAX_TZ_OFFSET_MINUTES > 0);
     }
 }
