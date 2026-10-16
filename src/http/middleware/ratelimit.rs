@@ -6,7 +6,7 @@
 //! Откуда берётся адрес клиента — с учётом доверенных прокси:
 //!
 //! - **Непосредственный клиент доверенный** (из
-//!   `Config::rate_limiter_trusted_proxies`): это подписанный шифер/прокси.
+//! `Config::trusted_proxy_cidrs`): это подписанный шифер/прокси.
 //!   Разбираем только **крайний правый** валидный хоп из заголовков
 //!   `X-Forwarded-For`/`X-Real-IP` (ТЗ P1-T3, ответвление схемы). Пркси
 //!   последовательно приписывает адрес справа, поэтому доверяем только
@@ -95,7 +95,7 @@ fn default_prefix(spec: &str) -> usize {
 /// Собрать доверенные прокси из конфига (отсеивая неверные записи).
 fn parsed_proxies(config: &Config) -> Vec<TrustedProxy> {
     config
-        .rate_limiter_trusted_proxies
+        .trusted_proxy_cidrs
         .iter()
         .filter_map(|spec| TrustedProxy::from_str(spec))
         .collect()
