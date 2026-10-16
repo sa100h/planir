@@ -15,7 +15,7 @@
 
 ## Изменённые файлы
 
-Дифф к `7169f37` — ровно два файла, все из разрешённого списка (`web/src/screens/calendar/index.js`, `web/test/calendar.test.js`):
+Собственный вклад карты в файлах кода — два файла, оба из разрешённого списка (`web/src/screens/calendar/index.js`, `web/test/calendar.test.js`). Дифф **против `main`** шире: ветка построена от `main` и слита с базой, поэтому в него попадают ещё файлы отчётов и унаследованный `web/src/components/confirm.js` — полный состав назван в разделе ниже.
 
 1. `web/src/screens/calendar/index.js` — `syncButton`, `deleteButton`, `renderCalendarRow`, `syncCalendar`, `deleteCalendar`, флаг занятости, блоки `syncStatusBlock`/`actionErrorBlock`.
 2. `web/test/calendar.test.js` — новые испытания T4c-3.
@@ -94,12 +94,14 @@ dist/assets/index-BIUB_fyY.js  102.76 kB │ gzip: 30.30 kB
 EXIT=0
 ```
 
-`git diff --name-status 7169f37..HEAD`:
+`git diff --name-status 7169f37 b12be69 -- web/` (вклад карты в файлах кода):
 
 ```
-M web/src/screens/calendar/index.js (+syncButton/deleteButton/renderCalendarRow/syncCalendar/deleteCalendar/busyIds + syncStatusBlock/actionErrorBlock)
-M web/test/calendar.test.js (+3 испытаний T4c-3)
+M	web/src/screens/calendar/index.js
+M	web/test/calendar.test.js
 ```
+
+В `index.js` добавлены `syncButton`/`deleteButton`/`renderCalendarRow`/`syncCalendar`/`deleteCalendar`/множество `busyIds` и блоки `syncStatusBlock`/`actionErrorBlock`; в `calendar.test.js` — новые испытания занятости (три новых испытания T4c-3).
 
 Состав диффа против origin/main (он решает судьбу мержа):
 
