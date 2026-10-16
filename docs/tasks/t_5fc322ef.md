@@ -24,17 +24,25 @@
 
 | Команда | Вывод |
 | --- | --- |
-| `cargo test -p plannir --lib` | **213 passed; 0 failed** (испытаний модуля лимитера — **19**, было 15) |
+| `cargo test -p plannir --lib` | **213 passed; 0 failed** (испытаний модуля лимитера — **20**, было 15: +5 новых) |
 | `cargo test -p plannir --lib config::tests` | **10 passed; 0 failed** |
 | `cargo test --test ratelimit` | **6 passed; 0 failed** (живой Redis) |
+| `cargo test --workspace` | **наборов 34, pass 469, fail 0**, строк `test result: FAILED` — 0 |
 | `cargo fmt --check` | exit 0 |
 | `cargo clippy --lib -- -D warnings` | exit 0 |
 
-Ограничение локального прогона: `cargo test --workspace --all-targets` в этой площадке прогнать
-нельзя — в ней лежит **незакоммиченный черновик пробы приёмщика** (`tests/zz_acc_techdolg2.rs`,
-появился во время приёмки `t_8cbddc7d`; в коммит не берётся, под `-D warnings` не компилируется
-из-за неиспользуемой функции). Полный воркспейс проверяет CI на ветке — его вердикт в отчёте
-приёмки.
+Число испытаний в модуле лимитера — 20, было 15 (на `main` — 5): добавлены
+`forwarded_for_survives_non_ascii_hop`, `forwarded_for_takes_last_header_line`,
+`mapped_proxy_literal_matches_itself_and_ipv4_peer`, `mapped_proxy_literal_keeps_ipv4_prefix`,
+`parsed_proxies_drop_invalid_entries_only`; испытания `trusted_proxy_uses_rightmost_hop`,
+`proxy_literals_parse_including_prefix_and_ipv6` и `v4_mapped_uses_ipv4_mask_bits` переписаны.
+
+Замечание по ходу работы: пока шла приёмка `t_8cbddc7d`, в площадке лежал незакоммиченный
+черновик её пробы (`tests/zz_acc_techdolg2.rs` — под `-D warnings` не компилируется), поэтому
+`cargo test --workspace` и `clippy --all-targets` там были неисполнимы и прогонялись цели
+`--lib` и `tests/ratelimit`. Черновик удалён сразу после прогона приёмки, и полный набор
+прогнан по-настоящему: **469 pass / 0 fail** (в коммит черновик не попадал — проверено
+`git ls-tree`).
 
 ## Развёртывание (требование п.7 карты и находка F7)
 
