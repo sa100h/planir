@@ -69,14 +69,22 @@ pub struct Config {
     /// Адрес и порт HTTP-сервера.
     #[arg(long, env = "BIND_ADDR", default_value = "0.0.0.0:8080")]
     pub bind_addr: SocketAddr,
-    // Прокси, доверенным заголовкам которых доверяем в извлечении IP клиента
-    // (axum `ConnectInfo::remote_addr`). Список доверенных прокси — с правого на
-    // левый: крайний правый — непосредственный подписант запроса, крайний левый —
-    // первый визитный прокси. Если в цепочке прокси только один —
-    // указать только его.
-    // Пусто — IP клиента берём из `remote_addr` socket-соединения (для сервисов
-    // за одним прокси или локального запуска), а не из заголовка X-Forwarded-For.
-    #[arg(long, env = "TRUSTED_PROXY_CIDRS", default_value = "")]
+    // Прокси, которым доверяем заголовки. Записи — CIDR или одиночные адреса,
+    // список задаётся одной переменной через запятую
+    // (`TRUSTED_PROXY_CIDRS=10.0.0.0/8,127.0.0.1`) или повтором флага; порядок
+    // записей значения не имеет — список проверяется целиком.
+    // Доверие решает ровно один вопрос: входит ли сокет-пир запроса в одну из этих
+    // подсетей. Если да — адрес клиента берём из заголовков прокси
+    // (`X-Forwarded-For`: крайний правый валидный хоп, при его отсутствии
+    // `X-Real-IP`); если нет — из `remote_addr` socket-соединения, заголовки
+    // игнорируем.
+    // Пусто — доверия заголовкам нет вовсе.
+    #[arg(
+        long,
+        env = "TRUSTED_PROXY_CIDRS",
+        default_value = "",
+        value_delimiter = ','
+    )]
     pub trusted_proxy_cidrs: Vec<String>,
 
     /// Строка подключения к PostgreSQL.
@@ -391,6 +399,38 @@ mod tests {
     /// молча поднимался на 8080 (см. «Находки» в docs/tasks/P7-T1.md). После
     /// правки единая переменная — `BIND_ADDR`; значение с адресом гарантированно
     /// попадает в конфиг.
+    #[test]
+    fn trusted_proxy_cidrs_split_by_comma_and_repeat_flag() {
+        let _lock = locked_env();
+        let _env = EnvGuard::unset("TRUSTED_PROXY_CIDRS");
+
+        // Развёртывание задаёт список одной переменной — он обязан разобраться
+        // в несколько записей (иначе ни одна подсеть не доверенная и фича молчит).
+        let _env_comma = EnvGuard::set("TRUSTED_PROXY_CIDRS", "10.0.0.0/8,127.0.0.1/32");
+        let from_env = config_from(&["plannir", "--database-url", "postgres://localhost/db"]);
+        assert_eq!(from_env.trusted_proxy_cidrs, ["10.0.0.0/8", "127.0.0.1/32"]);
+
+        // Тот же список повтором флага.
+        let from_args = config_from(&[
+            "plannir",
+            "--database-url",
+            "postgres://localhost/db",
+            "--trusted-proxy-cidrs",
+            "10.0.0.0/8",
+            "--trusted-proxy-cidrs",
+            "127.0.0.1/32",
+        ]);
+        assert_eq!(
+            from_args.trusted_proxy_cidrs,
+            ["10.0.0.0/8", "127.0.0.1/32"]
+        );
+
+        // Ни переменной, ни флага — доверенных прокси нет.
+        drop(_env_comma);
+        let none = config_from(&["plannir", "--database-url", "postgres://localhost/db"]);
+        assert!(none.trusted_proxy_cidrs.iter().all(String::is_empty));
+    }
+
     #[test]
     fn static_dir_defaults_to_web_dist_and_reads_override() {
         let _lock = locked_env();
