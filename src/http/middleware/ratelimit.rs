@@ -504,6 +504,20 @@ mod tests {
         assert!(!in_subnet(&"10.0.0.6".parse().unwrap(), proxy.addr, 25));
     }
 
+    // TEMP PROBE
+    #[test]
+    fn probe_parse_and_rsplit() {
+        use std::net::{IpAddr, SocketAddr};
+        let ok_ipv6_peer: Option<SocketAddr> = "::ffff:10.0.0.9:0".parse().ok();
+        println!("PROBE ::ffff:10.0.0.9:0 => {:?}", ok_ipv6_peer);
+        let ok_ipv6_ip: Option<IpAddr> = "2001:db8::2:0".parse().ok();
+        println!("PROBE 2001:db8::2:0 => {:?}", ok_ipv6_ip);
+        let v = "203.0.113.7, 10.0.0.1, 10.0.0.5".to_string();
+        println!("PROBE rsplit next: {:?}, last (right): {:?}",
+            v.rsplit(',').next(),
+            v.rsplit(',').next_back());
+    }
+
     #[test]
     fn v4_mapped_uses_ipv4_mask_bits() {
         let proxy = proxy("::ffff:10.0.0.0/24");
