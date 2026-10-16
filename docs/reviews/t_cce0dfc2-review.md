@@ -20,9 +20,11 @@
 ## Как проверялось (свой стенд, не доверял ни отчёту, ни испытаниям карты)
 
 1. **Свой стенд.** `git archive wt/t_a440ad55 web` распакован в
-   `~/.hermes/profiles/reviewer-remote/cache/scratch/rev-fix3-a`; `node_modules` —
-   ссылка на установленный комплект (свой `web/node_modules` в дереве проекта пуст,
-   у исполнителя его нет вовсе). Стенды на `main` (`fc601bb`) и на базе `b12be69` — рядом.
+   `~/.hermes/profiles/reviewer-remote/cache/scratch/rev-fix3-a`; `node_modules` — ссылка на
+   установленный комплект из соседнего чекаута
+   (`/home/dev/actions-runner/_work/planner/planner/web/node_modules`, `vite` 8.3.4 — как в
+   `web/package.json`): в основном чекауте проекта от `web/node_modules` остался только `.vite-temp`,
+   а у исполнителя в worktree его нет вовсе. Стенды на `main` (`fc601bb`) и на базе `b12be69` — рядом.
 2. **Своя проба** `probe-fix3.mjs`: своя модель DOM и, в отличие от испытаний карты,
    упражняется **штатный путь `<dialog>.showModal()`/`close()`, а не запасная панель**;
    плюс подтверждение и охрана занятости. 20 проверок.
@@ -143,6 +145,17 @@ AssertionError [ERR_ASSERTION]: кнопка delete снова активна
 **F6 (информационная).** Имя флага `rejected` на пути «Отмена» по-прежнему означает «не удалили».
 Карта требовала поправить комментарий рядом — комментарий поправлен (объясняет и «Отмена», и
 причину снятия раннего `return`); переименование флага карта не требовала.
+
+## Артефакты ревью (для приёмки следующей карты)
+
+- своя проба: `/tmp/rev-fix3/probe-fix3.mjs` и
+  `~/.hermes/profiles/reviewer-remote/cache/scratch/rev-fix3-a/probe-fix3.mjs`
+  (запуск: `SCREEN_TREE=<каталог с web/> node probe-fix3.mjs`);
+- стенды: `…/scratch/rev-fix3-a` (вершина), `…/scratch/rev-fix3-mut-base` (M1: `index.js` от
+  `b12be69`), `…/scratch/rev-fix3-mut-render` (M2: снят `render()` на пути отказа),
+  `…/scratch/rev-fix3-main` (`main` `fc601bb`);
+- проба прошлого круга: `/tmp/rev-fix3/probe-accept-150761dd.mjs` и
+  `~/.hermes/profiles/reviewer-remote/cache/scratch/acc-t150761dd/probe.mjs`.
 
 ## Ограничения ревью
 
