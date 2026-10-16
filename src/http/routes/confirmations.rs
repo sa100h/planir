@@ -323,6 +323,7 @@ mod tests {
             cross_border_consent_at: None,
             reminder_offset_min: 60,
             notify_enabled: true,
+            tz_offset_minutes: 180,
         };
         let err = require_consent(&profile).expect_err("без согласия — отказ");
         assert_eq!(err.status(), axum::http::StatusCode::FORBIDDEN);
