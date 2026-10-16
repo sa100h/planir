@@ -101,6 +101,25 @@ M web/src/screens/calendar/index.js (+syncButton/deleteButton/renderCalendarRow/
 M web/test/calendar.test.js (+3 испытаний T4c-3)
 ```
 
+Состав диффа против origin/main (он решает судьбу мержа):
+
+```
+A docs/tasks/t_4af1d835.md
+A docs/tasks/t_ff268b1a.md
+M web/src/components/confirm.js
+M web/src/screens/calendar/index.js
+M web/test/calendar.test.js
+```
+
+Пять файлов: два отчёта (`t_4af1d835.md`, `t_ff268b1a.md`) и три файла кода
+(`confirm.js`, `calendar/index.js`, `calendar.test.js`). Новых файлов нет.
+
+Отклонение confirm.js — сознательное решение приёмки F5. Карта P7-T4c-3-fix
+приносит confirm.js в main (+2/-2, data-role="confirm"/"cancel" в запасной
+fallback-панели), но оставляет его закрытым приёмкой F5 и не возвращает к main
+как часть этого диффа. Это не отмена F5 — файл остаётся в main по решению
+приёмки, карта его не убирает.
+
 ## Движение в истории и пуш
 
 Ветка — линейное продолжение истории `7169f37` (merge-base `0f13c22`). Push обычным (не force), без переписывания истории.
