@@ -159,3 +159,8 @@ cargo deny check && cargo audit
 Артефакты прогонов на площадке приёмки:
 `~/.hermes/profiles/reviewer-remote/cache/scratch/{acc-test.log,acc-probe.log,acc-mutants.log,acc-clippy2.log,acc-rl.log}`,
 черновики `zz_acc_techdolg2.rs` и `acc-mutants.py` — там же (в репозиторий не коммитятся).
+
+Долговременные копии черновиков (переживут чистку площадки):
+`~/.hermes/kanban/boards/planner/attachments/t_79795d03/t_79795d03-probe-zz_acc_techdolg2.rs`
+(21947 байт, `sha256 d232524fde815fb7b026cded4ec06b5b3af85ac49139944fe440a84be579b7d6`) и
+`t_79795d03-mutants.py` (4190 байт, `sha256 97857c7c27461d54baa5a305a614967e7ebb82f923aa94c347e00af005db43c6`).
