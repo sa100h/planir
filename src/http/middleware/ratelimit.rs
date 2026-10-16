@@ -11,8 +11,8 @@
 //!   `X-Forwarded-For`/`X-Real-IP` (ТЗ P1-T3, ответвление схемы). Пркси
 //!   последовательно приписывает адрес справа, поэтому доверяем только
 //!   последнему хопу — тому, кем непосредственно подписан запрос (левые хопы
-//!   подделать легко). Спарсённый адрес сверяем с ближайшим действительным
-//!   адресом из списка доверенных прокси; есть совпадение — доверяем.
+//!   подделать легко). Сам хоп со списком доверенных прокси **не сверяется**:
+//!   список решает только вопрос «доверен ли сокет-пир», а не «доверен ли хоп».
 //! - **Непосредственный клиент не доверенный**: берём `/ip:remote_addr` из
 //!   сокет-соединения (`ConnectInfo<SocketAddr>`), заголовки `X-Forwarded-For`
 //!   игнорируем (слабые, их подделать легко). Пустой список доверенных прокси —
@@ -70,6 +70,20 @@ impl TrustedProxy {
             None => (spec, default_prefix(spec)),
         };
         let addr = IpAddr::from_str(host).ok()?;
+        let (addr, prefix_len) = match addr {
+            // Литерал `::ffff:a.b.c.d` — это IPv4-адрес в IPv6-обёртке: сводим его
+            // к IPv4 и пересчитываем префикс (`/128` → `/32`, `/120` → `/24`).
+            // Иначе IPv6-префикс уходит вверх, к нему применяется IPv4-маска,
+            // и запись не совпадает ни с чем — включая саму себя.
+            IpAddr::V6(v6) => match v6.to_ipv4_mapped() {
+                Some(v4) => (
+                    IpAddr::V4(v4),
+                    prefix_len.checked_sub(96).filter(|p| *p > 0)?,
+                ),
+                None => (IpAddr::V6(v6), prefix_len),
+            },
+            other => (other, prefix_len),
+        };
         let max = if addr.is_ipv4() { 32 } else { 128 };
         if prefix_len > max {
             return None;
@@ -89,6 +103,8 @@ fn parse_prefix(prefix: &str) -> Option<usize> {
 ///
 /// IPv6-литералы в CIDR пишутся либо как `2001:db8::/32`, либо в квадратных
 /// скобках `::1/128`; скобки — маркёр шестнадцатеричного литерала.
+/// Для IPv4-in-IPv6 литерала (`::ffff:a.b.c.d`) здесь получается /128, но
+/// [`TrustedProxy::from_str`] затем сводит адрес к IPv4 и prefix к /32.
 fn default_prefix(spec: &str) -> usize {
     // Длина по умолчанию определена системным семейством адреса: IPv4-литералы
     // без «:» дают /32, всё что содержит «:» (включая `::ffff:a.b.c.d`) — IPv6, /128.
@@ -100,7 +116,16 @@ fn parsed_proxies(config: &Config) -> Vec<TrustedProxy> {
     config
         .trusted_proxy_cidrs
         .iter()
-        .filter_map(|spec| TrustedProxy::from_str(spec))
+        .filter(|spec| !spec.trim().is_empty())
+        .filter_map(|spec| match TrustedProxy::from_str(spec) {
+            Some(proxy) => Some(proxy),
+            None => {
+                // Отброшенная запись не должна выглядеть принятой: иначе фича
+                // молча не работает ровно там, где её включали.
+                tracing::warn!(spec = %spec, "запись списка доверенных прокси отброшена");
+                None
+            }
+        })
         .collect()
 }
 
@@ -192,10 +217,15 @@ fn is_trusted(ip: &IpAddr, proxies: &[TrustedProxy]) -> bool {
 /// `None` — хопов нет или все
 /// плохие.
 fn forwarded_for_last_hop(request: &Request) -> Option<String> {
-    let headers = request.headers();
-    let raw = headers
-        .get(FORWARDED_FOR)
-        .and_then(|value| value.to_str().ok())?;
+    // Берём ПОСЛЕДНЮЮ строку заголовка: если прокси добавляет свою строку, а не
+    // дописывает хоп в значение, подделанная клиентская строка окажется левее.
+    // `from_utf8_lossy` — чтобы один не-ASCII байт не выбрасывал заголовок целиком.
+    let raw = request
+        .headers()
+        .get_all(FORWARDED_FOR)
+        .iter()
+        .next_back()
+        .map(|value| String::from_utf8_lossy(value.as_bytes()).into_owned())?;
     raw.rsplit(',')
         .map(str::trim)
         .find_map(|hop| IpAddr::from_str(hop).ok().filter(|ip| !ip.is_unspecified()))
@@ -204,8 +234,14 @@ fn forwarded_for_last_hop(request: &Request) -> Option<String> {
 
 /// Собрать валидный адрес из `X-Real-IP`.
 fn real_ip(request: &Request) -> Option<String> {
-    let headers = request.headers();
-    let raw = headers.get(REAL_IP).and_then(|value| value.to_str().ok())?;
+    // Как и у `X-Forwarded-For`: читаем последнюю строку заголовка и не теряем
+    // значение из-за не-ASCII байта.
+    let raw = request
+        .headers()
+        .get_all(REAL_IP)
+        .iter()
+        .next_back()
+        .map(|value| String::from_utf8_lossy(value.as_bytes()).into_owned())?;
     let ip = IpAddr::from_str(raw.trim())
         .ok()
         .filter(|ip| !ip.is_unspecified())?;
@@ -328,6 +364,42 @@ mod tests {
     }
 
     #[test]
+    fn parsed_proxies_drop_invalid_entries_only() {
+        // Одна опечатка в списке не должна отключать доверие ко всем остальным
+        // записям (и не должна выглядеть принятой).
+        let config = <Config as clap::Parser>::try_parse_from([
+            "plannir",
+            "--database-url",
+            "postgres://localhost/db",
+            "--trusted-proxy-cidrs",
+            "10.0.0.0/8,мусор",
+        ])
+        .expect("аргументы разбираются");
+        let proxies = parsed_proxies(&config);
+        assert_eq!(
+            proxies.len(),
+            1,
+            "верная запись остаётся, неверная отброшена"
+        );
+        assert_eq!(proxies[0].prefix_len, 8);
+    }
+
+    /// Запрос со значением заголовка из сырых байт (не-ASCII хопы).
+    fn request_with_bytes(header: &str, value: &[u8], peer: Option<SocketAddr>) -> Request {
+        let mut builder = HttpRequest::builder().uri("/limited");
+        if let Some(peer) = peer {
+            builder = builder.extension(ConnectInfo(peer));
+        }
+        builder
+            .header(
+                header,
+                axum::http::HeaderValue::from_bytes(value).expect("значение заголовка"),
+            )
+            .body(Body::empty())
+            .expect("valid request")
+    }
+
+    #[test]
     fn auth_user_wins_over_client_ip() {
         let mut request = request_with(
             FORWARDED_FOR,
@@ -352,13 +424,87 @@ mod tests {
     #[test]
     fn trusted_proxy_uses_rightmost_hop() {
         // Пир из доверенных — крайний правый валидный хоп X-Forwarded-For.
+        // Хоп намеренно ОТЛИЧЕН от адреса пира: иначе испытание зеленело бы и при
+        // полностью проигнорированном заголовке (субъект всё равно равен пиру).
         let proxies = vec![proxy("10.0.0.5")];
         let request = request_with(
             FORWARDED_FOR,
-            "203.0.113.7, 10.0.0.1, 10.0.0.5",
+            "203.0.113.7, 10.0.0.1, 1.2.3.4",
             Some("10.0.0.5:0".parse().unwrap()),
         );
-        assert_eq!(subject_of(&request, &proxies), "anon:10.0.0.5");
+        assert_eq!(subject_of(&request, &proxies), "anon:1.2.3.4");
+    }
+
+    #[test]
+    fn forwarded_for_survives_non_ascii_hop() {
+        // Не-ASCII байт в клиентском хопе не должен выбрасывать заголовок целиком:
+        // крайний правый валидный хоп по-прежнему находится.
+        let proxies = vec![proxy("10.0.0.5")];
+        let request = request_with_bytes(
+            FORWARDED_FOR,
+            "1.2.3.4, не-ip".as_bytes(),
+            Some("10.0.0.5:0".parse().unwrap()),
+        );
+        assert_eq!(subject_of(&request, &proxies), "anon:1.2.3.4");
+    }
+
+    #[test]
+    fn forwarded_for_takes_last_header_line() {
+        // Прокси, добавляющий отдельную строку заголовка, побеждает клиентскую:
+        // читается последняя строка, а не первая.
+        let proxies = vec![proxy("10.0.0.5")];
+        let request = HttpRequest::builder()
+            .uri("/limited")
+            .extension(ConnectInfo("10.0.0.5:0".parse::<SocketAddr>().unwrap()))
+            .header(FORWARDED_FOR, "203.0.113.7")
+            .header(FORWARDED_FOR, "1.2.3.4")
+            .body(Body::empty())
+            .expect("valid request");
+        assert_eq!(subject_of(&request, &proxies), "anon:1.2.3.4");
+    }
+
+    #[test]
+    fn mapped_proxy_literal_matches_itself_and_ipv4_peer() {
+        // Запись `::ffff:a.b.c.d` — тот же IPv4-адрес: совпадает и с IPv4-пиром,
+        // и с mapped-пиром (до правки не совпадала ни с чем).
+        let proxies = vec![proxy("::ffff:10.0.0.5")];
+        let v4 = request_with(
+            FORWARDED_FOR,
+            "1.2.3.4",
+            Some("10.0.0.5:0".parse().unwrap()),
+        );
+        assert_eq!(subject_of(&v4, &proxies), "anon:1.2.3.4");
+        let mapped = request_with(
+            FORWARDED_FOR,
+            "1.2.3.4",
+            Some("[::ffff:10.0.0.5]:0".parse().unwrap()),
+        );
+        assert_eq!(subject_of(&mapped, &proxies), "anon:1.2.3.4");
+        // Сосед по адресу не доверен: субъект — адрес соединения.
+        let other = request_with(
+            FORWARDED_FOR,
+            "1.2.3.4",
+            Some("10.0.0.6:0".parse().unwrap()),
+        );
+        assert_eq!(subject_of(&other, &proxies), "anon:10.0.0.6");
+    }
+
+    #[test]
+    fn mapped_proxy_literal_keeps_ipv4_prefix() {
+        // `/120` над mapped-литералом — это `/24` над IPv4-адресом.
+        let proxies = vec![proxy("::ffff:10.0.0.0/120")];
+        let inside = request_with(
+            FORWARDED_FOR,
+            "1.2.3.4",
+            Some("10.0.0.77:0".parse().unwrap()),
+        );
+        assert_eq!(subject_of(&inside, &proxies), "anon:1.2.3.4");
+        let outside = request_with(
+            FORWARDED_FOR,
+            "1.2.3.4",
+            Some("10.1.0.1:0".parse().unwrap()),
+        );
+        assert_eq!(subject_of(&outside, &proxies), "anon:10.1.0.1");
     }
 
     #[test]
@@ -468,13 +614,25 @@ mod tests {
                 prefix_len: 24
             })
         );
+        // IPv4-in-IPv6 литерал сводится к IPv4 и к IPv4-префиксу.
         assert_eq!(
             TrustedProxy::from_str("::ffff:10.0.0.9"),
             Some(TrustedProxy {
-                addr: IpAddr::V6("::ffff:10.0.0.9".parse().unwrap()),
-                prefix_len: 128
+                addr: IpAddr::V4("10.0.0.9".parse().unwrap()),
+                prefix_len: 32
             })
         );
+        assert_eq!(
+            TrustedProxy::from_str("::ffff:10.0.0.0/120"),
+            Some(TrustedProxy {
+                addr: IpAddr::V4("10.0.0.0".parse().unwrap()),
+                prefix_len: 24
+            })
+        );
+        // Префикс короче самой свёртки (`/96` и меньше) или равный ей смысла не
+        // имеет: IPv4-части в такой подсети нет — запись отбрасываем.
+        assert_eq!(TrustedProxy::from_str("::ffff:10.0.0.0/96"), None);
+        assert_eq!(TrustedProxy::from_str("::ffff:10.0.0.0/24"), None);
         assert_eq!(
             TrustedProxy::from_str("2001:db8::/32"),
             Some(TrustedProxy {
@@ -504,18 +662,19 @@ mod tests {
 
     #[test]
     fn v4_mapped_uses_ipv4_mask_bits() {
-        let proxy = proxy("::ffff:10.0.0.0/24");
+        let trusted = proxy("::ffff:10.0.0.0/120");
         // Значимые 24 бита — в первых 3 октетах (IPv4 в правильном порядке).
+        assert_eq!(trusted.prefix_len, 24);
         assert!(in_subnet(
             &IpAddr::from(Ipv4Addr::new(10, 0, 0, 9)),
-            proxy.addr,
-            24
+            trusted.addr,
+            trusted.prefix_len
         ));
-        // Разные семейства/глубина — false.
+        // Другой адрес — false.
         assert!(!in_subnet(
             &IpAddr::from(Ipv4Addr::new(10, 1, 0, 9)),
-            proxy.addr,
-            24
+            trusted.addr,
+            trusted.prefix_len
         ));
     }
 }
