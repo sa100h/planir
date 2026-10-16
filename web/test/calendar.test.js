@@ -11,7 +11,7 @@
 //!
 //! Здесь испытывается весь экран целиком: тело запроса подключения, перезагрузка списка
 //! после 201, вид текста отказа при 422/409/401 и пустом отказе, три состояния списка и
-//! то, что ошибка повторной загрузки не пряет уже показанный список.
+//! то, что ошибка повторной загрузки оставляет уже показанный список.
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -36,7 +36,10 @@ class TestNode {
 
   append(...nodes) {
     for (const node of nodes) {
-      if (node) this.childNodes.push(node);
+      if (node) {
+        node.parentNode = this;
+        this.childNodes.push(node);
+      }
     }
   }
 
@@ -44,6 +47,15 @@ class TestNode {
     const index = this.childNodes.indexOf(child);
     if (index !== -1) this.childNodes.splice(index, 1);
     return child;
+  }
+
+  /** Убрать узла из родительского списка. */
+  remove() {
+    const parent = this.parentNode;
+    if (parent) {
+      const i = parent.childNodes.indexOf(this);
+      if (i !== -1) parent.childNodes.splice(i, 1);
+    }
   }
 
   setAttribute(name, value) {
@@ -78,6 +90,9 @@ class TestNode {
 }
 
 class TestDocument {
+  constructor() {
+    this.body = new TestNode('body');
+  }
   createElement(tag) {
     return new TestNode(tag);
   }
@@ -112,9 +127,9 @@ function tick() {
   return new Promise((resolve) => setTimeout(resolve, 0));
 }
 
-/** Малый боевой клиент: `list`/`connect` по индексу вызова решают исход ответа. */
-function makeClient({ list, connect }) {
-  const state = { listCount: 0, connectCalls: [] };
+/** Малый боевой клиент: `list`/`connect`/`sync`/`delete` по индексу вызова решают исход ответа. */
+function makeClient({ list, connect, sync = () => Promise.resolve(), delete: deleteFn = () => Promise.resolve() }) {
+  const state = { listCount: 0, connectCalls: [], syncCalls: [], deleteCalls: [] };
   const client = {
     connectCalendar: async (payload) => {
       state.connectCalls.push(payload);
@@ -123,6 +138,14 @@ function makeClient({ list, connect }) {
     listCalendars: async () => {
       state.listCount += 1;
       return list(state.listCount);
+    },
+    syncCalendar: async (id) => {
+      state.syncCalls.push(id);
+      return sync(id);
+    },
+    deleteCalendar: async (id) => {
+      state.deleteCalls.push(id);
+      return deleteFn(id);
     },
     state,
   };
@@ -360,7 +383,7 @@ test('состояния списка: загрузка, пустой, спис�
   assert.match(markup(errorContainer), /Сервер прилёг/, 'показано состояние ошибки');
 });
 
-// --- Ошибка повторной загрузки не пряет уже показанный список ------------------
+// --- Ошибка повторной загрузки оставляет уже показанный список --------------------
 
 test('ошибка reload поверх непустого списка: список остаётся, ошибка видна', async () => {
   const client = makeClient({
@@ -388,4 +411,264 @@ test('ошибка reload поверх непустого списка: спис
   assert.match(markupText, /caldav · Личное/, 'список подключений остался после ошибки');
   assert.match(markupText, /Сервер прилёг/, 'текст ошибки видна');
   assert.ok(!/reload is not defined/.test(markupText));
+});
+
+// --- Синхронизация/отключение (P7-T4c-3) -------------------------------------
+
+/** Кнопки по `data-role` (приёмка: `data-role` есть на sync/delete-кнопках). */
+function buttonByRole(root, role) {
+  const walk = (node) => {
+    if (node.tag === 'button' && node.attributes?.get?.('data-role') === role) return node;
+    for (const child of node.childNodes) {
+      const found = walk(child);
+      if (found) return found;
+    }
+    return null;
+  };
+  return walk(root);
+}
+
+/** Все кнопки с данным `data-role` (для различения строк с одинаковыми ролями). */
+function buttonsByRole(root, role) {
+  const found = [];
+  const walk = (node) => {
+    if (node.tag === 'button' && node.attributes?.get?.('data-role') === role) found.push(node);
+    for (const child of node.childNodes) walk(child);
+  };
+  walk(root);
+  return found;
+}
+
+/** Текст строки `li.calendar-item`, содержащей кнопку (её ближайшая предок-строка). */
+function buttonRowFolder(btn) {
+  let node = btn;
+  while (node) {
+    if (node.tag === 'li' && (node.className || '').includes('calendar-item')) {
+      return node.textContent;
+    }
+    node = node.parentNode;
+  }
+  return null;
+}
+
+/** Нажать кнопку (реально вызывает её handler 'click'). */
+function click(node) {
+  for (const handler of node.listeners.get('click') ?? []) handler({});
+}
+
+/** Снять все микрозадачи. */
+async function settle() {
+  await tick();
+  await tick();
+  await tick();
+}
+
+/**
+ * Нажать кнопку и дождаться, пока confirmAction/async-функции проедут все awaits.
+ * confirm.js рисует fallback-панель на document.body синхронно внутри executor Promise,
+ * поэтому после первого click она уже лежит на document.body.
+ */
+async function press(node) {
+  click(node);
+  await settle();
+}
+
+test('синхронизация: sync/delete-кнопки есть, sync вызывает client.syncCalendar', async () => {
+  const client = makeClient({
+    connect: () => Promise.resolve(),
+    list: () => ({ calendars: [{ id: 'abc-123', provider: 'caldav', folder: 'Личное' }] }),
+  });
+  const container = new TestNode('div');
+  const screen = createCalendarScreen({ client, container });
+  await screen.mount();
+  await tick();
+
+  assert.ok(buttonByRole(container, 'sync'), 'кнопка синхронизации present');
+  assert.ok(buttonByRole(container, 'delete'), 'кнопка отключения present');
+
+  await press(buttonByRole(container, 'sync'));
+
+  assert.equal(client.state.syncCalls.length, 1, 'syncCalendar вызван');
+});
+
+/** Снять confirmAction: не удаляем подключение, если пользователь отказался. */
+test('отключение: на «Отмена» DELETE не вызывается', async () => {
+  const client = makeClient({
+    connect: () => Promise.resolve(),
+    list: () => ({ calendars: [{ id: 'abc-123', provider: 'caldav', folder: 'Личное' }] }),
+  });
+  const container = new TestNode('div');
+  const screen = createCalendarScreen({ client, container });
+  await screen.mount();
+  await tick();
+
+  await press(buttonByRole(container, 'delete'));
+  // Панель confirmAction лежит на document.body — жмём «Отмена».
+  click(buttonByRole(document.body, 'cancel'));
+  await settle();
+
+  assert.equal(client.state.deleteCalls.length, 0, 'на «Отмена» DELETE не вызывается');
+});
+
+/** Удалить подключение: confirmAction — обязательный шаг перед DELETE. */
+test('отключение: delete только после подтверждения confirmAction', async () => {
+  const client = makeClient({
+    connect: () => Promise.resolve(),
+    list: () => ({ calendars: [{ id: 'abc-123', provider: 'caldav', folder: 'Личное' }] }),
+  });
+  const container = new TestNode('div');
+  const screen = createCalendarScreen({ client, container });
+  await screen.mount();
+  await tick();
+
+  await press(buttonByRole(container, 'delete'));
+  assert.equal(client.state.deleteCalls.length, 0, 'до подтверждения DELETE не вызывается');
+
+  click(buttonByRole(document.body, 'confirm'));
+  await settle();
+  assert.equal(client.state.deleteCalls.length, 1, 'DELETE вызван после подтверждения');
+});
+
+test('синхронизация показана: текст «Синхронизация запущена» после успеха', async () => {
+  const client = makeClient({
+    connect: () => Promise.resolve(),
+    list: () => ({ calendars: [{ id: 'abc-123', provider: 'caldav', folder: 'Личное' }] }),
+  });
+  const container = new TestNode('div');
+  const screen = createCalendarScreen({ client, container });
+  await screen.mount();
+  await tick();
+
+  await press(buttonByRole(container, 'sync'));
+
+  assert.equal(client.state.syncCalls.length, 1, 'syncCalendar вызван');
+  assert.match(markup(container), /Синхронизация запущена/, 'текст запущенной синхронизации виден');
+  assert.equal(client.state.listCount, 2, 'список перезагружен после sync');
+});
+
+// --- Находка ревью 1: отказ sync/delete показывает текст и размораживает строку --
+
+test('отказ sync показывает текст отказа и возвращает кнопку в исходное состояние', async () => {
+  const client = makeClient({
+    connect: () => Promise.resolve(),
+    sync: () => {
+      const err = new Error('Отказ сервера');
+      err.userMessage = 'Синхронизация невозможна: проверьте подключение';
+      return Promise.reject(err);
+    },
+    list: () => ({ calendars: [{ id: 'abc-123', provider: 'caldav', folder: 'Личное' }] }),
+  });
+  const container = new TestNode('div');
+  const screen = createCalendarScreen({ client, container });
+  await screen.mount();
+  await tick();
+
+  await press(buttonByRole(container, 'sync'));
+  await tick();
+
+  // Текст отказа виден в блоке role="alert".
+  const alerts = alertNodes(container);
+  assert.equal(alerts.length, 1, 'показан ровно один узел отказа');
+  assert.match(alerts[0].textContent, /Синхронизация невозможна/, 'текст userMessage показан');
+
+  // Кнопка sync снова активна и текст вернулся к исходному. disabled отсутствует
+  // (el не ставит атрибут, когда busy=false), поэтому active = атрибут absent.
+  const syncBtn = buttonByRole(container, 'sync');
+  assert.equal(syncBtn.getAttribute('disabled'), undefined, 'кнопка sync снова активна');
+  assert.equal(syncBtn.textContent, 'Синхронизировать', 'текст кнопки вернулся к исходному');
+
+  // Список не сбрасывался — данные подключения на месте.
+  assert.match(markup(container), /caldav · Личное/, 'список не сброшен после отказа');
+});
+
+test('отказ delete показывает текст отказа и возвращает кнопку в исходное состояние', async () => {
+  const client = makeClient({
+    connect: () => Promise.resolve(),
+    list: () => ({ calendars: [{ id: 'abc-123', provider: 'caldav', folder: 'Личное' }] }),
+    delete: () => {
+      const err = new Error('Отказ удаления');
+      err.userMessage = 'Нельзя удалить: используются события';
+      return Promise.reject(err);
+    },
+  });
+  const container = new TestNode('div');
+  const screen = createCalendarScreen({ client, container });
+  await screen.mount();
+  await tick();
+
+  await press(buttonByRole(container, 'delete'));
+  click(buttonByRole(document.body, 'confirm'));
+  await settle();
+
+  const alerts = alertNodes(container);
+  assert.equal(alerts.length, 1, 'показан ровно один узел отказа');
+  assert.match(alerts[0].textContent, /Нельзя удалить/, 'текст userMessage показан');
+
+  const delBtn = buttonByRole(container, 'delete');
+  assert.equal(delBtn.getAttribute('disabled'), undefined, 'кнопка delete снова активна');
+  assert.equal(delBtn.textContent, 'Отключить', 'текст кнопки вернулся к исходному');
+
+  // DELETE-запрос не добавился в список вызовов (отказ прошёл по catch, не через finally-заметку).
+  assert.equal(client.state.deleteCalls.length, 1, 'DELETE всё равно один раз отправился');
+});
+
+// --- Находка ревью 2: флаг занятости держится по множеству id ------------------
+
+test('флаг занятости держится при перекрытых запросах по разным подключениям', async () => {
+  let resolveFirst;
+  const firstSync = new Promise((resolve) => {
+    resolveFirst = resolve;
+  });
+  const client = makeClient({
+    connect: () => Promise.resolve(),
+    list: () => ({
+      calendars: [
+        { id: 'id-1', provider: 'caldav', folder: 'Личное' },
+        { id: 'id-2', provider: 'caldav', folder: 'Работа' },
+      ],
+    }),
+    sync: (id) => {
+      if (id === 'id-1') {
+        return firstSync.then(() => ({ ok: true }));
+      }
+      return Promise.resolve({ ok: true });
+    },
+  });
+  const container = new TestNode('div');
+  const screen = createCalendarScreen({ client, container });
+  await screen.mount();
+  await tick();
+
+  // Запуск sync по id-1 — запрос «повисает» на firstSync.
+  await press(buttonByRole(container, 'sync'));
+  // Микрозадачи отработали, но первый sync ещё не завершён (ждёт resolve).
+  await tick();
+
+  // Вторая строка: кнопка синхронизации активна — флаг id-1 её не блокирует.
+  // Кнопки sync идентичны, поэтому привязываем их к строке: ищем кнопку внутри
+  // li.calendar-item, текст которой содержит нужный folder.
+  const syncButtons = buttonsByRole(container, 'sync');
+  assert.equal(syncButtons.length, 2, 'обе кнопки sync отрисованы');
+  const id1Btn = syncButtons.find((b) => buttonRowFolder(b)?.includes('Личное'));
+  const id2Btn = syncButtons.find((b) => buttonRowFolder(b)?.includes('Работа'));
+  assert.equal(id1Btn.getAttribute('disabled'), 'disabled', 'sync id-1 заблокирован запросом в полёте');
+  assert.equal(id2Btn.getAttribute('disabled'), undefined, 'sync id-2 активен — занятость не перекрылась');
+
+  // Жмём sync по id-2: он должен дойти до client.syncCalendar, потому что
+  // занятость id-1 хранится в Set и не перекрывает другой id.
+  press(id2Btn);
+
+  // Своя разметка после старта id-2 обязана держать id-1 заблокированным.
+  const afterSecond = buttonsByRole(container, 'sync');
+  const id1After = afterSecond.find((b) => buttonRowFolder(b)?.includes('Личное'));
+  assert.equal(id1After.getAttribute('disabled'), 'disabled', 'id-1 всё ещё заблокирован после старта id-2');
+  // Программный повтор по id-1 (мимо disabled) не должен дойти до клиента.
+  click(id1After);
+  assert.equal(client.state.syncCalls.filter((id) => id === 'id-1').length, 1, 'повтор по id-1 не прошёл');
+  assert.equal(client.state.syncCalls.filter((id) => id === 'id-2').length, 1, 'syncCalendar id-2 вызван один раз');
+
+  // Разрешаем первый sync — оба окна закрываются.
+  resolveFirst();
+  await settle();
+  assert.equal(client.state.syncCalls.length, 2, 'всего два sync-вызова, ни одного дубликата');
 });
