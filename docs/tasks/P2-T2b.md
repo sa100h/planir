@@ -102,7 +102,7 @@ Execution Time: 0.105 ms    # q = 'молибден' — Bitmap Index Scan по 
 
 ```text
 $ cargo run --bin seed -- --users 1 --tasks-per-user 10000 --q хлеб
-$ psql -d <та-же-БД> -c 'ANALYZE tasks;'      # ← обязательно, см. ловушку ниже
+$ psql -d <та-же-БД> -c 'VACUUM ANALYZE tasks;'   # ← обязательно, см. ловушку ниже
 $ cargo run --bin seed -- --users 1 --tasks-per-user 0 --q хлеб
 --- EXPLAIN (ANALYZE, BUFFERS), tg_user_id = -1 ---
               ->  Bitmap Index Scan on tasks_search_fts
@@ -113,12 +113,20 @@ $ cargo run --bin seed -- --users 1 --tasks-per-user 0 --q хлеб
 `($7::text IS NULL OR search @@ …)` в `TRUE`, и индекса в выводе не будет — именно
 на этом раньше можно было сделать ложный вывод «индекс не используется».
 
-**Ловушка, найденная при этой правке:** сразу после массового сида статистики
-таблицы пустые, и планировщик выбирает другой путь — в плане видно
-`Bitmap Index Scan on tasks_user_status_prior` и `Rows Removed by Filter: 10000`,
-GIN-индекса нет, время 6.293 мс. После `ANALYZE tasks` на тех же данных план
-переключается на `Bitmap Index Scan on tasks_search_fts` (0.078–0.131 мс). То есть
-читать план сида нужно **после** `ANALYZE`, иначе напрашивается неверный вывод.
+**Ловушка, найденная при этой правке:** сразу после массового сида 10 000 строк
+лежат в **pending list** GIN-индекса, статистики пустые, и планировщик выбирает
+другой путь — в моём прогоне `Bitmap Index Scan on tasks_user_status_prior` и
+`Rows Removed by Filter: 10000`, GIN-индекса нет, время 6.293 мс (приёмка
+`t_84821488` на своих данных видела `Seq Scan`). Планировщик решает это по
+стоимости, а не «включением» индекса: запрос по 5 редким строкам из 10 005 идёт
+через `tasks_search_fts` (0.140 мс) сразу после вставки, без всякой подготовки.
+
+`ANALYZE` обновляет статистику, но pending list не разгружает — то, что в моём
+первом прогоне индекс появился после `ANALYZE`, было совпадением (приёмка
+воспроизвела на двух БД, что после `ANALYZE` остаётся `Seq Scan`). Надёжный шаг
+перед чтением плана — **`VACUUM ANALYZE tasks`** (pending list разгружают также
+`gin_clean_pending_list` и autovacuum): после него план `Bitmap Index Scan on
+tasks_search_fts`, 0.135 мс. Исправлено 2026-10-17 по оговорке приёмки.
 
 Замер в форме прода (полный предикат карты как `PREPARE`/`EXECUTE` с bind-параметрами,
 7 прогонов + план восьмого): план `Bitmap Index Scan on tasks_search_fts`,
