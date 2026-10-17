@@ -28,7 +28,7 @@ worktree `.worktrees/t_6dbe006d`.
 | `PUT    /api/v1/me` | `SettingsUpdate` | то же |
 | `POST   /api/v1/calendars` | `CreateCalendarRequest` | то же |
 | `POST   /api/v1/confirmations/{id}/fields` | `FieldsUpdate` | то же |
-| `POST   /api/v1/voice/upload` | multipart | без изменений: доменные `Malformed`/`AudioRejected` были и раньше (P4-T2) |
+| `POST   /api/v1/voice` | multipart | отказ разбора тела (чужой `Content-Type` или нет `boundary`) → 415 `unsupported_media_type` в общей обёртке. **Было:** текст axum «Invalid `boundary` for `multipart/form-data` request» со статусом 400 — то есть статус изменился 400 → 415, тело — с текста на обёртку. Доменные отказы voice (`Malformed`, `AudioRejected`) как и раньше проходят обёртку |
 | `POST   /webhook/telegram` | сырые байты | без изменений: `Malformed` был и раньше (P3-T1) |
 
 Успешные ответы (201/200/204 и их тела) не менялись: обёртка стоит только на входе,
@@ -100,8 +100,14 @@ test body_rejections_use_common_error_wrapper ... ok
 - Сообщение 422 на схему — общее (`запрос отклонён валидацией`), без карты полей:
   карту полей отдаёт доменная валидация (`error.fields`), а `serde`-отказ полей не
   сообщает. Если клиенту нужен разбор «какое поле», это отдельная карта.
-- Отказ по лимиту размера тела (128 КБ) приходит как `BytesRejection` → 400
-  `malformed_body`; отдельный код «слишком большое тело» не выделялся.
+- **Отказ по лимиту размера тела (128 КБ) обёртку получает не всегда** (находка 2
+  ревью `t_694ea05f`, проверено мной): если `Content-Length` больше лимита,
+  `RequestBodyLimitLayer` (`src/http/mod.rs`) отдаёт свой текстовый 413 **до**
+  экстрактора — структурного `error.code` такой ответ не получает (было и на
+  `main`). В обёртку попадает только тело без известной длины (chunked): там
+  работает ветка `BytesRejection` → 400 `malformed_body`. Отдельный код
+  `payload_too_large` не вводился — это смена поведения слоя лимита, а не карты;
+  описано в доккомментарии `src/http/reject.rs`.
 - Тест написан в `tests/tasks_api.rs`, а не отдельным файлом: там уже есть
   харнесс (роутер + живой PostgreSQL + подписанный `initData`), а `Harness::call`
   всегда шлёт валидный JSON — для сырых тел в тесте добавлен локальный помощник
