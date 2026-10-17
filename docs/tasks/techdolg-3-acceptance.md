@@ -189,3 +189,8 @@ psql -h /var/run/postgresql -U dev -d acc_t3_main \
 `$TMPDIR` = `/home/dev/.hermes/profiles/reviewer-remote/cache/scratch`. Файлы
 пробы (`zz_accept_techdolg3.rs`, `gates.sh`, `run-worker*.sh`) лежат вне
 репозитория — дерево `d2726a4` осталось чистым.
+
+Долговечная копия доказательств (не в `$TMPDIR`, который чистится по возрасту):
+`/home/dev/acc/techdolg3/` — `zz_accept_techdolg3.rs` (проба),
+`gates.sh` + `gates.log` (гейты), `run-worker.sh`/`run-worker2.sh` +
+`worker-run*.log` (прогоны штатного воркера).
