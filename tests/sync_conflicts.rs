@@ -11,8 +11,11 @@
 //!    (**task-wins**), сама задача не меняется;
 //! 5. **событие-сирота** (задачи больше нет) удаляется из календаря вместе со
 //!    строкой привязки;
-//! 6. отказы: выключенное подключение, чужой провайдер, `config` без секретов;
-//! 7. обработчик очереди: `payload` с `user_id` синхронизирует активное
+//! 6. **у задачи сняли срок** (`PUT {"dueAt": null}` — задача без срока живёт в
+//!    бэклоге без события): наше событие удаляется из календаря и привязка
+//!    убирается, даже если само событие не менялось; чужое событие не трогается;
+//! 7. отказы: выключенное подключение, чужой провайдер, `config` без секретов;
+//! 8. обработчик очереди: `payload` с `user_id` синхронизирует активное
 //!    подключение, `payload` без `user_id` — постоянный отказ.
 //!
 //! Провайдер — свой двойник трейта [`CalendarProvider`] в памяти: проверяются
@@ -347,6 +350,26 @@ impl Fixture {
         assert!(updated.is_some(), "задача была и обновилась");
     }
 
+    /// Снять срок у задачи — то же, что делает `PUT {"dueAt": null}` в API.
+    async fn clear_due_at(&self, task_id: Uuid) {
+        let clear = plannir::tasks::domain::TaskClear {
+            description: false,
+            due_at: true,
+        };
+        let updated = tasks_repo::update_with_clear(
+            &self.pool,
+            self.user_id,
+            task_id,
+            &TaskPatch::default(),
+            &clear,
+            60,
+        )
+        .await
+        .expect("снятие срока");
+        let task = updated.expect("задача была");
+        assert!(task.due_at.is_none(), "срок снят: {:?}", task.due_at);
+    }
+
     /// Удалить задачу (событие у провайдера при этом остаётся — так выглядит
     /// удаление задачи со стороны календаря).
     async fn delete_task(&self, task_id: Uuid) {
@@ -450,8 +473,15 @@ async fn foreign_events_are_ignored() -> Result<(), Box<dyn Error>> {
     };
     let connection_id = fixture.connect_caldav(true).await;
     let calendar = FakeCalendar::new();
-    let foreign = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:chuzhoe@example.com\r\n\
-                   SUMMARY:Чужое событие\r\nDTSTART:20261012T090000Z\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+    let foreign = "BEGIN:VCALENDAR
+VERSION:2.0
+BEGIN:VEVENT
+UID:chuzhoe@example.com
+SUMMARY:Чужое событие
+DTSTART:20261012T090000Z
+END:VEVENT
+END:VCALENDAR
+";
     calendar.seed("chuzhoe@example.com", foreign);
 
     let stats = sync_connection(&fixture.pool, &calendar, None, connection_id).await?;
@@ -642,6 +672,96 @@ async fn orphan_event_is_deleted_when_task_is_gone() -> Result<(), Box<dyn Error
     assert_eq!(again.deleted, 0, "повторный прогон: {again}");
     assert_eq!(again.listed, 0, "события в календаре больше нет");
     println!("сирота: {stats}, повтор: {again}");
+    fixture.cleanup().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn clearing_due_at_deletes_own_event() -> Result<(), Box<dyn Error>> {
+    let Some(fixture) = Fixture::new().await else {
+        return Ok(());
+    };
+    let connection_id = fixture.connect_caldav(true).await;
+    let task_id = fixture.task("Задача со снятым сроком").await;
+    let task = fixture.task_row(task_id).await.expect("задача есть");
+    let uid = uid_for_task(task_id);
+    let calendar = FakeCalendar::new();
+    calendar.seed(&uid, &our_event(&task));
+
+    // Первый прогон: событие принято, привязка записана вместе с `ETag`.
+    let first = sync_connection(&fixture.pool, &calendar, None, connection_id).await?;
+    assert_eq!(fixture.bindings(connection_id).await.len(), 1, "{first}");
+
+    // Срок снимают. Событие в календаре при этом не менялось — его `ETag`
+    // совпадает с сохранённым, и проверка срока обязана стоять до сравнения
+    // версий, иначе прогон выйдет «писать нечего» и событие останется призраком.
+    fixture.clear_due_at(task_id).await;
+
+    let stats = sync_connection(&fixture.pool, &calendar, None, connection_id).await?;
+
+    assert_eq!(
+        stats.deleted, 1,
+        "событие задачи без срока удалено: {stats}"
+    );
+    assert!(
+        calendar.contains(&uid).is_none(),
+        "событие убрано из календаря"
+    );
+    assert!(
+        fixture.bindings(connection_id).await.is_empty(),
+        "строка привязки убрана"
+    );
+    assert_eq!(
+        calendar.calls().deletes,
+        1,
+        "провайдер получил ровно один delete"
+    );
+
+    // Повтор: удалять уже нечего, прогон ничего не пишет.
+    let again = sync_connection(&fixture.pool, &calendar, None, connection_id).await?;
+    assert_eq!(again.deleted, 0, "повторный прогон: {again}");
+    assert_eq!(again.listed, 0, "события в календаре больше нет");
+    println!("снятие срока: {stats}, повтор: {again}");
+    fixture.cleanup().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn clearing_due_at_keeps_foreign_event() -> Result<(), Box<dyn Error>> {
+    let Some(fixture) = Fixture::new().await else {
+        return Ok(());
+    };
+    let connection_id = fixture.connect_caldav(true).await;
+    let task_id = fixture
+        .task("Задача со снятым сроком и чужим соседом")
+        .await;
+    let task = fixture.task_row(task_id).await.expect("задача есть");
+    let uid = uid_for_task(task_id);
+    let calendar = FakeCalendar::new();
+    let foreign = "BEGIN:VCALENDAR
+VERSION:2.0
+BEGIN:VEVENT
+UID:chuzhoe@example.com
+SUMMARY:Чужое событие
+DTSTART:20261012T090000Z
+END:VEVENT
+END:VCALENDAR
+";
+    calendar.seed("chuzhoe@example.com", foreign);
+    calendar.seed(&uid, &our_event(&task));
+    sync_connection(&fixture.pool, &calendar, None, connection_id).await?;
+
+    fixture.clear_due_at(task_id).await;
+    let stats = sync_connection(&fixture.pool, &calendar, None, connection_id).await?;
+
+    assert_eq!(stats.deleted, 1, "наше событие удалено: {stats}");
+    assert!(calendar.contains(&uid).is_none(), "нашего события нет");
+    assert_eq!(
+        calendar.contains("chuzhoe@example.com").as_deref(),
+        Some(foreign),
+        "чужое событие не изменено"
+    );
+    println!("снятие срока при чужом соседе: {stats}");
     fixture.cleanup().await;
     Ok(())
 }

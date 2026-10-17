@@ -15,6 +15,7 @@ use uuid::Uuid;
 
 use super::callbacks::CallbackAction;
 use super::{Dispatcher, Links, TASKS_IN_LIST};
+use crate::calendar::sync;
 use crate::error::AppError;
 use crate::reminders;
 use crate::tasks::repo::{self, TaskFilter, TaskRepoError};
@@ -279,6 +280,11 @@ impl Dispatcher {
                     profile.notify_enabled,
                 )
                 .await;
+                // P5-T5c: статус пишется в `STATUS` события (`ics.rs`), поэтому
+                // смена статуса ставит синхронизацию — тот же триггер, что у
+                // голосового подтверждения. Дебаунс и отсутствие подключения
+                // отработаны внутри `enqueue_sync`.
+                sync::enqueue_sync_logged(&self.pool, profile.id, Some(task_id)).await;
                 let toast = format!("Статус: {}", status_ru(status));
                 self.api
                     .answer_callback_query(callback_id, Some(&toast), false)
@@ -315,7 +321,12 @@ impl Dispatcher {
         profile: &UserProfile,
         task_id: Uuid,
     ) -> Result<(), AppError> {
-        if self.owned_task(profile, task_id).await?.is_none() {
+        // Считываем задачу до удаления: чужая или несуществующая — отказ, а
+        // `repo::delete` возвращает только флаг. Привязка к календарю здесь не
+        // важна: синхронизацию ставим всегда, а «сироту» в календаре убирает
+        // фаза pull.
+        let task = self.owned_task(profile, task_id).await?;
+        if task.is_none() {
             tracing::warn!(
                 tg_user_id = profile.tg_user_id,
                 %task_id,
@@ -340,6 +351,12 @@ impl Dispatcher {
         self.api
             .answer_callback_query(callback_id, Some("Задача удалена"), false)
             .await?;
+        // P5-T5c: задача могла иметь событие в календаре. Фаза pull синхронизации
+        // убирает «сирот»: как только задача ушла каскадом, её удалённое событие
+        // с маркером находим в листинге и удаляем. Триггер — тот же, что у
+        // голосового подтверждения; проверять срок незачем: прогон сам решает,
+        // что удалять.
+        sync::enqueue_sync_logged(&self.pool, profile.id, Some(task_id)).await;
         self.repaint_list(chat_id, position, profile).await
     }
 
