@@ -1305,6 +1305,24 @@ async fn body_rejections_use_common_error_wrapper() -> Result<(), Box<dyn Error>
         response.text().await?
     );
 
+    // 3c. Multipart-маршрут под тем же контрактом: `POST /api/v1/voice`
+    //     с чужим `Content-Type` и с `multipart/form-data` без boundary —
+    //     раньше клиент получал текст axum «Invalid `boundary` …» и статус 400.
+    for content_type in ["application/json", "multipart/form-data"] {
+        let response = raw(&app, Method::POST, "/api/v1/voice", &auth, content_type, "").await?;
+        assert_eq!(
+            response.status(),
+            StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            "voice с Content-Type: {content_type} обязан отдавать 415"
+        );
+        let body: Value = response.json().await?;
+        assert_eq!(
+            error_of(&body).0,
+            "unsupported_media_type",
+            "тело voice-отказа: {body}"
+        );
+    }
+
     // 4. Тот же контракт на другом маршруте с телом (PUT /api/v1/me).
     let response = raw(
         &app,
