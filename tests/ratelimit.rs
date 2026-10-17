@@ -13,7 +13,9 @@
 //!
 //! Субъекты лимита в испытаниях уникальны (адрес клиента из UUID, свой uid для
 //! пути с `AuthUser`), чтобы прогоны не влияли друг на друга: ключи в Redis
-//! живут до конца окна.
+//! живут до конца окна. Чтобы уникальный адрес вообще попал в субъект, пир
+//! испытаний (loopback) объявлен доверенным прокси — иначе заголовок
+//! `X-Forwarded-For` не учитывается и субъект считается по адресу соединения.
 
 use std::error::Error;
 use std::net::SocketAddr;
@@ -61,6 +63,11 @@ fn config(redis_url: &str) -> Config {
         UNUSED_PG,
         "--redis-url",
         redis_url,
+        // Пир испытаний — loopback. Без доверия ему заголовок X-Forwarded-For
+        // игнорируется (карта доверенных прокси), и все испытания схлопываются
+        // в один субъект лимита: уникальный адрес из `unique_ip()` не доходит.
+        "--trusted-proxy-cidrs",
+        "127.0.0.1/32",
     ])
 }
 
@@ -171,7 +178,11 @@ async fn spawn(state: AppState) -> Result<SocketAddr, Box<dyn Error>> {
     let addr = listener.local_addr()?;
     let app = app(state);
     tokio::spawn(async move {
-        if let Err(err) = axum::serve(listener, app).await {
+        // `ConnectInfo` обязателен: без него middleware лимита не видит адрес
+        // соединения (в проде сервер поднимается так же) и субъект вырождается
+        // в `anon:unknown` для всех запросов.
+        let service = app.into_make_service_with_connect_info::<SocketAddr>();
+        if let Err(err) = axum::serve(listener, service).await {
             eprintln!("сервер остановлен: {err}");
         }
     });

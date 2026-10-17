@@ -51,6 +51,7 @@ use crate::reminders;
 use crate::storage::{ObjectStore, StorageError};
 use crate::tasks::domain::{NewTask, TaskStatus};
 use crate::tasks::repo as tasks_repo;
+use crate::users::repo as users_repo;
 use crate::voice::extract::{DateParser, ExtractProviderKind, LlmExtractor, from_transcript};
 use crate::voice::stt::{SttProvider, transcribe_with_retry};
 
@@ -60,8 +61,13 @@ pub const PENDING_TTL_MINUTES: i64 = 30;
 /// Сколько раз пользователь может править формулировку автоматически.
 pub const MAX_EDIT_ATTEMPTS: i32 = 2;
 
-/// Сдвиг таймзоны по умолчанию (MSK) — как в P4-T4: время из фразы местное.
-pub const DEFAULT_TZ_OFFSET_MINUTES: i32 = 180;
+/// Сдвиг таймзоны по умолчанию (MSK, +180) — как в P4-T4: время из фразы
+/// местное. Берётся, когда у пользователя настройка не задана (P4-T4b).
+///
+/// Определение живёт рядом с парсером (`dates.rs`) — там же, где значение
+/// читается; здесь переизлучается, чтобы имя осталось доступным у пайплайна
+/// подтверждений.
+pub use crate::voice::extract::dates::DEFAULT_TZ_OFFSET_MINUTES;
 
 /// `chat_type` строки pending: подтверждение из личного чата с ботом.
 pub const CHAT_TYPE_PRIVATE: &str = "private";
@@ -563,7 +569,9 @@ pub async fn apply_edit(
         return Ok(EditOutcome::AttemptsExhausted);
     }
 
-    let extraction = extract_fields(config, phrase).await;
+    // P4-T4b: срок пересчитывается по таймзоне владельца подтверждения.
+    let tz_offset_minutes = user_tz_offset_minutes(pool, user_id).await;
+    let extraction = extract_fields(config, phrase, tz_offset_minutes).await;
     let transcript = phrase.trim();
     let fields = json!({
         "transcript": transcript,
@@ -646,11 +654,15 @@ fn task_from_payload(payload: &Value) -> Result<NewTask, AppError> {
 }
 
 /// Извлечь поля задачи из фразы: LLM при `EXTRACT_PROVIDER=llm`, иначе деградация.
-async fn extract_fields(config: &Config, phrase: &str) -> crate::voice::extract::Extraction {
-    let parser = DateParser {
-        now: Utc::now(),
-        tz_offset_minutes: DEFAULT_TZ_OFFSET_MINUTES,
-    };
+///
+/// `tz_offset_minutes` — сдвиг таймзоны пользователя (P4-T4b): по нему парсер
+/// считает местное время фразы. Значение готовит [`user_tz_offset_minutes`].
+async fn extract_fields(
+    config: &Config,
+    phrase: &str,
+    tz_offset_minutes: i32,
+) -> crate::voice::extract::Extraction {
+    let parser = DateParser::new(Utc::now(), tz_offset_minutes);
     match config.extract_provider {
         ExtractProviderKind::Llm => {
             LlmExtractor::from_config(config)
@@ -658,6 +670,23 @@ async fn extract_fields(config: &Config, phrase: &str) -> crate::voice::extract:
                 .await
         }
         ExtractProviderKind::Disabled => from_transcript(phrase),
+    }
+}
+
+/// Сдвиг таймзоны пользователя для парсера сроков (P4-T4b).
+///
+/// Значение — из настроек (`users.tz_offset_minutes`); настройка не задана
+/// (строки нет) или не читается — [`DEFAULT_TZ_OFFSET_MINUTES`] (MSK). Сбой
+/// чтения не отменяет разбор фразы: срок важнее точности сдвига, а сам сбой
+/// виден в журнале.
+async fn user_tz_offset_minutes(pool: &PgPool, user_id: Uuid) -> i32 {
+    match users_repo::get_tz_offset_minutes(pool, user_id).await {
+        Ok(Some(offset)) => offset,
+        Ok(None) => DEFAULT_TZ_OFFSET_MINUTES,
+        Err(err) => {
+            tracing::warn!(error = %err, "сдвиг таймзоны пользователя не прочитан — дефолт");
+            DEFAULT_TZ_OFFSET_MINUTES
+        }
     }
 }
 
@@ -794,7 +823,8 @@ pub async fn run_voice_job(
         return Err(JobError::permanent("STT вернул пустой транскрипт"));
     }
 
-    let extraction = extract_fields(config, &transcript.text).await;
+    let tz_offset_minutes = user_tz_offset_minutes(pool, upload.user_id).await;
+    let extraction = extract_fields(config, &transcript.text, tz_offset_minutes).await;
     let mut pending_payload = pending_payload(&transcript.text, &extraction);
     // Связь подтверждения с загрузкой и задачей разбора: по ней Mini App
     // находит живое подтверждение по `GET /api/v1/voice/jobs/{job_id}` (шаг 4).
