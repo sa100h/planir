@@ -1193,3 +1193,148 @@ async fn delete_removes_task_once() -> Result<(), Box<dyn Error>> {
     assert_denied(response, StatusCode::NOT_FOUND, "not_found").await?;
     Ok(())
 }
+
+/// P2-T2c · отказы разбора тела идут через общую обёртку `{"error":{...}}`,
+/// а не текстом axum: невалидный JSON → 400, схема (нет `title`) → 422,
+/// чужой `Content-Type` → 415. Проверяются два маршрута с телом (задачи и
+/// профиль) — обёртка общая, а не в одном обработчике.
+#[tokio::test]
+async fn body_rejections_use_common_error_wrapper() -> Result<(), Box<dyn Error>> {
+    let Some(app) = live_app().await? else {
+        return Ok(());
+    };
+    let uid = unique_uid();
+    app.consented_user(uid).await?;
+    let auth = app.init_data(uid)?;
+
+    /// Сырое тело: `Harness::call` всегда шлёт валидный JSON, а отказы разбора
+    /// нужно предъявить серверу как есть.
+    async fn raw(
+        app: &Harness,
+        method: Method,
+        path: &str,
+        auth: &str,
+        content_type: &str,
+        body: &'static str,
+    ) -> Result<reqwest::Response, Box<dyn Error>> {
+        Ok(app
+            .client
+            .request(method, app.url(path))
+            .header(INIT_DATA_HEADER, auth)
+            .header("content-type", content_type)
+            .body(body)
+            .send()
+            .await?)
+    }
+
+    // 1. Невалидный JSON → 400 `malformed_body`.
+    let response = raw(
+        &app,
+        Method::POST,
+        "/api/v1/tasks",
+        &auth,
+        "application/json",
+        "{\"title\": ",
+    )
+    .await?;
+    assert_eq!(
+        response.status(),
+        StatusCode::BAD_REQUEST,
+        "сломанный JSON обязан давать 400"
+    );
+    let body: Value = response.json().await?;
+    let (code, _) = error_of(&body);
+    assert_eq!(code, "malformed_body", "тело: {body}");
+    assert!(
+        body["error"]["message"]
+            .as_str()
+            .is_some_and(|m| !m.is_empty()),
+        "в общей обёртке обязано быть message: {body}"
+    );
+
+    // 2. Схема не сошлась (нет title) → 422 `bad_request`.
+    let response = app
+        .call(
+            Method::POST,
+            "/api/v1/tasks",
+            uid,
+            Some(json!({ "status": "todo" })),
+        )
+        .await?;
+    assert_eq!(
+        response.status(),
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "отсутствующее поле обязано давать 422"
+    );
+    let body: Value = response.json().await?;
+    assert_eq!(error_of(&body).0, "bad_request", "тело: {body}");
+
+    // 3. Чужой Content-Type → 415 `unsupported_media_type`.
+    let response = raw(
+        &app,
+        Method::POST,
+        "/api/v1/tasks",
+        &auth,
+        "text/plain",
+        "{\"title\": \"через текст\"}",
+    )
+    .await?;
+    assert_eq!(
+        response.status(),
+        StatusCode::UNSUPPORTED_MEDIA_TYPE,
+        "чужой Content-Type обязан давать 415"
+    );
+    let body: Value = response.json().await?;
+    assert_eq!(error_of(&body).0, "unsupported_media_type", "тело: {body}");
+
+    // 3b. Положительный контроль: `Content-Type` с параметром — не отказ,
+    //     валидное тело по-прежнему создаёт задачу (201).
+    let response = raw(
+        &app,
+        Method::POST,
+        "/api/v1/tasks",
+        &auth,
+        "application/json; charset=utf-8",
+        "{\"title\": \"Задача через charset\"}",
+    )
+    .await?;
+    assert_eq!(
+        response.status(),
+        StatusCode::CREATED,
+        "application/json с charset обязан проходить: {}",
+        response.text().await?
+    );
+
+    // 3c. Multipart-маршрут под тем же контрактом: `POST /api/v1/voice`
+    //     с чужим `Content-Type` и с `multipart/form-data` без boundary —
+    //     раньше клиент получал текст axum «Invalid `boundary` …» и статус 400.
+    for content_type in ["application/json", "multipart/form-data"] {
+        let response = raw(&app, Method::POST, "/api/v1/voice", &auth, content_type, "").await?;
+        assert_eq!(
+            response.status(),
+            StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            "voice с Content-Type: {content_type} обязан отдавать 415"
+        );
+        let body: Value = response.json().await?;
+        assert_eq!(
+            error_of(&body).0,
+            "unsupported_media_type",
+            "тело voice-отказа: {body}"
+        );
+    }
+
+    // 4. Тот же контракт на другом маршруте с телом (PUT /api/v1/me).
+    let response = raw(
+        &app,
+        Method::PUT,
+        "/api/v1/me",
+        &auth,
+        "application/json",
+        "{} trailing",
+    )
+    .await?;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    let body: Value = response.json().await?;
+    assert_eq!(error_of(&body).0, "malformed_body", "тело: {body}");
+    Ok(())
+}
