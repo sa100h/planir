@@ -149,7 +149,8 @@ pub struct TaskFilter {
     pub priority: Option<i32>,
     /// Теги: достаточно пересечения списков (PostgreSQL `&&`).
     pub tags: Vec<String>,
-    /// Подстрока по заголовку и описанию, без учёта регистра.
+    /// Полнотекстовый запрос по заголовку и описанию (морфология русского,
+    /// семантика AND по словам; поиск подстроки больше не выполняется).
     pub q: Option<String>,
     /// Размер страницы: клампится в `1..=`[`MAX_LIST_LIMIT`].
     pub limit: i64,
@@ -215,9 +216,8 @@ pub async fn list(
            AND ($4::timestamptz IS NULL OR due_at <= $4) \
            AND ($5::int IS NULL OR priority = $5) \
            AND ($6::text[] IS NULL OR tags && $6) \
-           AND ($7::text IS NULL \
-                OR position(lower($7) in lower(title)) > 0 \
-                OR position(lower($7) in lower(coalesce(description, ''))) > 0) \
+           AND ($7::text IS NULL
+                OR search @@ websearch_to_tsquery('russian', $7))
            AND ($8::int IS NULL \
                 OR (array_position(ARRAY['backlog','todo','doing','done','canceled'], status), \
                     COALESCE(due_at, 'infinity'::timestamptz), priority, created_at, id) \
