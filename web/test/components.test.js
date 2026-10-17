@@ -172,6 +172,19 @@ function byAttrAll(root, name, value) {
   return out;
 }
 
+/** Найти первый узл с данным тегом (любой вложенности). */
+function byTag(root, tag) {
+  const walk = (node) => {
+    if (node.tag === tag) return node;
+    for (const child of node.childNodes) {
+      const found = walk(child);
+      if (found) return found;
+    }
+    return null;
+  };
+  return walk(root);
+}
+
 /** Нажать кнопку (реально вызывает её handler 'click'). */
 function click(node) {
   for (const handler of node.listeners.get('click') ?? []) handler({});
@@ -206,7 +219,7 @@ test('emptyBlock: заголовок, подсказка и кнопка дей�
   assert.equal(block.className, 'state state-empty');
   assert.equal(byClass(block, 'state-title').textContent, 'Задач пока нет');
   assert.equal(byClass(block, 'state-hint').textContent, 'Создайте первую');
-  assert.equal(byClass(block, 'button').textContent, 'Добавить');
+  assert.equal(byTag(block, 'button').textContent, 'Добавить');
 });
 
 test('emptyBlock: без подсказки — только заголовок и действие', () => {
@@ -281,8 +294,8 @@ test('createTaskItem: текст, статус, приоритет, теги', (
   assert.match(text, /#дом/);
   assert.match(text, /#магазин/);
   assert.match(item.className, /task-item\b/);
-  assert.match(item.className, /chip-status chip-todo/);
-  assert.match(item.className, /chip-priority chip-priority-0/);
+  assert.match(byClass(item, 'chip-status').className, /chip-status chip-todo/);
+  assert.match(byClass(item, 'chip-priority').className, /chip-priority chip-priority-0/);
 });
 
 test('createTaskItem: без срока — «без срока» и пустой класс даты', () => {
