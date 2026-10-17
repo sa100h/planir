@@ -26,8 +26,10 @@
 //!   которой пока нет — сейчас субъектом стал бы `anon:{ip}`, то есть квота
 //!   считалась бы на прокси, а не на пользователя. Подключение — вместе с
 //!   групповой валидацией `initData` (P3-T2/P4-T2);
-//! - задачи на календарь (`calendar.sync`) при удалении не ставим: очереди
-//!   jobs (P4-T1) и календаря (P5) ещё нет.
+//! - задачи со участьем в календаре: `POST`, `PUT`, `PATCH /status` и `DELETE`
+//!   при наличии срока ставят задачу `calendar.sync` (P5-T5c) — тот же триггер,
+//!   что у голосового подтверждения (voice/confirm.rs). Тригер дебаунсится
+//!   (3 за 5 мин → 1 job) и без активного подключения ничего не ставит.
 
 use axum::Json;
 use axum::Router;
@@ -38,6 +40,7 @@ use chrono::Utc;
 use uuid::Uuid;
 
 use crate::auth::AuthUser;
+use crate::calendar::sync;
 use crate::error::AppError;
 use crate::http::dto::task::{
     CreateTaskRequest, StatusChangeRequest, TaskListQuery, TaskListResponse, UpdateTaskRequest,
