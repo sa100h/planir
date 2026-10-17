@@ -167,3 +167,199 @@ test('отказы 401/403/409/422 пробрасываются ApiError со с
     );
   }
 });
+
+// --- Сетевой сбой, 429, 403 с consent, не-JSON, 204, onUnauthorized, upload, PATCH, ApiError ---
+
+test('сетевой сбой: fetch бросает → ApiError status 0 code network_error', async () => {
+  const fetchImpl = async () => {
+    throw new Error('ECONNRESET');
+  };
+  const client = createApiClient({ fetchImpl });
+  await assert.rejects(
+    () => client.getMe(),
+    (err) => {
+      assert.ok(err instanceof ApiError);
+      assert.equal(err.status, 0);
+      assert.equal(err.code, 'network_error');
+      assert.equal(err.needsReauth, false);
+      return true;
+    },
+  );
+});
+
+test('сетевой сбой: AbortError → код timeout, не network_error', async () => {
+  const fetchImpl = async () => {
+    const err = new Error('aborted');
+    err.name = 'AbortError';
+    throw err;
+  };
+  const client = createApiClient({ fetchImpl });
+  await assert.rejects(
+    () => client.getMe(),
+    (err) => {
+      assert.equal(err.code, 'timeout');
+      return true;
+    },
+  );
+});
+
+test('429: Retry-After в заголовке → isRateLimited и retryAfter из числа', async () => {
+  const fetchImpl = async () => ({
+    ok: false,
+    status: 429,
+    statusText: '',
+    headers: { get: (h) => (h === 'retry-after' ? '30' : null) },
+    async text() {
+      return '';
+    },
+    async json() {
+      return { error: { code: 'rate_limited' } };
+    },
+  });
+  const client = createApiClient({ fetchImpl });
+  await assert.rejects(
+    () => client.getMe(),
+    (err) => {
+      assert.ok(err instanceof ApiError);
+      assert.equal(err.isRateLimited, true);
+      assert.equal(err.retryAfter, 30);
+      return true;
+    },
+  );
+});
+
+test('403: consentUrl пробрасывается в needsConsent', async () => {
+  const fetchImpl = async () => ({
+    ok: false,
+    status: 403,
+    statusText: '',
+    headers: { get: () => null },
+    async text() {
+      return JSON.stringify({ error: { code: 'consent_required', message: 'Нужно согласие', consentUrl: '/privacy' } });
+    },
+    async json() {
+      return { error: { code: 'consent_required', message: 'Нужно согласие', consentUrl: '/privacy' } };
+    },
+  });
+  const client = createApiClient({ fetchImpl });
+  await assert.rejects(
+    () => client.getMe(),
+    (err) => {
+      assert.ok(err instanceof ApiError);
+      assert.equal(err.needsConsent, true);
+      assert.equal(err.consentUrl, '/privacy');
+      return true;
+    },
+  );
+});
+
+test('успех с не-JSON телом → ApiError invalid_json', async () => {
+  const fetchImpl = async () => ({
+    ok: true,
+    status: 200,
+    statusText: 'OK',
+    headers: { get: () => null },
+    async text() {
+      return 'not-json{{';
+    },
+    async json() {
+      throw new Error('parse');
+    },
+  });
+  const client = createApiClient({ fetchImpl });
+  await assert.rejects(
+    () => client.getMe(),
+    (err) => {
+      assert.equal(err.code, 'invalid_json');
+      return true;
+    },
+  );
+});
+
+test('204: пустое тело → null', async () => {
+  const fetchImpl = async () => ({
+    ok: true,
+    status: 204,
+    statusText: 'No Content',
+    headers: { get: () => null },
+    async text() {
+      return '';
+    },
+    async json() {
+      return {};
+    },
+  });
+  const client = createApiClient({ fetchImpl });
+  assert.equal(await client.deleteMe(), null);
+});
+
+test('content-length: 0 → null', async () => {
+  const fetchImpl = async () => ({
+    ok: true,
+    status: 200,
+    statusText: 'OK',
+    headers: { get: (h) => (h === 'content-length' ? '0' : null) },
+    async text() {
+      return '';
+    },
+    async json() {
+      return {};
+    },
+  });
+  const client = createApiClient({ fetchImpl });
+  assert.equal(await client.getMe(), null);
+});
+
+test('401: onUnauthorized вызывается один раз, но запрос не повторяется', async () => {
+  let calls = 0;
+  const fetchImpl = async () => ({
+    ok: false,
+    status: 401,
+    statusText: '',
+    headers: { get: () => null },
+    async text() {
+      return '';
+    },
+    async json() {
+      return { error: { code: 'unauthorized' } };
+    },
+  });
+  const onUnauthorized = () => {
+    calls += 1;
+  };
+  const client = createApiClient({ fetchImpl, onUnauthorized });
+  await assert.rejects(() => client.getMe());
+  assert.equal(calls, 1);
+});
+
+test('upload: тело — FormData, без content-type вручную (boundary ставит браузер)', async () => {
+  const { calls, fetchImpl } = mockFetch(() => okResponse());
+  const client = createApiClient({ fetchImpl });
+  const fakeForm = { __isForm: true };
+  await client.upload('/voice', fakeForm);
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].init.method, 'POST');
+  assert.equal(calls[0].init.body, fakeForm);
+  assert.ok(!('content-type' in calls[0].init.headers), 'content-type не ставим руками');
+});
+
+test('patch: метод PATCH уходит как есть, тело — JSON', async () => {
+  const { calls, fetchImpl } = mockFetch(() => okResponse());
+  const client = createApiClient({ fetchImpl });
+  await client.patch('/me', { notifyEnabled: false });
+  assert.equal(calls[0].init.method, 'PATCH');
+  assert.deepEqual(JSON.parse(calls[0].init.body), { notifyEnabled: false });
+});
+
+test('ApiError: геттеры по коду ответа и userMessage по фоллбеку', () => {
+  const mk = (status) => new ApiError({ status, code: `http_${status}`, message: '' });
+  assert.equal(mk(401).needsReauth, true);
+  assert.equal(mk(403).needsConsent, true);
+  assert.equal(mk(429).isRateLimited, true);
+  assert.equal(mk(422).isValidation, true);
+  assert.equal(mk(503).isServerFault, true);
+  assert.equal(mk(200).isServerFault, false);
+  // userMessage: при пустом сообщении — разбор по коду/состоянию.
+  assert.equal(mk(401).userMessage, 'Сессия Mini App недействительна: откройте приложение заново.');
+  assert.equal(mk(0).userMessage, 'Сервер недоступен: проверьте соединение.');
+});
