@@ -310,26 +310,33 @@ test('content-length: 0 → null', async () => {
   assert.equal(await client.getMe(), null);
 });
 
-test('401: onUnauthorized вызывается один раз, но запрос не повторяется', async () => {
+test('401: onUnauthorized вызывается один раз, и запрос НЕ повторяется', async () => {
+  // Находка 9 ревью t_af17e8b3: имя пробы обещало «запрос не повторяется»,
+  // а считались только вызовы onUnauthorized — повтор fetch не проверялся.
   let calls = 0;
-  const fetchImpl = async () => ({
-    ok: false,
-    status: 401,
-    statusText: '',
-    headers: { get: () => null },
-    async text() {
-      return '';
-    },
-    async json() {
-      return { error: { code: 'unauthorized' } };
-    },
-  });
+  let fetches = 0;
+  const fetchImpl = async () => {
+    fetches += 1;
+    return {
+      ok: false,
+      status: 401,
+      statusText: '',
+      headers: { get: () => null },
+      async text() {
+        return '';
+      },
+      async json() {
+        return { error: { code: 'unauthorized' } };
+      },
+    };
+  };
   const onUnauthorized = () => {
     calls += 1;
   };
   const client = createApiClient({ fetchImpl, onUnauthorized });
   await assert.rejects(() => client.getMe());
-  assert.equal(calls, 1);
+  assert.equal(calls, 1, 'onUnauthorized — ровно один раз');
+  assert.equal(fetches, 1, 'повтора запроса нет: fetch вызван один раз');
 });
 
 test('upload: тело — FormData, без content-type вручную (boundary ставит браузер)', async () => {

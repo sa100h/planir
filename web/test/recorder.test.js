@@ -56,6 +56,22 @@ test('microphoneErrorText: NotFoundError — микрофон не найден'
   );
 });
 
+test('microphoneErrorText: OverconstrainedError — та же ветка «микрофон не найден»', () => {
+  // Находка 6 ревью t_af17e8b3: ветка с двумя именами (NotFoundError |
+  // OverconstrainedError) проверялась только первым именем.
+  assert.equal(
+    microphoneErrorText({ name: 'OverconstrainedError' }),
+    'Микрофон не найден: запишите голосовое прямо в чате с ботом.',
+  );
+});
+
+test('microphoneErrorText: NotReadableError — микрофон занят другим приложением', () => {
+  assert.equal(
+    microphoneErrorText({ name: 'NotReadableError' }),
+    'Микрофон занят другим приложением. Закройте его и попробуйте снова.',
+  );
+});
+
 test('microphoneErrorText: UnknownError — общий текст без обрыва', () => {
   assert.equal(
     microphoneErrorText({ name: 'UnknownError' }),
@@ -72,6 +88,8 @@ test('microphoneErrorText: без поля name — общий текст', () =
 
 // --- константы ------------------------------------------------------------
 
-test('MAX_DURATION_SECS = 15 минут', () => {
-  assert.equal(MAX_DURATION_SECS, 15 * 60);
+test('MAX_DURATION_SECS = 900 с (литерал, а не выражение из кода)', () => {
+  // Находка 8 ревью t_af17e8b3: `15 * 60` повторяло выражение модуля, поэтому
+  // проба ловила только совпадение формулировки. Предел пишем числом.
+  assert.equal(MAX_DURATION_SECS, 900);
 });

@@ -342,6 +342,18 @@ test('createTaskItem: unknown status/priority показывают исходн�
 
 // --- nav.js: навигация --------------------------------------------------------
 
+test('TABS: состав, порядок и подписи закреплены литералами', () => {
+  // Находка 5 ревью t_af17e8b3: прежде состав брался из самого `TABS`, поэтому
+  // удаление или переименование раздела прогон не ломало.
+  assert.deepEqual(TABS, [
+    { id: 'backlog', label: 'Задачи' },
+    { id: 'create', label: 'Создать' },
+    { id: 'voice', label: 'Голос' },
+    { id: 'settings', label: 'Настройки' },
+    { id: 'calendar', label: 'Календарь' },
+  ]);
+});
+
 test('createTabBar: все разделы present с подписями', () => {
   const bar = createTabBar({ active: 'backlog', onSelect: () => {} });
   assert.equal(bar.tag, 'nav');
