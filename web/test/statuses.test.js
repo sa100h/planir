@@ -79,3 +79,25 @@ test('priorityLabel: известные приоритеты по подписи
   assert.equal(priorityLabel(3), PRIORITY_LABELS[3]);
   assert.equal(priorityLabel(7), 'приоритет 7');
 });
+
+// Находка 5 ревью t_af17e8b3: эти две пробы держат подписи литералами.
+// Раньше ожидания брались из тех же таблиц модуля, поэтому порча содержимого
+// (`STATUS_LABELS.doing = 'мусор'`) не ломала прогон — проба молчала.
+test('STATUS_LABELS: подписи закреплены литералами', () => {
+  assert.deepEqual(STATUS_LABELS, {
+    backlog: 'Беклог',
+    todo: 'К выполнению',
+    doing: 'В работе',
+    done: 'Выполнено',
+    canceled: 'Отменено',
+  });
+});
+
+test('PRIORITY_LABELS: подписи закреплены литералами', () => {
+  assert.deepEqual(PRIORITY_LABELS, {
+    0: 'срочный',
+    1: 'обычный',
+    2: 'ниже обычного',
+    3: 'низкий',
+  });
+});
