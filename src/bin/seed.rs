@@ -45,6 +45,10 @@ struct SeedArgs {
     /// Не печатать план основного запроса.
     #[arg(long)]
     no_explain: bool,
+    /// Поисковый запрос для плана: непустое значение печатает план с
+    /// полнотекстовым предикатом (`--q хлеб`), пустое — план без поиска.
+    #[arg(long)]
+    q: Option<String>,
 }
 
 #[tokio::main]
@@ -86,7 +90,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
     println!("задач у сидированных пользователей: {total}");
 
     if !args.no_explain {
-        explain_list(&pool, -1).await?;
+        explain_list(&pool, -1, args.q.as_deref()).await?;
     }
     Ok(())
 }
@@ -135,8 +139,15 @@ async fn seed_tasks(pool: &PgPool, users: i64, per_user: i64) -> Result<u64, sql
 ///
 /// Печатается `EXPLAIN (ANALYZE, BUFFERS)` — то есть план, время и реальные
 /// чтения страниц. Bind-параметры те же, что передаёт `tasks::repo::list`
-/// (`limit` = 50, фильтры пустые).
-async fn explain_list(pool: &PgPool, tg_user_id: i64) -> Result<(), Box<dyn Error>> {
+/// (`limit` = 50, остальные фильтры пустые). `q` — необязательный поисковый
+/// запрос: с ним в плане появляется полнотекстовый предикат и GIN-индекс
+/// (`Bitmap Index Scan on tasks_search_fts`), без него (`q = NULL`) поиска в
+/// плане нет вовсе — ветка `$7::text IS NULL` сворачивается в `TRUE`.
+async fn explain_list(
+    pool: &PgPool,
+    tg_user_id: i64,
+    q: Option<&str>,
+) -> Result<(), Box<dyn Error>> {
     let user_id: Uuid = sqlx::query_scalar("SELECT id FROM users WHERE tg_user_id = $1")
         .bind(tg_user_id)
         .fetch_one(pool)
@@ -169,7 +180,7 @@ async fn explain_list(pool: &PgPool, tg_user_id: i64) -> Result<(), Box<dyn Erro
     .bind(None::<chrono::DateTime<chrono::Utc>>)
     .bind(None::<i32>)
     .bind(None::<Vec<String>>)
-    .bind(None::<&str>)
+    .bind(q)
     .bind(None::<i32>)
     .bind(None::<chrono::DateTime<chrono::Utc>>)
     .bind(None::<i32>)

@@ -176,7 +176,7 @@ pub struct TaskListQuery {
     pub priority: Option<String>,
     /// Теги через запятую.
     pub tags: Option<String>,
-    /// Подстрока по заголовку и описанию.
+    /// Полнотекстовый запрос по заголовку и описанию (морфология русского).
     pub q: Option<String>,
     /// Размер страницы (1..=100).
     pub limit: Option<String>,
@@ -273,7 +273,7 @@ impl TaskListQuery {
                 insert_error(
                     &mut errors,
                     "q",
-                    format!("подстрока длиннее {MAX_QUERY_LEN} символов"),
+                    format!("поисковый запрос длиннее {MAX_QUERY_LEN} символов"),
                 );
             } else {
                 filter.q = Some(raw.to_owned());
