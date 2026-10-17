@@ -634,6 +634,94 @@ async fn list_filters_select_expected_tasks() -> Result<(), Box<dyn Error>> {
 }
 
 #[tokio::test]
+async fn list_search_uses_full_text_and_morphology() -> Result<(), Box<dyn Error>> {
+    let Some(app) = live_app().await? else {
+        return Ok(());
+    };
+    let uid = unique_uid();
+    app.consented_user(uid).await?;
+
+    let bank = app
+        .create(
+            uid,
+            "Позвонить в банк",
+            json!({ "description": "не забыть документы" }),
+        )
+        .await?;
+    let home = app
+        .create(
+            uid,
+            "Купить хлеб",
+            json!({ "description": "забыть молоко" }),
+        )
+        .await?;
+    let trip = app
+        .create(
+            uid,
+            "Собрать рюкзак",
+            json!({ "description": "проверить билеты" }),
+        )
+        .await?;
+
+    let ids = |page: &Value| -> Vec<String> {
+        page["tasks"]
+            .as_array()
+            .map(|tasks| {
+                tasks
+                    .iter()
+                    .map(|task| task["id"].as_str().unwrap_or_default().to_owned())
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+
+    // Морфология: «Позвонил» ( прош. время) находит «Позвонить» (инфинитив).
+    let page = app.page(uid, "q=Позвонил").await?;
+    assert_eq!(
+        ids(&page),
+        vec![bank["id"].as_str().unwrap_or_default()],
+        "морфология: форма слова ищет по корню в заголовке и описании"
+    );
+
+    // Поиск по описанию, а не только по заголовку.
+    let page = app.page(uid, "q=молоко").await?;
+    assert_eq!(
+        ids(&page),
+        vec![home["id"].as_str().unwrap_or_default()],
+        "поиск идёт и по описанию"
+    );
+
+    // websearch-семантика: несколько слов через пробел = OR.
+    let page = app.page(uid, "q=хлеб билеты").await?;
+    let mut found = ids(&page);
+    found.sort();
+    let mut expected = vec![
+        home["id"].as_str().unwrap_or_default().to_owned(),
+        trip["id"].as_str().unwrap_or_default().to_owned(),
+    ];
+    expected.sort();
+    assert_eq!(found, expected, "несколько слов = OR (websearch)");
+
+    // Пустой q — все задачи пользователя, порядок сортировки не меняется.
+    let page = app.page(uid, "").await?;
+    let mut found = ids(&page);
+    found.sort();
+    let mut expected = vec![
+        bank["id"].as_str().unwrap_or_default().to_owned(),
+        home["id"].as_str().unwrap_or_default().to_owned(),
+        trip["id"].as_str().unwrap_or_default().to_owned(),
+    ];
+    expected.sort();
+    assert_eq!(found, expected, "пустой q возвращает все задачи");
+
+    // Нет совпадений — пустой список, не ошибка.
+    let page = app.page(uid, "q=несуществующее_слово").await?;
+    assert_eq!(ids(&page).len(), 0, "нет совпадений — пустой список");
+
+    Ok(())
+}
+
+#[tokio::test]
 async fn list_pagination_walks_all_pages_without_duplicates() -> Result<(), Box<dyn Error>> {
     let Some(app) = live_app().await? else {
         return Ok(());
