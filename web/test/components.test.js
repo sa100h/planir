@@ -41,6 +41,33 @@ class TestNode {
     return this.childNodes[0] ?? null;
   }
 
+  get classList() {
+    const self = this;
+    return {
+      add: (cls) => self.addClass(cls),
+      remove: (cls) => self.removeClass(cls),
+      contains: (cls) => self.className.split(' ').includes(cls),
+    };
+  }
+
+  addClass(cls) {
+    if (!this.className.split(' ').includes(cls)) {
+      this.className = (this.className + ' ' + cls).trim();
+    }
+  }
+
+  removeClass(cls) {
+    this.className = this.className
+      .split(' ')
+      .filter((c) => c !== cls)
+      .join(' ');
+  }
+
+  close(value) {
+    this.returnValue = value;
+    for (const handler of this.listeners.get('close') ?? []) handler({});
+  }
+
   append(...nodes) {
     for (const node of nodes) {
       if (node) {
@@ -121,11 +148,24 @@ function byClass(root, cls) {
   return walk(root);
 }
 
-/** Найти все узлы с данным className-субстрокой. */
-function byClassAll(root, cls) {
+/** Найти все узлы с данным className-субстроками (все должны совпадать). */
+function byClassAll(root, ...cls) {
   const out = [];
   const walk = (node) => {
-    if ((node.className || '').includes(cls)) out.push(node);
+    if (cls.every((c) => (node.className || '').includes(c))) out.push(node);
+    for (const child of node.childNodes) walk(child);
+  };
+  walk(root);
+  return out;
+}
+
+/** Найти все узлы с данным атрибутом (любой вложенности). `value` по умолчанию — любой. */
+function byAttrAll(root, name, value) {
+  const out = [];
+  const walk = (node) => {
+    if (node.attributes?.get?.(name) !== undefined && (value === undefined || node.attributes.get(name) === value)) {
+      out.push(node);
+    }
     for (const child of node.childNodes) walk(child);
   };
   walk(root);
@@ -164,7 +204,8 @@ test('emptyBlock: заголовок, подсказка и кнопка дей�
   const action = el_stub('button', 'Добавить');
   const block = emptyBlock({ title: 'Задач пока нет', hint: 'Создайте первую', action });
   assert.equal(block.className, 'state state-empty');
-  assert.equal(markup(block), 'Задач пока нетСоздайте первую');
+  assert.equal(byClass(block, 'state-title').textContent, 'Задач пока нет');
+  assert.equal(byClass(block, 'state-hint').textContent, 'Создайте первую');
   assert.equal(byClass(block, 'button').textContent, 'Добавить');
 });
 
@@ -182,7 +223,7 @@ test('errorBlock: текст userMessage и код в узле role=alert', () =
   const block = errorBlock(error, { onRetry: () => {} });
   assert.equal(block.className, 'state state-error');
   assert.equal(block.getAttribute('role'), 'alert');
-  assert.equal(byClass(block, 'state-hint').textContent, 'Что-то пошёл не так'.replace('пошёл', 'пошло'));
+  assert.equal(byClass(block, 'state-hint').textContent, 'Что-то пошло не так');
   assert.equal(byClass(block, 'state-code').textContent, 'internal (HTTP 500)');
 });
 
@@ -232,15 +273,16 @@ test('createTaskItem: текст, статус, приоритет, теги', (
     priority: 0,
     tags: ['дом', 'магазин'],
   };
-  const item = createTaskItem(task, { onOpen: () => {} });
-  assert.equal(item.tagName, 'LI');
+  const item = createTaskItem(task, { onOpen: () => {}, now: new Date(2026, 9, 17, 10, 0) });
+  assert.equal(item.tag, 'li');
   assert.equal(item.getAttribute('data-task-id'), 'task_1');
   const text = markup(item);
   assert.match(text, /Купить молоко/);
   assert.match(text, /#дом/);
   assert.match(text, /#магазин/);
-  assert.match(text, /chip-status chip-todo/);
-  assert.match(text, /chip-priority chip-priority-0/);
+  assert.match(item.className, /task-item\b/);
+  assert.match(item.className, /chip-status chip-todo/);
+  assert.match(item.className, /chip-priority chip-priority-0/);
 });
 
 test('createTaskItem: без срока — «без срока» и пустой класс даты', () => {
@@ -289,8 +331,8 @@ test('createTaskItem: unknown status/priority показывают исходн�
 
 test('createTabBar: все разделы present с подписями', () => {
   const bar = createTabBar({ active: 'backlog', onSelect: () => {} });
-  assert.equal(bar.tagName, 'NAV');
-  const buttons = byClassAll(bar, 'tab');
+  assert.equal(bar.tag, 'nav');
+  const buttons = byAttrAll(bar, 'data-tab');
   assert.equal(buttons.length, TABS.length);
   for (const tab of TABS) {
     assert.equal(buttons.find((b) => b.getAttribute('data-tab') === tab.id).textContent, tab.label);
@@ -315,25 +357,22 @@ test('createTabBar: onSelect вызывается с id раздела по кл
 // --- confirm.js: подтверждение -----------------------------------------------
 
 test('confirmAction: диалог подтверждает по кнопке confirm', async () => {
-  const result = await confirmAction({ title: 'Удалить?', confirmLabel: 'Удалить' });
-  assert.equal(result, true);
+  const promise = confirmAction({ title: 'Удалить?', confirmLabel: 'Удалить' });
+  await tick();
   const dialog = byClass(document.body, 'confirm');
   assert.ok(dialog, 'диалог present');
   const confirmBtn = byClass(dialog, 'button-danger');
   click(confirmBtn);
-  await tick();
-  assert.equal(result, true);
+  assert.equal(await promise, true);
 });
 
 test('confirmAction: отказ по кнопке cancel', async () => {
-  let resolved = null;
-  const promise = confirmAction({ title: 'Удалить?' }).then((r) => { resolved = r; });
+  const promise = confirmAction({ title: 'Удалить?' });
   await tick();
   const dialog = byClass(document.body, 'confirm');
   const cancelBtn = byClass(dialog, 'button-ghost');
   click(cancelBtn);
-  await promise;
-  assert.equal(resolved, false);
+  assert.equal(await promise, false);
 });
 
 test('confirmAction: fallback-панель, когда showModal недоступен', async () => {
@@ -350,9 +389,9 @@ test('confirmAction: fallback-панель, когда showModal недосту�
   await tick();
   const panel = byClass(document.body, 'confirm-fallback');
   assert.ok(panel, 'fallback-панель present, когда showModal недоступен');
-  const confirmBtn = byClass(panel, '[data-role="confirm"]');
-  click(panel);
-  await promise;
+  const confirmBtn = findAttr(panel, 'data-role', 'confirm');
+  click(confirmBtn);
+  assert.equal(await promise, true);
   globalThis.document.createElement = origCreate;
 });
 
