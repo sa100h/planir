@@ -1,7 +1,7 @@
 # P2-T2c · единая обёртка ошибок тела запроса
 
 Карта `t_6dbe006d` (роль — исполнитель), ветка `planner/t_6dbe006d-p2-t2c`,
-база — `main` после P2-T2b (`1e956a6`).
+база — `main` после P2-T2b (`1e956a6`, слит в ветку коммитом `43f55fb`).
 
 Карту выполнил координатор: три рана воркера сожгли около 1,7 ч (две стены `507`
 на загрузке модели и таймаут 1 ч при большом контексте) и не оставили в ветке ни
@@ -71,11 +71,26 @@ $ cargo fmt --check
 FMT_EXIT=0
 
 $ cargo clippy --all-targets -j2 -- -D warnings
-CLIPPY_OUT
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 3m 08s
+warning: the following packages contain code that will be rejected by a future version
+of Rust: proc-macro-error2 v2.0.1      # предсуществующее, не наше
 
-$ DATABASE_URL="$DATABASE_URL" REDIS_URL="$REDIS_URL" cargo test --workspace -- --test-threads=2
-TEST_OUT
+$ DATABASE_URL="$DATABASE_URL" REDIS_URL="$REDIS_URL" cargo test --workspace --no-fail-fast -- --test-threads=2
+TEST_EXIT=0
+наборов: 35 | passed: 484 | failed: 0
+test body_rejections_use_common_error_wrapper ... ok
 ```
+
+### Два замечания к прогонам
+
+- **Первый прогон тестов был красным: 16 падений, все — `Error:
+  VersionMissing(20261017000000)`.** Не из-за правки: ветка была отрезана от
+  `main` до мержа P2-T2b, а на стенде миграция `20261017000000_tasks_fts.sql` уже
+  применена — sqlx отказывается работать, пока файла нет в каталоге ветки. Лечится
+  слиянием `main` в ветку, а не откатом БД; после слияния прогон зелёный.
+- **Ветка слита с `main` (`1e956a6`) перед пушем**: коммит `32da9fa` плюс мерж
+  `43f55fb`. Это не «правки за компанию»: без миграции P2-T2b гейт `test` красный
+  на любом маршруте.
 
 ## Ограничения и что не сделано
 
@@ -87,3 +102,7 @@ TEST_OUT
   сообщает. Если клиенту нужен разбор «какое поле», это отдельная карта.
 - Отказ по лимиту размера тела (128 КБ) приходит как `BytesRejection` → 400
   `malformed_body`; отдельный код «слишком большое тело» не выделялся.
+- Тест написан в `tests/tasks_api.rs`, а не отдельным файлом: там уже есть
+  харнесс (роутер + живой PostgreSQL + подписанный `initData`), а `Harness::call`
+  всегда шлёт валидный JSON — для сырых тел в тесте добавлен локальный помощник
+  `raw`.
