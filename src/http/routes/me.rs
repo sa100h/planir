@@ -24,6 +24,7 @@ use serde::Deserialize;
 
 use crate::auth::AuthUser;
 use crate::error::AppError;
+use crate::http::reject::JsonBody;
 use crate::state::AppState;
 use crate::users::repo::{
     self, MAX_REMINDER_OFFSET_MIN, MAX_TZ_OFFSET_MINUTES, MIN_REMINDER_OFFSET_MIN,
@@ -77,7 +78,7 @@ async fn get_me(
 async fn put_me(
     State(state): State<AppState>,
     user: AuthUser,
-    Json(settings): Json<SettingsUpdate>,
+    JsonBody(settings): JsonBody<SettingsUpdate>,
 ) -> Result<Json<UserProfile>, AppError> {
     let profile = repo::ensure_user(state.pool(), user.id).await?;
     require_consent(&profile)?;

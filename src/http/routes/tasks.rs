@@ -52,6 +52,7 @@ use crate::error::AppError;
 use crate::http::dto::task::{
     CreateTaskRequest, StatusChangeRequest, TaskListQuery, TaskListResponse, UpdateTaskRequest,
 };
+use crate::http::reject::JsonBody;
 use crate::http::routes::consented_profile;
 use crate::reminders;
 use crate::state::AppState;
@@ -95,7 +96,7 @@ async fn list_tasks(
 async fn create_task(
     State(state): State<AppState>,
     user: AuthUser,
-    Json(body): Json<CreateTaskRequest>,
+    JsonBody(body): JsonBody<CreateTaskRequest>,
 ) -> Result<(StatusCode, Json<Task>), AppError> {
     let profile = consented_profile(&state, &user).await?;
     let new_task = body.into_new_task();
@@ -160,7 +161,7 @@ async fn update_task(
     State(state): State<AppState>,
     user: AuthUser,
     Path(id): Path<String>,
-    Json(body): Json<UpdateTaskRequest>,
+    JsonBody(body): JsonBody<UpdateTaskRequest>,
 ) -> Result<Json<Task>, AppError> {
     let profile = consented_profile(&state, &user).await?;
     let task_id = parse_task_id(&id)?;
@@ -213,7 +214,7 @@ async fn change_status(
     State(state): State<AppState>,
     user: AuthUser,
     Path(id): Path<String>,
-    Json(body): Json<StatusChangeRequest>,
+    JsonBody(body): JsonBody<StatusChangeRequest>,
 ) -> Result<Json<Task>, AppError> {
     let profile = consented_profile(&state, &user).await?;
     let task_id = parse_task_id(&id)?;
