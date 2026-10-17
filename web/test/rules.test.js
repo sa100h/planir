@@ -89,7 +89,7 @@ test('validateForm: приоритет по умолчанию 1, если не 
 });
 
 test('validateForm: слишком много тегов и длинный тег — ошибка', () => {
-  const tooMany = { title: 'Задача', tags: ['aaaaaaaaaa'].concat(['b'].repeat(20)) };
+  const tooMany = { title: 'Задача', tags: ['aaaaaaaaaa'].concat(Array(20).fill('b')) };
   const r1 = validateForm(tooMany, NOW);
   assert.equal(r1.valid, false);
   assert.ok('tags' in r1.errors);
