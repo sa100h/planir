@@ -407,8 +407,6 @@ enum Outcome {
     Overwritten,
     /// Наше, задачи нет — событие удалено.
     Deleted,
-    /// Наше, но задачу нельзя перестроить (нет срока).
-    Skipped,
 }
 
 impl Outcome {
@@ -420,7 +418,6 @@ impl Outcome {
             Self::Adopted => stats.adopted += 1,
             Self::Overwritten => stats.overwritten += 1,
             Self::Deleted => stats.deleted += 1,
-            Self::Skipped => stats.skipped += 1,
         }
     }
 }
@@ -588,26 +585,43 @@ async fn sync_event(
             Ok((Outcome::Deleted, None))
         }
         Some(task) => {
+            // Задача без срока — нашей копии в календаре быть не должно.
+            // Удаляем её, как удалённую задачу: привязка и событие исчезают
+            // вместе. Проверка до сравнения ETag — без срока события не должно
+            // быть «как есть»: иначе в календаре висит мёртвое событие, которое
+            // pull больше не переписывает.
+            if task.due_at.is_none() {
+                match provider
+                    .delete(params, &event.uid, event.etag.as_deref())
+                    .await
+                {
+                    Ok(()) | Err(ProviderError::NotFound) => {}
+                    Err(err) => return Err(err.into()),
+                }
+                sqlx::query(
+                    "DELETE FROM calendar_events WHERE connection_id = $1 AND remote_uid = $2",
+                )
+                .bind(connection.id)
+                .bind(&event.uid)
+                .execute(pool)
+                .await?;
+                tracing::info!(
+                    uid = %event.uid,
+                    %task_id,
+                    "calendar.sync: у задачи нет срока — событие удалено из календаря"
+                );
+                return Ok((Outcome::Deleted, None));
+            }
+
             if let (Some(stored), Some(remote)) = (stored.as_deref(), event.etag.as_deref())
                 && stored == remote
             {
                 return Ok((Outcome::Unchanged, None));
             }
-            // task-wins: содержимое события собирается из задачи.
-            let ics = match event_from_task(&task) {
-                Ok(ics) => ics,
-                Err(err) => {
-                    // Строить событие не из чего (нет срока) — оставляем как
-                    // есть и говорим об этом в логе, а не переписываем наугад.
-                    tracing::warn!(
-                        uid = %event.uid,
-                        %task_id,
-                        error = %err,
-                        "calendar.sync: событие из задачи не построить — пропуск"
-                    );
-                    return Ok((Outcome::Skipped, None));
-                }
-            };
+            // task-wins: содержимое события собирается из задачи. Срок есть —
+            // `event_from_task` гарантированно успевает, иначе мы выше ушли в
+            // удаление.
+            let ics = event_from_task(&task).expect("due_at is set");
             let rewrite = RemoteEvent {
                 uid: event.uid.clone(),
                 // `If-Match` — по версии, которую мы только что прочитали:
