@@ -662,6 +662,13 @@ async fn list_search_uses_full_text_and_morphology() -> Result<(), Box<dyn Error
             json!({ "description": "проверить билеты" }),
         )
         .await?;
+    let both = app
+        .create(
+            uid,
+            "Закупка и поездка",
+            json!({ "description": "купить хлеб и билеты" }),
+        )
+        .await?;
 
     let ids = |page: &Value| -> Vec<String> {
         page["tasks"]
@@ -691,16 +698,13 @@ async fn list_search_uses_full_text_and_morphology() -> Result<(), Box<dyn Error
         "поиск идёт и по описанию"
     );
 
-    // websearch-семантика: несколько слов через пробел = OR.
+    // websearch-семантика: несколько слов через пробел = AND (нужны все термины).
     let page = app.page(uid, "q=хлеб билеты").await?;
-    let mut found = ids(&page);
-    found.sort();
-    let mut expected = vec![
-        home["id"].as_str().unwrap_or_default().to_owned(),
-        trip["id"].as_str().unwrap_or_default().to_owned(),
-    ];
-    expected.sort();
-    assert_eq!(found, expected, "несколько слов = OR (websearch)");
+    assert_eq!(
+        ids(&page),
+        vec![both["id"].as_str().unwrap_or_default()],
+        "несколько слов = AND (все термины)"
+    );
 
     // Пустой q — все задачи пользователя, порядок сортировки не меняется.
     let page = app.page(uid, "").await?;
@@ -710,6 +714,7 @@ async fn list_search_uses_full_text_and_morphology() -> Result<(), Box<dyn Error
         bank["id"].as_str().unwrap_or_default().to_owned(),
         home["id"].as_str().unwrap_or_default().to_owned(),
         trip["id"].as_str().unwrap_or_default().to_owned(),
+        both["id"].as_str().unwrap_or_default().to_owned(),
     ];
     expected.sort();
     assert_eq!(found, expected, "пустой q возвращает все задачи");
