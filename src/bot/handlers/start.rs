@@ -164,6 +164,7 @@ mod tests {
             cross_border_consent_at: consent_at,
             reminder_offset_min: 60,
             notify_enabled: true,
+            tz_offset_minutes: 180,
         }
     }
 

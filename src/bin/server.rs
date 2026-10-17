@@ -67,9 +67,15 @@ async fn main() -> Result<(), Box<dyn Error>> {
     shutdown::watch_os_signals(stop.clone());
     let mut token = stop.token();
 
-    axum::serve(listener, http::router(state))
-        .with_graceful_shutdown(async move { token.cancelled().await })
-        .await?;
+    // `ConnectInfo<SocketAddr>` обязателен: лимитер берёт из него адрес сокет-пира,
+    // чтобы решить, доверять ли заголовкам прокси (`TRUSTED_PROXY_CIDRS`). Без него
+    // пир не виден вовсе и субъект лимита вырождается в `anon:unknown` для всех.
+    axum::serve(
+        listener,
+        http::router(state).into_make_service_with_connect_info::<std::net::SocketAddr>(),
+    )
+    .with_graceful_shutdown(async move { token.cancelled().await })
+    .await?;
 
     // Принятые апдейты обрабатываются вне ответа Telegram: ждём их отдельно.
     if stop.in_flight() > 0 {

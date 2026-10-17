@@ -9,15 +9,25 @@
 //! - «в ЧЧ:ММ» без даты → сегодня; если момент уже прошёл — завтра
 //!   (голосовые сообщения о будущем);
 //! - местное время считается через `FixedOffset::east_opt(tz_offset_minutes * 60)`;
-//!   наружу всегда `DateTime<Utc>`;
+//!   `tz_offset_minutes` — сдвиг из настроек пользователя (P4-T4b), дефолт —
+//!   [`DEFAULT_TZ_OFFSET_MINUTES`]; наружу всегда `DateTime<Utc>`;
 //! - внутри парсера **нет** `Utc::now()`: «сейчас» — поле `now` (инъекция);
 //! - «на следующей неделе» в v1 не поддерживается → `None` (решение карты,
 //!   зафиксировано в отчёте `docs/tasks/P4-T4.md`).
 
 use chrono::{Datelike, Duration, FixedOffset, NaiveDate, NaiveDateTime, TimeZone as _, Utc};
 
+/// Сдвиг таймзоны по умолчанию — 180 минут (+03:00, MSK).
+///
+/// P4-T4b: значение берётся из настроек пользователя (`users.tz_offset_minutes`),
+/// но у того, кому настройка не задана (или её не удалось прочитать), срок
+/// считается по этому сдвигу — как в v1 P4-T4. Живёт рядом с парсером, который
+/// единственный его использует.
+pub const DEFAULT_TZ_OFFSET_MINUTES: i32 = 180;
+
 /// Детерминированный парсер дат: `now` — «сейчас» (инъекция),
-/// `tz_offset_minutes` — фиксированный сдвиг таймзоны (дефолт +180, MSK).
+/// `tz_offset_minutes` — сдвиг таймзоны пользователя (настройки; дефолт
+/// [`DEFAULT_TZ_OFFSET_MINUTES`]).
 #[derive(Debug, Clone)]
 pub struct DateParser {
     pub now: chrono::DateTime<Utc>,
@@ -25,6 +35,18 @@ pub struct DateParser {
 }
 
 impl DateParser {
+    /// Парсер на заданный момент «сейчас» и сдвиг таймзоны пользователя.
+    ///
+    /// Конструктор не подставляет дефолт сам: «нет настройки → +180» решает
+    /// вызывающий (P4-T5 читает настройку из БД), чтобы у значения был один
+    /// источник.
+    pub fn new(now: chrono::DateTime<Utc>, tz_offset_minutes: i32) -> Self {
+        Self {
+            now,
+            tz_offset_minutes,
+        }
+    }
+
     /// Местный сдвиг таймзоны. `tz_offset_minutes * 60` всегда в ±18 часов —
     /// валидный диапазон `FixedOffset`, поэтому `expect` — константа.
     fn offset(&self) -> FixedOffset {
@@ -276,12 +298,10 @@ mod tests {
     use super::*;
 
     fn parser(now: &str, tz: i32) -> DateParser {
-        DateParser {
-            now: chrono::DateTime::parse_from_rfc3339(now)
-                .expect("константа в тесте")
-                .with_timezone(&chrono::Utc),
-            tz_offset_minutes: tz,
-        }
+        let now = chrono::DateTime::parse_from_rfc3339(now)
+            .expect("константа в тесте")
+            .with_timezone(&chrono::Utc);
+        DateParser::new(now, tz)
     }
 
     fn z(s: &str) -> chrono::DateTime<Utc> {
@@ -453,5 +473,30 @@ mod tests {
             p.parse_due("Позвонить завтра"),
             Some(z("2026-10-11T19:00Z"))
         );
+    }
+
+    // — P4-T4b: сдвиг таймзоны берётся из настроек пользователя —
+    #[test]
+    fn default_offset_is_msk_and_constructor_wires_it() {
+        assert_eq!(DEFAULT_TZ_OFFSET_MINUTES, 180, "дефолт v1 — MSK (+03:00)");
+        let p = DateParser::new(z("2026-10-11T09:00Z"), DEFAULT_TZ_OFFSET_MINUTES);
+        // 09:00 местного (+03:00) = 06:00Z.
+        assert_eq!(
+            p.parse_due("Позвонить завтра в 9:00"),
+            Some(z("2026-10-12T06:00Z"))
+        );
+    }
+
+    #[test]
+    fn same_phrase_different_offsets_give_different_utc() {
+        let msk = DateParser::new(z("2026-10-11T09:00Z"), 180);
+        let plus10 = DateParser::new(z("2026-10-11T09:00Z"), 600);
+        let a = msk.parse_due("завтра в 9");
+        let b = plus10.parse_due("завтра в 9");
+        assert_ne!(a, b, "сдвиг таймзоны обязан менять UTC-момент");
+        // +180 (MSK): «завтра» = 12.10, 09:00 местного (слово «в 9» → 09:00) = 06:00Z.
+        assert_eq!(a, Some(z("2026-10-12T06:00Z")));
+        // +600 (UTC+10): «завтра» = 12.10, 09:00 местного = 23:00Z 11.10.
+        assert_eq!(b, Some(z("2026-10-11T23:00Z")));
     }
 }

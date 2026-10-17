@@ -348,13 +348,22 @@ fn rfc3339_in_window(raw: &str, parser: &DateParser) -> Option<DateTime<Utc>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::voice::extract::dates::DEFAULT_TZ_OFFSET_MINUTES;
     use chrono::TimeZone as _;
 
     fn parser() -> DateParser {
-        DateParser {
-            now: Utc.with_ymd_and_hms(2026, 10, 11, 9, 0, 0).unwrap(),
-            tz_offset_minutes: 180,
-        }
+        DateParser::new(
+            Utc.with_ymd_and_hms(2026, 10, 11, 9, 0, 0).unwrap(),
+            DEFAULT_TZ_OFFSET_MINUTES,
+        )
+    }
+
+    /// Тот же «сейчас», но сдвиг таймзоны пользователя задан явно (P4-T4b).
+    fn parser_with_tz(tz_offset_minutes: i32) -> DateParser {
+        DateParser::new(
+            Utc.with_ymd_and_hms(2026, 10, 11, 9, 0, 0).unwrap(),
+            tz_offset_minutes,
+        )
     }
 
     fn response_with(content: &str) -> String {
@@ -774,5 +783,27 @@ mod tests {
         assert!(json_candidates(r#"{"title":"Задача""#).is_empty());
         // только пробелы — кандидатов нет
         assert!(json_candidates("   \n\t  ").is_empty());
+    }
+
+    /// P4-T4b: сдвиг таймзоны пользователя из `DateParser` доходит до
+    /// извлечённого `due_at` — та же фраза в UTC+03:00 и UTC+10:00 даёт разные
+    /// UTC-моменты.
+    #[test]
+    fn phrase_due_at_reflects_parser_tz_offset() {
+        let body = response_with(r#"{"title":"Задача","confidence":0.9}"#);
+        let phrase = "завтра в 9";
+        let msk = parse_llm_response(&body, phrase, &parser_with_tz(180)).expect("разбирается");
+        let plus10 = parse_llm_response(&body, phrase, &parser_with_tz(600)).expect("разбирается");
+        assert_eq!(msk.task.due_at, msk_of(phrase, 180));
+        assert_eq!(plus10.task.due_at, msk_of(phrase, 600));
+        assert_ne!(
+            msk.task.due_at, plus10.task.due_at,
+            "сдвиг таймзоны обязан менять UTC-момент"
+        );
+    }
+
+    /// Дата фразы при заданном сдвиге — через парсер (жёстко не зашиваем).
+    fn msk_of(phrase: &str, tz_offset_minutes: i32) -> Option<DateTime<Utc>> {
+        parser_with_tz(tz_offset_minutes).parse_due(phrase)
     }
 }
