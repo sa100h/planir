@@ -138,6 +138,22 @@ pub async fn enqueue_sync(
     enqueue_sync_for(pool, user_id, connection_id, task_id).await
 }
 
+/// Поставить синхронизацию и не потерять отказ очереди молча.
+///
+/// Постановка — побочный эффект правки задачи, поэтому отказ очереди не должен
+/// менять ответ клиенту. Но и бесследно исчезать он не должен: без строки в
+/// логе отказ неотличим от «синхронизация поставлена». Образец того же
+/// решения — логирование исхода подтверждения (`voice/confirm.rs`).
+pub async fn enqueue_sync_logged(pool: &PgPool, user_id: Uuid, task_id: Option<Uuid>) {
+    if let Err(err) = enqueue_sync(pool, user_id, task_id).await {
+        tracing::warn!(
+            task_id = ?task_id,
+            error = %err,
+            "calendar.sync: постановка синхронизации не удалась — правка не доедет до календаря"
+        );
+    }
+}
+
 /// Ключ идемпотентности окна: `calendar.sync:{подключение}:{номер окна}`.
 ///
 /// Один и тот же ключ используют постановка задачи и ответ
@@ -407,6 +423,9 @@ enum Outcome {
     Overwritten,
     /// Наше, задачи нет — событие удалено.
     Deleted,
+    /// Наше, но событие из задачи не построилось (в норме недостижимо: задача
+    /// без срока выше уходит в удаление).
+    Skipped,
 }
 
 impl Outcome {
@@ -418,6 +437,7 @@ impl Outcome {
             Self::Adopted => stats.adopted += 1,
             Self::Overwritten => stats.overwritten += 1,
             Self::Deleted => stats.deleted += 1,
+            Self::Skipped => stats.skipped += 1,
         }
     }
 }
@@ -618,10 +638,23 @@ async fn sync_event(
             {
                 return Ok((Outcome::Unchanged, None));
             }
-            // task-wins: содержимое события собирается из задачи. Срок есть —
-            // `event_from_task` гарантированно успевает, иначе мы выше ушли в
-            // удаление.
-            let ics = event_from_task(&task).expect("due_at is set");
+            // task-wins: содержимое события собирается из задачи. Срок есть:
+            // задача без срока выше ушла в удаление, поэтому `NoDueAt` здесь
+            // недостижим. Остальные отказы построения — повод доложить и не
+            // переписывать событие наугад; `expect` тут неуместен, данные
+            // задачи пришли из БД, а инвариант держится порядком проверок выше.
+            let ics = match event_from_task(&task) {
+                Ok(ics) => ics,
+                Err(err) => {
+                    tracing::warn!(
+                        uid = %event.uid,
+                        %task_id,
+                        error = %err,
+                        "calendar.sync: событие из задачи не построить — пропуск"
+                    );
+                    return Ok((Outcome::Skipped, None));
+                }
+            };
             let rewrite = RemoteEvent {
                 uid: event.uid.clone(),
                 // `If-Match` — по версии, которую мы только что прочитали:
