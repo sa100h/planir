@@ -10,6 +10,13 @@
 //! - `PATCH  /api/v1/tasks/{id}/status` — смена статуса по машине переходов.
 //! - `DELETE /api/v1/tasks/{id}` — удаление; 204.
 //!
+//! Синхронизацию календаря (`calendar.sync`) ставят все изменяющие маршруты
+//! (`POST`/`PUT`/`PATCH`/`DELETE`) и те же операции из бота (инлайн-кнопки):
+//! триггер один — [`crate::calendar::sync::enqueue_sync_logged`], дебаунс и
+//! поиск активного подключения внутри. Снятие срока (`"dueAt": null`) тоже
+//! ставит синхронизацию: задача без срока остаётся в бэклоге, а её событие из
+//! календаря убирает фаза pull.
+//!
 //! Все маршруты закрыты extractor'ом [`AuthUser`] (P1-T1): без валидного
 //! `x-telegram-init-data` — 401, до обращения к БД. Пользователь обязан дать
 //! согласие на обработку ПДн (§3 ТЗ): без согласия — 403 со ссылкой на
@@ -26,8 +33,10 @@
 //!   которой пока нет — сейчас субъектом стал бы `anon:{ip}`, то есть квота
 //!   считалась бы на прокси, а не на пользователя. Подключение — вместе с
 //!   групповой валидацией `initData` (P3-T2/P4-T2);
-//! - задачи на календарь (`calendar.sync`) при удалении не ставим: очереди
-//!   jobs (P4-T1) и календаря (P5) ещё нет.
+//! - задачи со участьем в календаре: `POST`, `PUT`, `PATCH /status` и `DELETE`
+//!   при наличии срока ставят задачу `calendar.sync` (P5-T5c) — тот же триггер,
+//!   что у голосового подтверждения (voice/confirm.rs). Тригер дебаунсится
+//!   (3 за 5 мин → 1 job) и без активного подключения ничего не ставит.
 
 use axum::Json;
 use axum::Router;
@@ -38,6 +47,7 @@ use chrono::Utc;
 use uuid::Uuid;
 
 use crate::auth::AuthUser;
+use crate::calendar::sync;
 use crate::error::AppError;
 use crate::http::dto::task::{
     CreateTaskRequest, StatusChangeRequest, TaskListQuery, TaskListResponse, UpdateTaskRequest,
@@ -108,6 +118,13 @@ async fn create_task(
         profile.notify_enabled,
     )
     .await;
+    // P5-T5c: успешная правка задачи ставит синхронизацию календаря — тот же
+    // триггер, что у голосового подтверждения (voice/confirm.rs). Снятие срока
+    // (`"dueAt": null`) — тоже правка: задача без срока остаётся в бэклоге, а её
+    // событие из календаря убирает фаза pull, поэтому условия «есть срок» здесь
+    // больше нет. Дебаунс и отсутствие подключения отработаны внутри
+    // `enqueue_sync`, отказ очереди виден в логе.
+    sync::enqueue_sync_logged(state.pool(), profile.id, Some(task.id)).await;
     Ok((StatusCode::CREATED, Json(task)))
 }
 
@@ -178,6 +195,11 @@ async fn update_task(
         profile.notify_enabled,
     )
     .await;
+    // P5-T5c: синхронизация календаря при любом изменении задачи (тот же
+    // триггер, что у голосового подтверждения) — включая снятие срока: задача
+    // без срока события не держит. Дебаунс и отсутствие подключения — внутри
+    // `enqueue_sync`.
+    sync::enqueue_sync_logged(state.pool(), profile.id, Some(task.id)).await;
     Ok(Json(task))
 }
 
@@ -208,6 +230,10 @@ async fn change_status(
         profile.notify_enabled,
     )
     .await;
+    // P5-T5c: статус влияет на событие (`CANCELLED`/`CONFIRMED`), поэтому смена
+    // статуса ставит синхронизацию — тот же триггер, что у голосового
+    // подтверждения. Дебаунс и отсутствие подключения — внутри `enqueue_sync`.
+    sync::enqueue_sync_logged(state.pool(), profile.id, Some(task.id)).await;
     Ok(Json(task))
 }
 
@@ -223,6 +249,13 @@ async fn delete_task(
 ) -> Result<StatusCode, AppError> {
     let profile = consented_profile(&state, &user).await?;
     let task_id = parse_task_id(&id)?;
+    // Считываем задачу до удаления, чтобы понять, была ли у неё привязка к
+    // календарю (срок → событие). `repo::delete` возвращает только флаг, а
+    // синхронизировать без события нечего.
+    let task = repo::get(state.pool(), profile.id, task_id)
+        .await
+        .map_err(task_error)?
+        .ok_or(AppError::NotFound)?;
     let deleted = repo::delete(state.pool(), profile.id, task_id)
         .await
         .map_err(task_error)?;
@@ -231,6 +264,11 @@ async fn delete_task(
     }
     // P6-T1: задача исчезла — напоминание о ней не должно пережить её.
     reminders::cancel_logged(state.pool(), task_id).await;
+    // P5-T5c: задача со срока имела событие в календаре. Фаза pull синхронизации
+    // убирает «сирот»: как только задача ушла каскадом, её удалённое событие
+    // с маркером находим в листинге и удаляем. Триггер — тот же, что у
+    // голосового подтверждения.
+    sync::enqueue_sync_logged(state.pool(), profile.id, Some(task.id)).await;
     Ok(StatusCode::NO_CONTENT)
 }
 

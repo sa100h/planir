@@ -138,6 +138,22 @@ pub async fn enqueue_sync(
     enqueue_sync_for(pool, user_id, connection_id, task_id).await
 }
 
+/// Поставить синхронизацию и не потерять отказ очереди молча.
+///
+/// Постановка — побочный эффект правки задачи, поэтому отказ очереди не должен
+/// менять ответ клиенту. Но и бесследно исчезать он не должен: без строки в
+/// логе отказ неотличим от «синхронизация поставлена». Образец того же
+/// решения — логирование исхода подтверждения (`voice/confirm.rs`).
+pub async fn enqueue_sync_logged(pool: &PgPool, user_id: Uuid, task_id: Option<Uuid>) {
+    if let Err(err) = enqueue_sync(pool, user_id, task_id).await {
+        tracing::warn!(
+            task_id = ?task_id,
+            error = %err,
+            "calendar.sync: постановка синхронизации не удалась — правка не доедет до календаря"
+        );
+    }
+}
+
 /// Ключ идемпотентности окна: `calendar.sync:{подключение}:{номер окна}`.
 ///
 /// Один и тот же ключ используют постановка задачи и ответ
@@ -407,7 +423,8 @@ enum Outcome {
     Overwritten,
     /// Наше, задачи нет — событие удалено.
     Deleted,
-    /// Наше, но задачу нельзя перестроить (нет срока).
+    /// Наше, но событие из задачи не построилось (в норме недостижимо: задача
+    /// без срока выше уходит в удаление).
     Skipped,
 }
 
@@ -588,17 +605,47 @@ async fn sync_event(
             Ok((Outcome::Deleted, None))
         }
         Some(task) => {
+            // Задача без срока — нашей копии в календаре быть не должно.
+            // Удаляем её, как удалённую задачу: привязка и событие исчезают
+            // вместе. Проверка до сравнения ETag — без срока события не должно
+            // быть «как есть»: иначе в календаре висит мёртвое событие, которое
+            // pull больше не переписывает.
+            if task.due_at.is_none() {
+                match provider
+                    .delete(params, &event.uid, event.etag.as_deref())
+                    .await
+                {
+                    Ok(()) | Err(ProviderError::NotFound) => {}
+                    Err(err) => return Err(err.into()),
+                }
+                sqlx::query(
+                    "DELETE FROM calendar_events WHERE connection_id = $1 AND remote_uid = $2",
+                )
+                .bind(connection.id)
+                .bind(&event.uid)
+                .execute(pool)
+                .await?;
+                tracing::info!(
+                    uid = %event.uid,
+                    %task_id,
+                    "calendar.sync: у задачи нет срока — событие удалено из календаря"
+                );
+                return Ok((Outcome::Deleted, None));
+            }
+
             if let (Some(stored), Some(remote)) = (stored.as_deref(), event.etag.as_deref())
                 && stored == remote
             {
                 return Ok((Outcome::Unchanged, None));
             }
-            // task-wins: содержимое события собирается из задачи.
+            // task-wins: содержимое события собирается из задачи. Срок есть:
+            // задача без срока выше ушла в удаление, поэтому `NoDueAt` здесь
+            // недостижим. Остальные отказы построения — повод доложить и не
+            // переписывать событие наугад; `expect` тут неуместен, данные
+            // задачи пришли из БД, а инвариант держится порядком проверок выше.
             let ics = match event_from_task(&task) {
                 Ok(ics) => ics,
                 Err(err) => {
-                    // Строить событие не из чего (нет срока) — оставляем как
-                    // есть и говорим об этом в логе, а не переписываем наугад.
                     tracing::warn!(
                         uid = %event.uid,
                         %task_id,
