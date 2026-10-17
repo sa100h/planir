@@ -15,6 +15,7 @@ use uuid::Uuid;
 
 use super::callbacks::CallbackAction;
 use super::{Dispatcher, Links, TASKS_IN_LIST};
+use crate::calendar::sync;
 use crate::error::AppError;
 use crate::reminders;
 use crate::tasks::repo::{self, TaskFilter, TaskRepoError};
@@ -279,6 +280,13 @@ impl Dispatcher {
                     profile.notify_enabled,
                 )
                 .await;
+                // P5-T5c: смена статуса влияет на событие (`CANCELLED`/`CONFIRMED`),
+                // поэтому задача со срока ставит синхронизацию — тот же триггер,
+                // что у голосового подтверждения. Дебаунс и отсутствие подключения
+                // отработаны внутри `enqueue_sync`.
+                if updated.due_at.is_some() {
+                    let _ = sync::enqueue_sync(&self.pool, profile.id, Some(task_id)).await;
+                }
                 let toast = format!("Статус: {}", status_ru(status));
                 self.api
                     .answer_callback_query(callback_id, Some(&toast), false)
@@ -315,7 +323,10 @@ impl Dispatcher {
         profile: &UserProfile,
         task_id: Uuid,
     ) -> Result<(), AppError> {
-        if self.owned_task(profile, task_id).await?.is_none() {
+        // Считываем задачу до удаления, чтобы понять, была ли у неё привязка к
+        // календарю (срок → событие). `repo::delete` возвращает только флаг.
+        let task = self.owned_task(profile, task_id).await?;
+        if task.is_none() {
             tracing::warn!(
                 tg_user_id = profile.tg_user_id,
                 %task_id,
@@ -340,6 +351,13 @@ impl Dispatcher {
         self.api
             .answer_callback_query(callback_id, Some("Задача удалена"), false)
             .await?;
+        // P5-T5c: задача со срока имела событие в календаре. Фаза pull синхронизации
+        // убирает «сирот»: как только задача ушла каскадом, её удалённое событие
+        // с маркером находим в листинге и удаляем. Триггер — тот же, что у
+        // голосового подтверждения.
+        if task.as_ref().is_some_and(|t| t.due_at.is_some()) {
+            let _ = sync::enqueue_sync(&self.pool, profile.id, Some(task_id)).await;
+        }
         self.repaint_list(chat_id, position, profile).await
     }
 

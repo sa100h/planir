@@ -111,6 +111,13 @@ async fn create_task(
         profile.notify_enabled,
     )
     .await;
+    // P5-T5c: задача со срока ставит синхронизацию календаря — тот же триггер,
+    // что у голосового подтверждения (voice/confirm.rs). Без срока события нет,
+    // и синхронизировать нечего. Дебаунс и отсутствие подключения отработаны
+    // внутри `enqueue_sync`.
+    if task.due_at.is_some() {
+        let _ = sync::enqueue_sync(state.pool(), profile.id, Some(task.id)).await;
+    }
     Ok((StatusCode::CREATED, Json(task)))
 }
 
@@ -181,6 +188,12 @@ async fn update_task(
         profile.notify_enabled,
     )
     .await;
+    // P5-T5c: синхронизация календаря при изменении задачи (тот же триггер,
+    // что у голосового подтверждения). Без задачи со срока синхронизировать
+    // нечего. Дебаунс и отсутствие подключения отработаны внутри `enqueue_sync`.
+    if task.due_at.is_some() {
+        let _ = sync::enqueue_sync(state.pool(), profile.id, Some(task.id)).await;
+    }
     Ok(Json(task))
 }
 
@@ -211,6 +224,13 @@ async fn change_status(
         profile.notify_enabled,
     )
     .await;
+    // P5-T5c: статус влияет на событие (`CANCELLED`/`CONFIRMED`), поэтому смена
+    // статуса задачи со срока ставит синхронизацию. Тот же триггер, что у
+    // голосового подтверждения. Дебаунс и отсутствие подключения — внутри
+    // `enqueue_sync`.
+    if task.due_at.is_some() {
+        let _ = sync::enqueue_sync(state.pool(), profile.id, Some(task.id)).await;
+    }
     Ok(Json(task))
 }
 
@@ -226,6 +246,13 @@ async fn delete_task(
 ) -> Result<StatusCode, AppError> {
     let profile = consented_profile(&state, &user).await?;
     let task_id = parse_task_id(&id)?;
+    // Считываем задачу до удаления, чтобы понять, была ли у неё привязка к
+    // календарю (срок → событие). `repo::delete` возвращает только флаг, а
+    // синхронизировать без события нечего.
+    let task = repo::get(state.pool(), profile.id, task_id)
+        .await
+        .map_err(task_error)?
+        .ok_or(AppError::NotFound)?;
     let deleted = repo::delete(state.pool(), profile.id, task_id)
         .await
         .map_err(task_error)?;
@@ -234,6 +261,13 @@ async fn delete_task(
     }
     // P6-T1: задача исчезла — напоминание о ней не должно пережить её.
     reminders::cancel_logged(state.pool(), task_id).await;
+    // P5-T5c: задача со срока имела событие в календаре. Фаза pull синхронизации
+    // убирает «сирот»: как только задача ушла каскадом, её удалённое событие
+    // с маркером находим в листинге и удаляем. Триггер — тот же, что у
+    // голосового подтверждения.
+    if task.due_at.is_some() {
+        let _ = sync::enqueue_sync(state.pool(), profile.id, Some(task.id)).await;
+    }
     Ok(StatusCode::NO_CONTENT)
 }
 
