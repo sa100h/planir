@@ -1,0 +1,15 @@
+# P9-T1: источники данных Grafana (ТЗ §12.5).
+#
+# Prometheus как основной источник данных. Grafana — только loopback
+# (deploy/prod/compose.yaml: grafana ports 127.0.0.1:3000), поэтому
+# адрес localhost:9090 корректен из контейнера Grafana.
+
+apiVersion: 1
+
+datasources:
+  - name: Prometheus
+    type: prometheus
+    access: proxy
+    url: http://prometheus:9090
+    isDefault: true
+    editable: true

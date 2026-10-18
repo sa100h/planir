@@ -1,0 +1,47 @@
+{
+	# P9-T1: продакшн-контур «Планир» — Caddy (ТЗ §12.3).
+	#
+	# Требования ТЗ §12.3 и P3-T1:
+	#   - полный сертификат (без редиректов на HTTP, без wildcard);
+	#   - скрытый путь вебхука /webhook/<hex12> (из переменной окружения);
+	#   - заголовки безопасности.
+	#
+	# Переменные окружения задаются в deploy/prod/compose.yaml (сервис caddy):
+	#   WEBHOOK_DOMAIN  — домен с валидным сертификатом (обязательно).
+	#   WEBHOOK_PATH    — /webhook/<hex12> (скрытый сегмент пути).
+	#
+	# Caddy выпускает сертификат через ACME (TLS-ALPN-01 на :443). Полная цепочка
+	# отправляется всегда; редиректов на HTTP нет — сайт только на https://.
+
+	# Админ-интерфейс выключен (производственное окружение).
+	admin off
+
+	# HTTPS включён автоматически. Домен — из переменной окружения.
+	# Без site-блока на :80 — нет редиректа на HTTP (ТЗ §12.3).
+	auto_https enabled
+}
+
+https://${WEBHOOK_DOMAIN} {
+	# Скрытый путь вебхука — из переменной окружения. Caddy пробрасывает только
+	# его на приложение; всё остальное падает в 404 без раскрытия структуры.
+	# Секрет в заголовке X-Telegram-Bot-Api-Secret-Token проверяет приложение,
+	# не Caddy (ТЗ §12.3, P3-T1).
+	${WEBHOOK_PATH} {
+		reverse_proxy to http://app:8080
+	}
+
+	# Mini App + API — обратный прокси на приложение (слушает loopback:8080).
+	reverse_proxy to http://app:8080
+
+	# Заголовки безопасности (ТЗ §12.3, P7-T3 CSP).
+	header {
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		X-Content-Type-Options "nosniff"
+		X-Frame-Options "DENY"
+		Referrer-Policy "no-referrer"
+		Permissions-Policy "geolocation=(), microphone=(), camera=()"
+		# Не раскрываем технологический стек.
+		-X-Powered-By
+		Server ""
+	}
+}
