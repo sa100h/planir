@@ -1,0 +1,612 @@
+//! Фаза pull одного прогона синхронизации: чтение календаря и запись в БД.
+//!
+//! P5-T5 · job `calendar.sync`. Один прогон: читает подключение, расшифровывает
+//! `config`, [`CalendarProvider::connect`] + [`CalendarProvider::list`] с
+//! `since = last_sync_at` (CalDAV дельту не умеет — P5-T3 — и отдаёт весь
+//! список; «что изменилось» решает сверка `ETag`). Разбирает события
+//! ([`parse_events`]) и делит на четыре части:
+//!
+//! * **чужое** — нет маркера [`TASK_MARKER`]: не трогаем и не записываем;
+//! * **наше, задача есть, `ETag` совпадает с сохранённым** — ничего не пишем
+//!   (на этом стоит идемпотентность повторного прогона);
+//! * **наше, задача есть, `ETag` разошёлся** — перезапись из задачи
+//!   (**task-wins**: источник истины — задача, P5-T5), `If-Match` по
+//!   сохранённому `ETag`;
+//! * **наше, задачи нет** — событие-сирота: удаляется из календаря вместе со
+//!   строкой `calendar_events`. Так видно удаление задачи: строка `tasks`
+//!   исчезает каскадом, а событие у провайдера остаётся.
+//!
+//! Граница локальных изменений берётся до pull — фаза push в этом же модуле.
+
+use std::fmt;
+
+use chrono::{DateTime, Duration, Utc};
+use serde_json::Value;
+use sqlx::{PgPool, Row as _};
+use uuid::Uuid;
+
+use crate::calendar::ics::{TASK_MARKER, event_from_task, parse_events, uid_for_task};
+use crate::calendar::provider::{CalendarProvider, ConnectionParams, ProviderError, RemoteEvent};
+use crate::error::AppError;
+use crate::tasks::repo as tasks_repo;
+
+use crate::calendar::sync::config::ConnectionRow;
+use crate::crypto::envelope::Keyring;
+
+/// Маркер для документации: имя свойства, по которому событие опознаётся как наше.
+pub const MARKER: &str = TASK_MARKER;
+
+/// Связка, нужная каждой записи прогона: база, провайдер, параметры, подключение.
+///
+/// Собрана в структуру: у записи события четыре спутника, и функция с восемью
+/// аргументами нечитаема (и отвергается `clippy`).
+#[derive(Clone, Copy)]
+struct SyncTarget<'a> {
+    /// Пул базы.
+    pool: &'a PgPool,
+    /// Провайдер календаря.
+    provider: &'a dyn CalendarProvider,
+    /// Открытые параметры подключения.
+    params: &'a ConnectionParams,
+    /// Строка подключения.
+    connection: &'a ConnectionRow,
+}
+
+/// Что случилось с одним событием прогона.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Outcome {
+    /// Чужое событие — не трогали.
+    Ignored,
+    /// Наше, `ETag` совпал — писать нечего.
+    Unchanged,
+    /// Наше, строки не было — приняли.
+    Adopted,
+    /// Наше, `ETag` разошёлся — перезаписали из задачи.
+    Overwritten,
+    /// Наше, задачи нет — событие удалено.
+    Deleted,
+    /// Наше, но задачу нельзя перестроить (нет срока).
+    Skipped,
+}
+
+impl Outcome {
+    /// Учесть исход в статистике прогона.
+    fn merge(self, stats: &mut SyncStats) {
+        match self {
+            Self::Ignored => stats.ignored += 1,
+            Self::Unchanged => stats.unchanged += 1,
+            Self::Adopted => stats.adopted += 1,
+            Self::Overwritten => stats.overwritten += 1,
+            Self::Deleted => stats.deleted += 1,
+            Self::Skipped => stats.skipped += 1,
+        }
+    }
+}
+
+/// Что вышло из постановки синхронизации с дебаунсом (P5-T5c).
+///
+/// (Здесь только для [`SyncEnqueue::has_connection`] — см. [`crate::calendar::sync::queue`].)
+
+/// Итог одного прогона синхронизации.
+///
+/// Числа, а не «успех»: по ним видно, делал ли прогон что-то вообще, — это и
+/// есть проверка идемпотентности (`unchanged` растёт, стоят).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SyncStats {
+    /// Сколько событий вернул провайдер.
+    pub listed: usize,
+    /// Наши события, у которых `ETag` совпал с сохранённым: писать нечего.
+    pub unchanged: usize,
+    /// Новые строки `calendar_events` (событие было, строки не было).
+    pub adopted: usize,
+    /// Строки обновлены: событие перезаписано из задачи (task-wins).
+    pub overwritten: usize,
+    /// События-сироты удалены: задачи больше нет.
+    pub deleted: usize,
+    /// Чужие события (нет маркера) — пропущены.
+    pub ignored: usize,
+    /// Наши события, нельзя перестроить (у задачи нет срока).
+    pub skipped: usize,
+    /// Локальные изменения, отправленные в календарь (фаза push).
+    pub pushed: usize,
+    /// Локальные изменения, пропущенные в push: событие уже записал pull.
+    pub push_skipped: usize,
+}
+
+impl fmt::Display for SyncStats {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "событий {}, без изменений {}, принято {}, перезаписано {}, удалено {}, чужих {}, \
+             пропущено {}, отправлено {}, push-пуск{}",
+            self.listed,
+            self.unchanged,
+            self.adopted,
+            self.overwritten,
+            self.deleted,
+            self.ignored,
+            self.skipped,
+            self.pushed,
+            self.push_skipped
+        )
+    }
+}
+
+/// Синхронизировать одно подключение целиком.
+///
+/// # Ошибки
+///
+/// [`SyncError::NotActive`] — подключения нет/выключено; [`SyncError::Crypto`]
+/// — конверт не расшифрован; [`SyncError::Provider`] — отказ календаря;
+/// [`SyncError::Database`]/[`SyncError::Tasks`] — отказ базы;
+/// [`SyncError::Ics`] — ICS провайдера не разобран.
+pub async fn sync_connection(
+    pool: &PgPool,
+    provider: &dyn CalendarProvider,
+    keyring: Option<&Keyring>,
+    connection_id: Uuid,
+) -> Result<SyncStats, SyncError> {
+    let row = sqlx::query(
+        "SELECT id, user_id, provider, folder, last_sync_at, config \
+         FROM calendar_connections WHERE id = $1 AND active",
+    )
+    .bind(connection_id)
+    .fetch_optional(pool)
+    .await?;
+
+    let Some(row) = row else {
+        return Err(SyncError::NotActive(connection_id));
+    };
+    let connection = ConnectionRow {
+        id: row.try_get("id")?,
+        user_id: row.try_get("user_id")?,
+        provider: row.try_get("provider")?,
+        folder: row.try_get("folder")?,
+        last_sync_at: row.try_get("last_sync_at")?,
+        config: row.try_get("config")?,
+    };
+
+    if connection.provider != PROVIDER_CALDAV {
+        return Err(SyncError::UnsupportedProvider(connection.provider));
+    }
+    let params = params_from_config(&connection.config, &connection.folder, keyring)?;
+
+    // Граница локальных изменений берётся **до** pull: `last_sync_at`
+    // обновится в конце прогона, и push должен видеть ровно то, что изменилось
+    // с прошлого прогона, а не «ничего» (`updated_at > now()`).
+    let since = connection.last_sync_at;
+
+    // Отказ авторизации/сети виден до первой записи — прогон падает целиком,
+    // а не оставляет половину событий переписанными.
+    provider.connect(&params).await?;
+    let remote = provider.list(&params, connection.last_sync_at).await?;
+
+    let target = SyncTarget {
+        pool,
+        provider,
+        params: &params,
+        connection: &connection,
+    };
+
+    let mut stats = SyncStats {
+        listed: remote.len(),
+        ..SyncStats::default()
+    };
+    // Задачи, события которых pull уже записал в этом прогоне: их содержимое
+    // в календаре актуально, повторная отправка была бы лишней записью.
+    let mut written: Vec<Uuid> = Vec::new();
+    for event in &remote {
+        let (outcome, recorded) = sync_event(&target, event).await?;
+        if let Some(task_id) = recorded {
+            written.push(task_id);
+        }
+        outcome.merge(&mut stats);
+    }
+    let listed: Vec<String> = remote.iter().map(|event| event.uid.clone()).collect();
+    push_changes(&target, since, &written, &listed, &mut stats).await?;
+
+    sqlx::query("UPDATE calendar_connections SET last_sync_at = now() WHERE id = $1")
+        .bind(connection.id)
+        .execute(pool)
+        .await?;
+
+    tracing::info!(
+        connection_id = %connection.id,
+        user_id = %connection.user_id,
+        stats = %stats,
+        "calendar.sync: прогон завершён"
+    );
+    Ok(stats)
+}
+
+/// Разобрать одно событие провайдера.
+///
+/// Возвращает исход и `Some(task_id)`, если событие в календаре оказалось
+/// записано из задачи этим прогоном: такие задачи фаза push не отправляет
+/// второй раз (`written` в [`sync_connection`]).
+async fn sync_event(
+    target: &SyncTarget<'_>,
+    event: &RemoteEvent,
+) -> Result<(Outcome, Option<Uuid>), SyncError> {
+    let SyncTarget {
+        pool,
+        provider,
+        params,
+        connection,
+    } = *target;
+    let parsed = parse_events(&event.ics)?;
+    // Событие в коллекции одно: сервер адресует файл целиком. Если `UID`
+    // не совпал ни с одним `VEVENT`, берём единственный разобранный.
+    let ours = parsed
+        .iter()
+        .find(|item| item.uid.as_deref() == Some(event.uid.as_str()))
+        .or_else(|| parsed.first());
+    let Some(parsed) = ours else {
+        tracing::debug!(uid = %event.uid, "calendar.sync: пустой ICS — пропуск");
+        return Ok((Outcome::Ignored, None));
+    };
+    // Маркера нет — событие чужое: не пишем и не удаляем.
+    let Some(task_id) = parsed.task_id else {
+        return Ok((Outcome::Ignored, None));
+    };
+    // Маркер есть, `UID` не наш: чужой копии мы не хозяева. Вторую копию той
+    // же задачи не создаём — иначе в календаре пользователя будет два события
+    // об одной задаче; поэтому задача попадает в push-пуски.
+    let expected_uid = uid_for_task(task_id);
+    if event.uid != expected_uid {
+        tracing::warn!(
+            uid = %event.uid,
+            %task_id,
+            "calendar.sync: событие с маркером, но чужим UID — пропуск"
+        );
+        return Ok((Outcome::Ignored, Some(task_id)));
+    }
+
+    let stored: Option<String> = sqlx::query_scalar(
+        "SELECT e_tag FROM calendar_events WHERE connection_id = $1 AND remote_uid = $2",
+    )
+    .bind(connection.id)
+    .bind(&event.uid)
+    .fetch_optional(pool)
+    .await?;
+
+    let task = tasks_repo::get(pool, connection.user_id, task_id).await?;
+
+    match task {
+        // Задача исчезла, событие осталось: убираем событие и строку привязки.
+        None => {
+            match provider
+                .delete(params, &event.uid, event.etag.as_deref())
+                .await
+            {
+                Ok(()) | Err(ProviderError::NotFound) => {}
+                Err(err) => return Err(err.into()),
+            }
+            sqlx::query("DELETE FROM calendar_events WHERE connection_id = $1 AND remote_uid = $2")
+                .bind(connection.id)
+                .bind(&event.uid)
+                .execute(pool)
+                .await?;
+            tracing::info!(
+                uid = %event.uid,
+                %task_id,
+                "calendar.sync: задачи нет — событие удалено из календаря"
+            );
+            Ok((Outcome::Deleted, None))
+        }
+        Some(task) => {
+            if let (Some(stored), Some(remote)) = (stored.as_deref(), event.etag.as_deref())
+                && stored == remote
+            {
+                return Ok((Outcome::Unchanged, None));
+            }
+            // task-wins: содержимое события собирается из задачи.
+            let ics = match event_from_task(&task) {
+                Ok(ics) => ics,
+                Err(err) => {
+                    // Строить событие не из чего (нет срока) — оставляем как
+                    // есть и говорим об этом в логе, а не переписываем наугад.
+                    tracing::warn!(
+                        uid = %event.uid,
+                        %task_id,
+                        error = %err,
+                        "calendar.sync: событие из задачи не построить — пропуск"
+                    );
+                    return Ok((Outcome::Skipped, None));
+                }
+            };
+            let rewrite = RemoteEvent {
+                uid: event.uid.clone(),
+                // `If-Match` — по версии, которую мы только что прочитали:
+                // перезаписываем ровно её. Если между листингом и записью
+                // событие изменил кто-то ещё, провайдер ответит `Conflict`.
+                etag: event.etag.clone(),
+                ics,
+            };
+            let etag = provider.put(params, &rewrite).await?;
+            upsert_event(
+                pool,
+                connection.id,
+                &event.uid,
+                Some(&etag),
+                task_id,
+                parsed.starts_at,
+                parsed.ends_at,
+            )
+            .await?;
+            tracing::info!(
+                uid = %event.uid,
+                %task_id,
+                "calendar.sync: событие перезаписано из задачи (task-wins)"
+            );
+            Ok((
+                if stored.is_some() {
+                    Outcome::Overwritten
+                } else {
+                    Outcome::Adopted
+                },
+                Some(task_id),
+            ))
+        }
+    }
+}
+
+/// Отправить локальные изменения задач в календарь (фаза push).
+///
+/// Две работы, в этом порядке:
+///
+/// 1. **Восстановление пропавших событий.** Привязки, чьи `UID` не пришли в
+///    листинге, — это события, удалённые в календаре (CalDAV отдаёт коллекцию
+///    целиком, дельты по времени у него нет). Если задача жива, событие
+///    создаётся заново; если задача удалена — строка привязки убирается.
+/// 2. **Локальные изменения.** Задачи с `updated_at > since` (та же граница,
+///    что у pull — [`changed_tasks`]). Задачи, событие которых pull уже записал
+///    в этом прогоне (`written`), пропускаются: их содержимое в календаре
+///    актуально, а второй `put` — лишняя запись. Исход «без изменений» из
+///    пропуска **не** исключается: если задача изменилась локально, а событие
+///    никто не тогал, `ETag` совпадает, pull ничего не пишет — и именно такую
+///    задачу push обязан перезаписать.
+///
+/// `If-Match` берётся по `ETag` сохранённой привязки, а не по версии из
+/// листинга: перезаписывается версия, которую мы сами писали последней.
+///
+/// # Ошибки
+///
+/// [`SyncError::Provider`] — отказ календаря, кроме разобранных случаев;
+/// [`SyncError::Database`]/[`SyncError::Tasks`]/[`SyncError::Ics`] — отказ базы
+/// или нечитаемая задача.
+async fn push_changes(
+    target: &SyncTarget<'_>,
+    since: Option<DateTime<Utc>>,
+    written: &[Uuid],
+    listed: &[String],
+    stats: &mut SyncStats,
+) -> Result<(), SyncError> {
+    let SyncTarget {
+        pool, connection, ..
+    } = *target;
+    // Задачи, которые push уже записал в этом прогоне: второй записи не делаем.
+    let mut recorded: Vec<Uuid> = Vec::new();
+
+    // (1) Привязки, чьих событий в календаре больше нет.
+    let bindings = sqlx::query(
+        "SELECT remote_uid, task_id FROM calendar_events WHERE connection_id = $1 ORDER BY remote_uid",
+    )
+    .bind(connection.id)
+    .fetch_all(pool)
+    .await?;
+    for row in bindings {
+        let uid: String = row.try_get("remote_uid")?;
+        let task_id: Uuid = row.try_get("task_id")?;
+        if listed.iter().any(|item| item == &uid) {
+            continue;
+        }
+        let Some(task) = tasks_repo::get(pool, connection.user_id, task_id).await? else {
+            // Задачи нет и события нет — строка привязки больше не нужна.
+            sqlx::query("DELETE FROM calendar_events WHERE connection_id = $1 AND remote_uid = $2")
+                .bind(connection.id)
+                .bind(&uid)
+                .execute(pool)
+                .await?;
+            continue;
+        };
+        let ics = match event_from_task(&task) {
+            Ok(ics) => ics,
+            Err(err) => {
+                tracing::warn!(
+                    %task_id,
+                    error = %err,
+                    "calendar.sync: событие из задачи не построить — восстановление пропущено"
+                );
+                stats.skipped += 1;
+                continue;
+            }
+        };
+        write_event(target, &uid, task_id, &ics, None).await?;
+        recorded.push(task_id);
+        stats.pushed += 1;
+        tracing::info!(
+            %task_id,
+            %uid,
+            "calendar.sync: событие исчезло из календаря — создано заново"
+        );
+    }
+
+    // (2) Изменённые задачи.
+    let changed = changed_tasks(pool, connection.user_id, since).await?;
+    for task_id in changed {
+        // Событие этой задачи уже записано фазой pull — второй раз не пишем.
+        if written.contains(&task_id) {
+            stats.push_skipped += 1;
+            continue;
+        }
+        if recorded.contains(&task_id) {
+            continue;
+        }
+        // Удалённую задачу здесь не обрабатываем: её событие убирает pull
+        // (строка `tasks` ушла каском, событие вернулось в листинге).
+        let Some(task) = tasks_repo::get(pool, connection.user_id, task_id).await? else {
+            continue;
+        };
+        let ics = match event_from_task(&task) {
+            Ok(ics) => ics,
+            Err(err) => {
+                tracing::warn!(
+                    %task_id,
+                    error = %err,
+                    "calendar.sync: событие из задачи не построить — push пропущен"
+                );
+                stats.skipped += 1;
+                continue;
+            }
+        };
+        let uid = uid_for_task(task_id);
+        let stored: Option<String> = sqlx::query_scalar(
+            "SELECT e_tag FROM calendar_events WHERE connection_id = $1 AND remote_uid = $2",
+        )
+        .bind(connection.id)
+        .bind(&uid)
+        .fetch_optional(pool)
+        .await?;
+
+        write_event(target, &uid, task_id, &ics, stored.as_deref()).await?;
+        stats.pushed += 1;
+        tracing::info!(
+            %task_id,
+            %uid,
+            "calendar.sync: локальное изменение отправлено в календарь"
+        );
+    }
+    Ok(())
+}
+
+/// Записать событие задачи в календарь и связать его с задачей.
+///
+/// `if_match` — версия, которую перезаписываем (`None` — создание). Если
+/// провайдер отвечает «события нет», оно создаётся заново: расхождение
+/// «строка привязки есть, события нет» разрешается в пользу задачи.
+async fn write_event(
+    target: &SyncTarget<'_>,
+    uid: &str,
+    task_id: Uuid,
+    ics: &str,
+    if_match: Option<&str>,
+) -> Result<(), SyncError> {
+    let SyncTarget {
+        pool,
+        provider,
+        params,
+        connection,
+    } = *target;
+    let rewrite = RemoteEvent {
+        uid: uid.to_owned(),
+        etag: if_match.map(|etag| etag.to_owned()),
+        ics: ics.to_owned(),
+    };
+    let etag = match if_match {
+        Some(_) => match provider.put(params, &rewrite).await {
+            Ok(etag) => etag,
+            // Событие удаляли в календаре — возвращаем его, а не падаем.
+            Err(ProviderError::NotFound) => {
+                let create = RemoteEvent {
+                    uid: uid.to_owned(),
+                    etag: None,
+                    ics: ics.to_owned(),
+                };
+                provider.put(params, &create).await?
+            }
+            Err(err) => return Err(err.into()),
+        },
+        None => provider.put(params, &rewrite).await?,
+    };
+
+    let parsed = parse_events(ics)?;
+    let (starts_at, ends_at) = parsed
+        .first()
+        .map(|item| (item.starts_at, item.ends_at))
+        .unwrap_or((None, None));
+    upsert_event(
+        pool,
+        connection.id,
+        uid,
+        Some(&etag),
+        task_id,
+        starts_at,
+        ends_at,
+    )
+    .await?;
+    Ok(())
+}
+
+/// Записать связь «событие ↔ задача» (по ключу `(connection_id, remote_uid)`).
+async fn upsert_event(
+    pool: &PgPool,
+    connection_id: Uuid,
+    remote_uid: &str,
+    etag: Option<&str>,
+    task_id: Uuid,
+    starts_at: Option<DateTime<Utc>>,
+    ends_at: Option<DateTime<Utc>>,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "INSERT INTO calendar_events \
+         (connection_id, remote_uid, e_tag, task_id, ical_utcstart, ical_utcend) \
+         VALUES ($1, $2, $3, $4, $5, $6) \
+         ON CONFLICT (connection_id, remote_uid) DO UPDATE SET \
+         e_tag = EXCLUDED.e_tag, task_id = EXCLUDED.task_id, \
+         ical_utcstart = EXCLUDED.ical_utcstart, ical_utcend = EXCLUDED.ical_utcend",
+    )
+    .bind(connection_id)
+    .bind(remote_uid)
+    .bind(etag)
+    .bind(task_id)
+    .bind(starts_at)
+    .bind(ends_at)
+    .execute(pool)
+    .await
+    .map(|_| ())
+}
+
+/// Сколько задач пользователя изменилось после `since` (для карты push, P5-T5b).
+///
+/// Оставлено здесь, чтобы контракт «what считается локальным изменением» жил
+/// рядом с синхронизацией: `updated_at > last_sync_at`.
+///
+/// # Ошибки
+///
+/// `sqlx::Error` — сбой запроса.
+pub async fn changed_tasks(
+    pool: &PgPool,
+    user_id: Uuid,
+    since: Option<DateTime<Utc>>,
+) -> Result<Vec<Uuid>, sqlx::Error> {
+    sqlx::query_scalar(
+        "SELECT id FROM tasks WHERE user_id = $1 \
+         AND ($2::timestamptz IS NULL OR updated_at > $2) ORDER BY updated_at",
+    )
+    .bind(user_id)
+    .bind(since)
+    .fetch_all(pool)
+    .await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stats_are_printed_as_numbers() {
+        let stats = SyncStats {
+            listed: 5,
+            unchanged: 3,
+            overwritten: 1,
+            ignored: 1,
+            ..SyncStats::default()
+        };
+        let text = stats.to_string();
+        assert!(
+            text.contains('5') && text.contains('3'),
+            "числа на месте: {text}"
+        );
+    }
+}
