@@ -1,0 +1,109 @@
+name: Deploy image
+
+# Публикация образа по тегу (шаг 6 карты P9-T1, ТЗ §15). Только ручной запуск:
+# `Run workflow` с указанием тега — автоматического деплоя нет.
+#
+# Что делает джоба: собирает образ из Dockerfile, проверяет, что prod-compose
+# остаётся валидным, публикует образ в реестр по тегу и печатает digest —
+# именно его оператор подставляет в deploy/prod/compose.yaml (правило
+# `deploy/hardening.md:64`).
+#
+# Чего джоба НЕ делает: не разворачивает ничего на прод-хосте. Развёртывание
+# остаётся ручным и описано в docs/ops/deploy.md §4 — у GitHub-раннера нет
+# доступа к прод-хосту, а «деплой» из CI без подтверждения оператора
+# противоречил бы требованию ТЗ о ручном подтверждении.
+#
+# Подтверждение: `environment: production` — в настройках репозитория у него
+# должны быть required reviewers; без подтверждения джоба не начнётся.
+#
+# Секреты реестра берутся из секретов репозитория (REGISTRY_USER, REGISTRY_TOKEN)
+# и в файле не хранятся.
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Тег образа (например 0.1.0 или v0.1.0)"
+        required: true
+        type: string
+
+concurrency:
+  group: deploy-${{ inputs.tag }}
+  cancel-in-progress: false
+
+env:
+  REGISTRY: registry.example
+  IMAGE_NAME: plansrv
+
+jobs:
+  build-and-push:
+    name: build и push по тегу
+    runs-on: [self-hosted, linux, x64]
+    environment: production
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Собрать образ по тегу
+        env:
+          TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          podman build -t "${REGISTRY}/${IMAGE_NAME}:${TAG}" --file Dockerfile .
+          podman image inspect "${REGISTRY}/${IMAGE_NAME}:${TAG}" \
+            --format 'образ собран: {{.Id}}'
+
+      - name: Prod-compose остаётся валидным (оба профиля)
+        env:
+          # Значения-заглушки: compose проверяет только схему, а формы `${VAR:?…}`
+          # без значений останавливают рендер.
+          WEBHOOK_DOMAIN: planner.example.com
+          WEBHOOK_PATH: /webhook/abcdef123456
+          PG_URL: postgres://planner:placeholder@postgres:5432/planner
+          PG_PASSWORD: placeholder
+          MINIO_ROOT_USER: placeholder
+          MINIO_ROOT_PASSWORD: placeholder
+          PG_EXPORTER_DSN: postgresql://planner:placeholder@postgres:5432/planner?sslmode=disable
+          GRAFANA_ADMIN_USER: placeholder
+          GRAFANA_ADMIN_PASSWORD: placeholder
+        run: |
+          set -euo pipefail
+          podman-compose -f deploy/prod/compose.yaml config >/dev/null
+          podman-compose --profile monitoring -f deploy/prod/compose.yaml config >/dev/null
+          echo "prod-compose валиден в обоих профилях"
+
+      - name: Вход в реестр
+        env:
+          REGISTRY_USER: ${{ secrets.REGISTRY_USER }}
+          REGISTRY_TOKEN: ${{ secrets.REGISTRY_TOKEN }}
+        run: |
+          set -euo pipefail
+          podman login "${REGISTRY}" \
+            --username "${REGISTRY_USER}" \
+            --password "${REGISTRY_TOKEN}"
+
+      - name: Опубликовать образ по тегу
+        env:
+          TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          podman push "${REGISTRY}/${IMAGE_NAME}:${TAG}"
+
+      - name: Напечатать digest для deploy/prod/compose.yaml
+        env:
+          TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          DIGEST=$(podman inspect --format '{{.Digest}}' "${REGISTRY}/${IMAGE_NAME}:${TAG}")
+          echo "digest=${DIGEST}" >> "${GITHUB_OUTPUT:-/dev/null}"
+          {
+            echo "### Образ опубликован"
+            echo
+            echo "Тег: \`${TAG}\`"
+            echo
+            echo "Строка для deploy/prod/compose.yaml:"
+            echo
+            echo "\`image: ${REGISTRY}/${IMAGE_NAME}@${DIGEST}\`"
+          } >> "${GITHUB_STEP_SUMMARY}"
