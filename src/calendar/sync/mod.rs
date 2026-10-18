@@ -46,7 +46,6 @@
 //! Все публичные символы переименованы в [`SyncError`], [`CalendarSyncHandler`]
 //! и т. д., чтобы внешние вызовы `crate::calendar::sync::…` не менялись.
 
-use crate::crypto::envelope::Keyring;
 
 pub mod config;
 pub mod handler;

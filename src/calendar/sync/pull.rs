@@ -20,7 +20,7 @@
 
 use std::fmt;
 
-use chrono::{DateTime, Duration, Utc};
+use chrono::{DateTime, Utc};
 use serde_json::Value;
 use sqlx::{PgPool, Row as _};
 use uuid::Uuid;
@@ -103,10 +103,6 @@ impl Outcome {
         }
     }
 }
-
-/// Что вышло из постановки синхронизации с дебаунсом (P5-T5c).
-///
-/// (Здесь только для [`SyncEnqueue::has_connection`] — см. [`crate::calendar::sync::queue`].)
 
 /// Итог одного прогона синхронизации.
 ///

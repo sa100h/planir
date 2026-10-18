@@ -5,12 +5,10 @@
 //! (CalDAV дельты по времени не отдаёт), поэтому чаще, чем раз в окно, его
 //! гонять нечего. Отдельно — ежедневный realign (страховка на сутки).
 
-use std::future::Future;
-use std::pin::Pin;
 
 use chrono::{DateTime, Duration, Utc};
 use serde_json::{Value, json};
-use sqlx::{PgPool, Row as _};
+use sqlx::PgPool;
 use uuid::Uuid;
 
 use crate::error::AppError;
