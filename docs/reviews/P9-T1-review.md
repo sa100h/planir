@@ -64,8 +64,9 @@ $ python3 -c "import yaml;d=yaml.safe_load(open('deploy/prod/compose.yaml'));pri
 Строка 219 `      - /: /host:ro` — это YAML-mapping `{"/": "/host:ro"}`
 (двоеточие + пробел = признак пары ключ/значение), а не строка тома.
 Контрпример (в копии, вне ветки, `/tmp/p9t1-probe`): заменяю **только** эту
-строку на `- "/:/host:ro"` → `config --profile monitoring` даёт exit 0 и 18
-сервисов. Значит, причина именно она.
+строку на `- "/:/host:ro"` → `config --profile monitoring` даёт exit 0, 12
+сервисов и 6 томов в выводе (в т.ч. `node_exporter.volumes: ['/proc:/proc:ro',
+'/sys:/sys:ro', '/:/host:ro']`). Значит, причина именно она.
 
 ### 3. Парсинг всех YAML в `deploy/` через `python3` — 7 файлов OK
 
@@ -207,9 +208,11 @@ Error: adapting config using caddyfile: /cfg/no-autohttps.Caddyfile:28: unrecogn
    (`Dockerfile`, последняя строка) — команда `--migrate` доходит до бинарника.
    **Вывод:** критерий выполнен.
 
-6. **Образы по digest.** Все 11 образов имеют форму `repo@sha256:…`, но значения
-   — литералы `sha256:PLACEHOLDER_DIGEST_*` (`APP`, `PG`, `REDIS`, `MINIO`,
-   `CADDY`, `PROM`, `AM`, `NODE`, `PGEXP`, `GRAF`). То есть в репозитории **не
+6. **Образы по digest.** Все 12 ссылок на образы (10 различных образов) имеют
+   форму `repo@sha256:…`, но значения — литералы `sha256:PLACEHOLDER_DIGEST_*`
+   (`APP`, `PG`, `REDIS`, `MINIO`, `CADDY`, `PROM`, `AM`, `NODE`, `PGEXP`, `GRAF`;
+   `grep -c 'image:'` → 12, `grep -o 'PLACEHOLDER_DIGEST_[A-Z]*' | sort -u` → 10).
+   То есть в репозитории **не
    зафиксирован ни один реальный digest**, а сам `compose` в текущем виде не
    поднимается: `caddy:2.8-alpine@sha256:PLACEHOLDER_DIGEST_CADDY` — невалидная
    ссылка на образ. В `metadata.open_items` исполнитель это честно пишет, но в
@@ -313,8 +316,8 @@ Error: adapting config using caddyfile: /cfg/no-autohttps.Caddyfile:28: unrecogn
 ### Не блокирующие
 
 7. **Digest'ы — заглушки, и указанная в `deploy.md` команда их так не подставит.**
-   `sha256:PLACEHOLDER_DIGEST_*` (11 образов) — критерий «образы зафиксированы по
-   digest» фактически не выполнен (в `open_items` исполнителя это признано, в
+   `sha256:PLACEHOLDER_DIGEST_*` (12 ссылок на образы, 10 различных) — критерий
+   «образы зафиксированы по digest» фактически не выполнен (в `open_items` исполнителя это признано, в
    summary — нет). Сверх того, `docs/ops/deploy.md:44`:
    `DIGEST=$(podman inspect registry.example/plansrv:latest --format '{{index .RepoDigests 0}}')`
    возвращает **`repo@sha256:…`** целиком; подстановка этой строки «вместо
@@ -326,7 +329,8 @@ Error: adapting config using caddyfile: /cfg/no-autohttps.Caddyfile:28: unrecogn
    `deploy/prod/compose.yaml:35` — `DATABASE_URL: "${PG_URL}?user=planner&password=planner"`,
    `:115 POSTGRES_PASSWORD: planner`, `:148 MINIO_ROOT_PASSWORD: planner123456`.
    sqlx применяет query-параметры `user`/`password` уже после разбора URI
-   (`sqlx-postgres-0.8.6/src/options/parse.rs:60-88`), то есть **пароль БД в
+   (`sqlx-postgres-0.8.6/src/options/parse.rs`: цикл по `url.query_pairs()` —
+   строки 50-88, ветки `user`/`password` — 86-88), то есть **пароль БД в
    проде задан литералом из репозитория** и значение `password` внутри `PG_URL`
    им же и перекрывается; при незаданном `PG_URL` config-вывод показывает
    `DATABASE_URL: ?user=planner&password=planner` (не строка подключения).
