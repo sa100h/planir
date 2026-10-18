@@ -153,42 +153,83 @@ async fn explain_list(
         .fetch_one(pool)
         .await?;
 
-    let rows = sqlx::query(
-        "EXPLAIN (ANALYZE, BUFFERS) \
-         SELECT id, user_id, title, description, due_at, remind_at, status, priority, tags, \
-         created_at, updated_at \
-         FROM tasks \
-         WHERE user_id = $1 \
-           AND ($2::text IS NULL OR status = $2) \
-           AND ($3::timestamptz IS NULL OR due_at >= $3) \
-           AND ($4::timestamptz IS NULL OR due_at <= $4) \
-           AND ($5::int IS NULL OR priority = $5) \
-           AND ($6::text[] IS NULL OR tags && $6) \
-           AND ($7::text IS NULL
-                OR search @@ websearch_to_tsquery('russian', $7))
-           AND ($8::int IS NULL \
-                OR (array_position(ARRAY['backlog','todo','doing','done','canceled'], status), \
-                    COALESCE(due_at, 'infinity'::timestamptz), priority, created_at, id) \
-                   > ($8::int, $9::timestamptz, $10::int, $11::timestamptz, $12::uuid)) \
-         ORDER BY array_position(ARRAY['backlog','todo','doing','done','canceled'], status), \
-                  COALESCE(due_at, 'infinity'::timestamptz), priority, created_at, id \
-         LIMIT $13",
-    )
-    .bind(user_id)
-    .bind(None::<&str>)
-    .bind(None::<chrono::DateTime<chrono::Utc>>)
-    .bind(None::<chrono::DateTime<chrono::Utc>>)
-    .bind(None::<i32>)
-    .bind(None::<Vec<String>>)
-    .bind(q)
-    .bind(None::<i32>)
-    .bind(None::<chrono::DateTime<chrono::Utc>>)
-    .bind(None::<i32>)
-    .bind(None::<chrono::DateTime<chrono::Utc>>)
-    .bind(None::<Uuid>)
-    .bind(50_i64)
-    .fetch_all(pool)
-    .await?;
+    let rows = if let Some(q) = q {
+        // С поиском — отдельный SQL-литерал, как у `tasks::repo::list`. Два
+        // разных литерала (с поиском и без) дают планировщику два кастомных
+        // плана, поэтому в плане с `--q` всегда `Bitmap Index Scan on
+        // tasks_search_fts`, а не Seq Scan из generic-плана.
+        sqlx::query(
+            "EXPLAIN (ANALYZE, BUFFERS) \
+             SELECT id, user_id, title, description, due_at, remind_at, status, priority, tags, \
+             created_at, updated_at \
+             FROM tasks \
+             WHERE user_id = $1 \
+               AND ($2::text IS NULL OR status = $2) \
+               AND ($3::timestamptz IS NULL OR due_at >= $3) \
+               AND ($4::timestamptz IS NULL OR due_at <= $4) \
+               AND ($5::int IS NULL OR priority = $5) \
+               AND ($6::text[] IS NULL OR tags && $6) \
+               AND search @@ websearch_to_tsquery('russian', $7) \
+               AND ($8::int IS NULL \
+                    OR (array_position(ARRAY['backlog','todo','doing','done','canceled'], status), \
+                        COALESCE(due_at, 'infinity'::timestamptz), priority, created_at, id) \
+                       > ($8::int, $9::timestamptz, $10::int, $11::timestamptz, $12::uuid)) \
+             ORDER BY array_position(ARRAY['backlog','todo','doing','done','canceled'], status), \
+                      COALESCE(due_at, 'infinity'::timestamptz), priority, created_at, id \
+             LIMIT $13",
+        )
+        .bind(user_id)
+        .bind(None::<&str>)
+        .bind(None::<chrono::DateTime<chrono::Utc>>)
+        .bind(None::<chrono::DateTime<chrono::Utc>>)
+        .bind(None::<i32>)
+        .bind(None::<Vec<String>>)
+        .bind(q)
+        .bind(None::<i32>)
+        .bind(None::<chrono::DateTime<chrono::Utc>>)
+        .bind(None::<i32>)
+        .bind(None::<chrono::DateTime<chrono::Utc>>)
+        .bind(None::<Uuid>)
+        .bind(50_i64)
+        .fetch_all(pool)
+        .await?
+    } else {
+        // Without search — literal without the FTS branch and without the `q`
+        // bind parameter (parameter numbering shifts by one).
+        sqlx::query(
+            "EXPLAIN (ANALYZE, BUFFERS) \
+             SELECT id, user_id, title, description, due_at, remind_at, status, priority, tags, \
+             created_at, updated_at \
+             FROM tasks \
+             WHERE user_id = $1 \
+               AND ($2::text IS NULL OR status = $2) \
+               AND ($3::timestamptz IS NULL OR due_at >= $3) \
+               AND ($4::timestamptz IS NULL OR due_at <= $4) \
+               AND ($5::int IS NULL OR priority = $5) \
+               AND ($6::text[] IS NULL OR tags && $6) \
+               AND ($7::int IS NULL \
+                    OR (array_position(ARRAY['backlog','todo','doing','done','canceled'], status), \
+                        COALESCE(due_at, 'infinity'::timestamptz), priority, created_at, id) \
+                       > ($7::int, $8::timestamptz, $9::int, $10::timestamptz, $11::uuid)) \
+             ORDER BY array_position(ARRAY['backlog','todo','doing','done','canceled'], status), \
+                      COALESCE(due_at, 'infinity'::timestamptz), priority, created_at, id \
+             LIMIT $12",
+        )
+        .bind(user_id)
+        .bind(None::<&str>)
+        .bind(None::<chrono::DateTime<chrono::Utc>>)
+        .bind(None::<chrono::DateTime<chrono::Utc>>)
+        .bind(None::<i32>)
+        .bind(None::<Vec<String>>)
+        .bind(None::<i32>)
+        .bind(None::<chrono::DateTime<chrono::Utc>>)
+        .bind(None::<i32>)
+        .bind(None::<chrono::DateTime<chrono::Utc>>)
+        .bind(None::<Uuid>)
+        .bind(50_i64)
+        .fetch_all(pool)
+        .await?
+    };
 
     println!("--- EXPLAIN (ANALYZE, BUFFERS), tg_user_id = {tg_user_id} ---");
     for row in rows {

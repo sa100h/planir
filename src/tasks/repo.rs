@@ -206,41 +206,84 @@ pub async fn list(
     };
     let tags = (!filter.tags.is_empty()).then(|| filter.tags.clone());
 
-    let rows = sqlx::query(
-        "SELECT id, user_id, title, description, due_at, remind_at, status, priority, tags, \
-         created_at, updated_at \
-         FROM tasks \
-         WHERE user_id = $1 \
-           AND ($2::text IS NULL OR status = $2) \
-           AND ($3::timestamptz IS NULL OR due_at >= $3) \
-           AND ($4::timestamptz IS NULL OR due_at <= $4) \
-           AND ($5::int IS NULL OR priority = $5) \
-           AND ($6::text[] IS NULL OR tags && $6) \
-           AND ($7::text IS NULL
-                OR search @@ websearch_to_tsquery('russian', $7))
-           AND ($8::int IS NULL \
-                OR (array_position(ARRAY['backlog','todo','doing','done','canceled'], status), \
-                    COALESCE(due_at, 'infinity'::timestamptz), priority, created_at, id) \
-                   > ($8::int, $9::timestamptz, $10::int, $11::timestamptz, $12::uuid)) \
-         ORDER BY array_position(ARRAY['backlog','todo','doing','done','canceled'], status), \
-                  COALESCE(due_at, 'infinity'::timestamptz), priority, created_at, id \
-         LIMIT $13",
-    )
-    .bind(user_id)
-    .bind(filter.status.map(TaskStatus::as_str))
-    .bind(filter.due_from.map(to_db))
-    .bind(filter.due_to.map(to_db))
-    .bind(filter.priority)
-    .bind(tags)
-    .bind(filter.q.as_deref())
-    .bind(rank)
-    .bind(due_key)
-    .bind(priority_key)
-    .bind(created_at_key)
-    .bind(id_key)
-    .bind(limit + 1)
-    .fetch_all(pool)
-    .await?;
+    let rows = if let Some(q) = filter.q.as_deref() {
+        // Поиск включён: предикат `search @@ …` — отдельный SQL-литерал с
+        // отдельным bind-параметром для `q`. Два статических литерала (с
+        // поиском и без) дают планировщику два кастомных плана вместо одного
+        // generic-плана: в плане с поиском всегда `Bitmap Index Scan on
+        // tasks_search_fts`, а не Seq Scan (см. отчёт P2-T2b, раздел
+        // «Латентный риск: предикат не sargable»).
+        sqlx::query(
+            "SELECT id, user_id, title, description, due_at, remind_at, status, priority, tags, \
+             created_at, updated_at \
+             FROM tasks \
+             WHERE user_id = $1 \
+               AND ($2::text IS NULL OR status = $2) \
+               AND ($3::timestamptz IS NULL OR due_at >= $3) \
+               AND ($4::timestamptz IS NULL OR due_at <= $4) \
+               AND ($5::int IS NULL OR priority = $5) \
+               AND ($6::text[] IS NULL OR tags && $6) \
+               AND search @@ websearch_to_tsquery('russian', $7) \
+               AND ($8::int IS NULL \
+                    OR (array_position(ARRAY['backlog','todo','doing','done','canceled'], status), \
+                        COALESCE(due_at, 'infinity'::timestamptz), priority, created_at, id) \
+                       > ($8::int, $9::timestamptz, $10::int, $11::timestamptz, $12::uuid)) \
+             ORDER BY array_position(ARRAY['backlog','todo','doing','done','canceled'], status), \
+                      COALESCE(due_at, 'infinity'::timestamptz), priority, created_at, id \
+             LIMIT $13",
+        )
+        .bind(user_id)
+        .bind(filter.status.map(TaskStatus::as_str))
+        .bind(filter.due_from.map(to_db))
+        .bind(filter.due_to.map(to_db))
+        .bind(filter.priority)
+        .bind(tags)
+        .bind(q)
+        .bind(rank)
+        .bind(due_key)
+        .bind(priority_key)
+        .bind(created_at_key)
+        .bind(id_key)
+        .bind(limit + 1)
+        .fetch_all(pool)
+        .await?
+    } else {
+        // Поиска нет: предикат про `search` опущен в литерале, поэтому bind-
+        // параметр для `q` тоже отсутствует (сдвиг нумерации на один). Отдельный
+        // литерал без поиска не сворачивается в generic-план: у него свой план.
+        sqlx::query(
+            "SELECT id, user_id, title, description, due_at, remind_at, status, priority, tags, \
+             created_at, updated_at \
+             FROM tasks \
+             WHERE user_id = $1 \
+               AND ($2::text IS NULL OR status = $2) \
+               AND ($3::timestamptz IS NULL OR due_at >= $3) \
+               AND ($4::timestamptz IS NULL OR due_at <= $4) \
+               AND ($5::int IS NULL OR priority = $5) \
+               AND ($6::text[] IS NULL OR tags && $6) \
+               AND ($7::int IS NULL \
+                    OR (array_position(ARRAY['backlog','todo','doing','done','canceled'], status), \
+                        COALESCE(due_at, 'infinity'::timestamptz), priority, created_at, id) \
+                       > ($7::int, $8::timestamptz, $9::int, $10::timestamptz, $11::uuid)) \
+             ORDER BY array_position(ARRAY['backlog','todo','doing','done','canceled'], status), \
+                      COALESCE(due_at, 'infinity'::timestamptz), priority, created_at, id \
+             LIMIT $12",
+        )
+        .bind(user_id)
+        .bind(filter.status.map(TaskStatus::as_str))
+        .bind(filter.due_from.map(to_db))
+        .bind(filter.due_to.map(to_db))
+        .bind(filter.priority)
+        .bind(tags)
+        .bind(rank)
+        .bind(due_key)
+        .bind(priority_key)
+        .bind(created_at_key)
+        .bind(id_key)
+        .bind(limit + 1)
+        .fetch_all(pool)
+        .await?
+    };
 
     let mut tasks = rows
         .iter()
