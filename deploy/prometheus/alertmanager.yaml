@@ -1,0 +1,35 @@
+# P9-T1: конфиг Alertmanager (ТЗ §12.5).
+#
+# Путь алертов: Prometheus → Alertmanager → Telegram-бот через webhook
+# (секрет в X-Telegram-Bot-Api-Secret-Token).
+#
+# Секреты (bot token, webhook_path) НЕ в репозитории — см.
+# docs/ops/monitoring.md. Здесь — только структура, без значений.
+
+global:
+  resolve_timeout: 5m
+
+route:
+  receiver: telegram
+  group_by: [alertname]
+  group_wait: 30s
+  group_interval: 5m
+  repeat_interval: 1h
+  routes:
+    - match:
+        severity: page
+      receiver: telegram
+    - match:
+        severity: warning
+      receiver: telegram
+
+receivers:
+  - name: telegram
+    telegram_configs:
+      # bot_token и webhook_path — из systemd credentials / env (НЕ в репозитории).
+      bot_token: "__SECRET__"
+      webhook_path: "/bot__SECRET__"
+      chat_id: "__ADMIN_CHAT_ID__"
+      # секрет проверки (ТЗ §12.3, P3-T1) — из env.
+      api_secret: "__SECRET__"
+      send_resolved: true

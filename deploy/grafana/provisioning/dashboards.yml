@@ -1,0 +1,22 @@
+# P9-T1: дашборды Grafana (ТЗ §12.5).
+#
+# ТЗ §12.5: время ответа (p95), 5xx, очередь, нагрузка на хосте, глубина
+# очереди Postgres.
+#
+# ⚠️ app_metrics (P9-T2) ещё не запущен: дашборды app_overview и
+#   app_requests пока не показывают данные — включите scrape_target
+#   app_metrics в deploy/prometheus/prometheus.yaml, когда P9-T2 запустит
+#   /metrics. До тех пор работают dashboards: postgres и infrastructure.
+
+apiVersion: 1
+
+providers:
+  - name: "planner"
+    orgId: 1
+    folder: "planner"
+    type: file
+    disableDeletion: false
+    editable: true
+    options:
+      path: /etc/grafana/dashboards
+      foldersFromFilesStructure: false

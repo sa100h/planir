@@ -1,0 +1,63 @@
+# P9-T1: Prometheus-конфиг для prod-контура «Планир» (ТЗ §12.5).
+#
+# ТЗ §12.5 требует метрики:
+#   - время ответа (p95),
+#   - ошибки 5xx,
+#   - очередь сообщений (Redis),
+#   - нагрузка на хосте,
+#   - глубина очереди / ошибки Postgres.
+#
+# ⚠️ /metrics (P9-T2) ещё не реализован в бинарнике: app:8080/metrics пока
+#   отсутствует. scrape_target app_metrics ниже закомментирован — включить,
+#   когда P9-T2 запустит endpoint. До тех пор метрики приложения — из JSON-лога
+#   (см. docs/ops/monitoring.md).
+
+global:
+  scrape_interval: 15s
+  evaluation_interval: 15s
+  scrape_timeout: 10s
+
+# scrape_class: prod — применяется к app (внутренний адрес) и внутренним
+# target'ам, чтобы prod-контур не скребил loopback-сервисы из dev-сети.
+scrape_configs:
+  - job_name: prometheus
+    static_configs:
+      - targets: ["localhost:9090"]
+
+  # Метрики Postgres (глубина очереди, ошибки, TTFB — ТЗ §12.5).
+  - job_name: postgres
+    static_configs:
+      - targets: ["postgres_exporter:9187"]
+
+  # Метрики хоста (диск — инцидент №5, ТЗ §12.5).
+  - job_name: node_exporter
+    static_configs:
+      - targets: ["node_exporter:9100"]
+
+  # Метрики приложения — ВКЛЮЧИТЬ после P9-T2 (endpoint /metrics).
+  # Пока закомментирован: app слушает loopback:8080, /metrics ещё нет.
+  #
+  # - job_name: app_metrics
+  #   scrape_class: prod
+  #   static_configs:
+  #     - targets: ["app:8080"]
+  #     # app:8080/metrics отсутствует (P9-T2); пока метрики — из JSON-лога.
+
+# Alerting: правила + Alertmanager (ТЗ §12.5, P7-T4).
+alerting:
+  alertmanagers:
+    - static_configs:
+        - targets: ["alertmanager:9093"]
+  rule_files:
+    - /etc/prometheus/rules/*.rules.yml
+
+# ── Правила алертов (ТЗ §12.5, P7-T4) ─────────────────────────────────────
+# 5 алертов из ТЗ §12.5:
+#   1. AppDown — app 5xx > 2% за 5мин.
+#   2. HighLatency — p95 > 500ms за 5мин.
+#   3. DiskFull — диск > 85% за 15мин.
+#   4. PostgresQueueDepth — глубина очереди > 100 за 5мин.
+#   5. PostgresErrors — > 5 ошибок за 5мин.
+#
+# AppDown/HighLatency требуют app_metrics (P9-T2) — до тех пор алертуются
+# Postgres/Node/HTTP-счётчики (см. docs/ops/monitoring.md).
