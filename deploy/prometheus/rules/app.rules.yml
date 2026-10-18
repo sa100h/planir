@@ -1,71 +1,92 @@
-# P9-T1: правила алертов Prometheus (ТЗ §12.5, P7-T4).
+# P9-T1: правила алертов Prometheus (ТЗ §12.5, карточка P9-T1).
 #
-# 5 алертов из ТЗ §12.5:
-#   1. AppDown — app 5xx > 2% за 5мин.
-#   2. HighLatency — p95 > 500ms за 5мин.
-#   3. DiskFull — диск > 85% за 15мин.
-#   4. PostgresQueueDepth — глубина очереди > 100 за 5мин.
-#   5. PostgresErrors — > 5 ошибок за 5мин.
+# Ровно пять сигналов из спеки (docs/telegram-planner-decomposition.md, §9,
+# карточка P9-T1): 401-всплеск, глубина очередей, p95, падение синка,
+# отсутствие апдейтов. Пороги:
+#   1. Webhook401Spike       — > 5 отказов 401 на вебхуке за 5 минут;
+#   2. JobsQueueDepthHigh    — глубина очереди заданий > 10 000 (ТЗ, стр. 308);
+#   3. HttpP95Slow           — p95 ответа API > 1 с за 5 минут;
+#   4. CalendarSyncFailures  — > 5 неудачных синков на подключение за 15 минут;
+#   5. TelegramUpdatesSilent — ни одного апдейта от Telegram за 5 минут.
 #
-# AppDown/HighLatency требуют app_metrics (P9-T2) — до тех пор алертуются
-# Postgres/Node/HTTP-счётчики (см. docs/ops/monitoring.md).
+# В спеке назван только порог очереди (>10k). Для 401-всплеска порог выбран
+# координатором (>5 за 5 минут) и отмечен в отчёте docs/tasks/P9-T1.md как
+# решение, а не как цитата спеки. Для «падения синка» в спеке есть «алерт после
+# 3 неудач» (стр. 290) — здесь срабатывание на 5 неудачах за 15 минут, чтобы не
+# шуметь на разовых сбоях ретраев; расхождение вынесено в отчёт.
+#
+# Метрики `planner_*` экспонирует endpoint /metrics — его делает карта P9-T2.
+# До неё правила валидны (promtool check rules проходит), но серий нет и алерты
+# не срабатывают: это состояние зафиксировано в docs/ops/monitoring.md.
 
 groups:
-  - name: app_health
+  - name: planner_webhook
     rules:
-      # 1. AppDown — app 5xx > 2% за 5мин.
-      #    Требует app_metrics (P9-T2); до тех пор — заглушка на HTTP-счётчике.
-      - alert: AppDown
-        expr: rate(http_requests_total{code=~"5.."}[5m]) / rate(http_requests_total[5m]) > 0.02
-        for: 5m
-        labels:
-          severity: page
-        annotations:
-          summary: "Доля 5xx > 2% за 5 минут"
-          description: "Доля 5xx = {{ $value | humanizePercentage }} за 5 минут"
-
-      # 2. HighLatency — p95 > 500ms за 5мин.
-      #    Требует app_metrics (P9-T2) — пока отсутствует.
-      - alert: HighLatency
-        expr: histogram_quantile(0.95, rate(http_request_duration_seconds_bucket[5m])) > 0.5
-        for: 5m
-        labels:
-          severity: warning
-        annotations:
-          summary: "p95 > 500ms за 5 минут"
-          description: "p95 = {{ $value | humanizeDuration }} за 5 минут"
-
-  - name: infrastructure
-    rules:
-      # 3. DiskFull — диск > 85% за 15мин (инцидент №5, runbook).
-      - alert: DiskFull
+      # 1. 401-всплеск: сломанный/подменённый secret_token или чужой трафик.
+      - alert: Webhook401Spike
         expr: |
-          100 * (1 - node_filesystem_avail_bytes{fstype!="tmpfs"} / node_filesystem_size_bytes{fstype!="tmpfs"}) > 85
-        for: 15m
+          sum(increase(planner_webhook_requests_total{code="401"}[5m])) > 5
+        for: 5m
         labels:
           severity: page
+          contour: prod
         annotations:
-          summary: "Диск > 85% за 15 минут"
-          description: "Занято {{ $value | humanizePercentage }} на {{ $labels.instance }}"
+          summary: "Всплеск 401 на вебхуке Telegram"
+          description: "Отказов 401 за 5 минут: {{ $value | humanize }} (порог 5). Проверь secret_token вебхука и getWebhookInfo."
 
-  - name: postgres
+      # 5. Отсутствие апдейтов: вебхук молчит, хотя Telegram должен слать события.
+      - alert: TelegramUpdatesSilent
+        expr: |
+          sum(rate(planner_telegram_updates_total[5m])) == 0
+        for: 5m
+        labels:
+          severity: page
+          contour: prod
+        annotations:
+          summary: "Нет апдейтов от Telegram 5 минут"
+          description: "Ни одного апдейта за 5 минут — проверь getWebhookInfo, обработку вебхука и сеть до api.telegram.org."
+
+  - name: planner_api
     rules:
-      # 4. PostgresQueueDepth — глубина очереди > 100 за 5мин (ТЗ §12.5).
-      - alert: PostgresQueueDepth
-        expr: pg_stat_activity_count{datname="planner"} > 100
+      # 3. p95 времени ответа API > 1 с.
+      - alert: HttpP95Slow
+        expr: |
+          histogram_quantile(
+            0.95,
+            sum(rate(planner_http_request_duration_seconds_bucket[5m])) by (le)
+          ) > 1
         for: 5m
         labels:
           severity: warning
+          contour: prod
         annotations:
-          summary: "Глубина очереди Postgres > 100 за 5 минут"
-          description: "pg_stat_activity_count = {{ $value }}"
+          summary: "p95 ответа API > 1 с"
+          description: "p95 = {{ $value | humanizeDuration }} за 5 минут (порог 1 с)."
 
-      # 5. PostgresErrors — Postgres недоступен или есть дедлоки за 5мин (ТЗ §12.5).
-      - alert: PostgresErrors
-        expr: pg_up == 0 or rate(pg_stat_database_deadlocks{datname="planner"}[5m]) > 0
+  - name: planner_jobs
+    rules:
+      # 2. Глубина очереди заданий > 10 000.
+      - alert: JobsQueueDepthHigh
+        expr: |
+          max(planner_jobs_queue_depth) > 10000
         for: 5m
         labels:
           severity: page
+          contour: prod
         annotations:
-          summary: "Ошибки Postgres за 5 минут"
-          description: "pg_up = {{ $value }} за 5 минут"
+          summary: "Очередь заданий глубже 10 000"
+          description: "Глубина очереди = {{ $value | humanize }} (порог 10 000). Воркеры не успевают — проверь jobs и реестр обработчиков."
+
+  - name: planner_calendar
+    rules:
+      # 4. Падение синка календаря: больше 5 неудач на подключение за 15 минут.
+      - alert: CalendarSyncFailures
+        expr: |
+          sum by (connection_id) (increase(planner_calendar_sync_failures_total[15m])) > 5
+        for: 5m
+        labels:
+          severity: warning
+          contour: prod
+        annotations:
+          summary: "Синк календаря падает: {{ $labels.connection_id }}"
+          description: "Неудачных синков за 15 минут: {{ $value | humanize }} (порог 5). Проверь доступ к CalDAV и токен подключения."

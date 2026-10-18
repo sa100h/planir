@@ -1,31 +1,39 @@
 # prod — продакшн-контур «Планир» (P9-T1)
 
 Продакшн-контур на `podman-compose`. Отличается от dev-стэнда `deploy/compose.yaml`:
-образы зафиксированы по digest, секреты — из systemd credentials / env-файла
+образы фиксированы по digest, секреты — из systemd credentials / env-файла
 **вне** репозитория (ТЗ §12.2), миграции — отдельный одноразовый шаг,
 приложение слушает loopback, публичный HTTPS — только через Caddy.
 
 > ⚠️ **Это конфигурация, а не развёртывание.** Файлы не имеют side-эффектов без
-> ручных шагов на хосте. Развёртывание — docs/ops/deploy.md.
+> ручных шагов на хосте. Развёртывание — `../../docs/ops/deploy.md`.
 
 ## Файлы
 
+Пути считаются от каталога `deploy/` — именно так их монтирует
+`podman-compose` (относительные источники тома берутся от каталога самого
+compose-файла, то есть от `deploy/prod/`, поэтому в `compose.yaml` стоят `../`).
+
 | Файл | Назначение |
 |------|------------|
-| `compose.yaml` | Все сервисы: migrate, app, jobs, postgres, redis, minio, caddy, monitoring-профиль |
-| `Caddyfile.prod` | Публичный HTTPS-периметр (ТЗ §12.3) |
-| `.env.example` | Шаблон переменных (значения — пустые заглушки) |
+| `deploy/prod/compose.yaml` | сервисы: migrate, app, jobs, postgres, redis, minio, caddy + профиль `monitoring` |
+| `deploy/prod/.env.example` | шаблон переменных (значения — пустые заглушки) |
+| `deploy/Caddyfile.prod` | публичный HTTPS-периметр (ТЗ §12.3) |
+| `deploy/prometheus/prometheus.yaml` | скрейп + `rule_files` + Alertmanager |
+| `deploy/prometheus/rules/app.rules.yml` | пять алертов §12.5 |
+| `deploy/prometheus/alertmanager.yaml` | route → Telegram (шаблон, значения — у оператора) |
+| `deploy/grafana/{provisioning,dashboards}` | датасурсы и дашборд |
 
 ## Секреты (ТЗ §12.2)
 
 Секреты **не** в репозитории. Два рабочих варианта:
 
-1. **systemd credentials** (recommended) — см. `../hardening.md:59`.
-   `/etc/systemd/system/deploy_app.service.d/credentials.conf`.
+1. **systemd credentials** (рекомендуется) — см. `../hardening.md:59`;
 2. **env-файл на хосте** — `/run/planner/app.env`, смонтированный `ro`.
-   Создаётся вручную; в репозитории отсутствует.
 
-`deploy/prod/.env.example` — только список переменных, все значения пустые.
+`deploy/prod/.env.example` — полный список переменных (сверен с `src/config.rs`,
+все значения пустые). В compose стоят формы `${VAR:?…}`: незаданная переменная
+останавливает запуск, а не подставляется литералом.
 
 ## Запуск
 
@@ -40,13 +48,24 @@ podman-compose -f deploy/prod/compose.yaml up -d
 podman-compose --profile monitoring -f deploy/prod/compose.yaml up -d
 ```
 
-Обязательно перед запуском:
+Обязательно перед запуском (руками, на хосте):
+
 - заполнить systemd credentials или `/run/planner/app.env`;
-- зафиксировать digests образов (docs/ops/deploy.md);
+- **подложить конфиги, которые compose монтирует** (иначе podman-compose создаст
+  на их месте ПУСТЫЕ КАТАЛОГИ и сервис получит каталог вместо файла): реальные
+  файлы уже лежат в репозитории — `deploy/Caddyfile.prod`, `deploy/prometheus/*`,
+  `deploy/grafana/*`; проверить можно так:
+  `podman-compose -f deploy/prod/compose.yaml config | grep -A2 'source: \.\.'`;
+- сделать хостовую копию конфига Alertmanager с реальными `bot_token`/`chat_id`
+  и указать её в `ALERTMANAGER_CONFIG` (`../../docs/ops/deploy.md` §2);
+- зафиксировать digests образов (`../../docs/ops/deploy.md` §3);
 - задать `WEBHOOK_DOMAIN` с валидным сертификатом.
 
 ## Мониторинг
 
-Prometheus + Alertmanager + Grafana — в `profiles: ["monitoring"]`
-(`deploy/prod/compose.yaml:400`). Конфы — `../prometheus/*`, дашборды — `../grafana/*`.
-Детали и ограничения — `../ops/monitoring.md`.
+Prometheus + Alertmanager + node/postgres-exporter + Grafana живут под
+`profiles: ["monitoring"]` (строки 188, 202, 215, 228, 237 в
+`deploy/prod/compose.yaml`), запускаются отдельной командой (см. выше).
+Конфиги — `deploy/prometheus/*`, дашборды — `deploy/grafana/*`.
+Детали, таблица «сигнал → правило → порог» и ограничения —
+`../../docs/ops/monitoring.md`.

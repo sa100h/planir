@@ -1,84 +1,158 @@
 # Развёртывание prod-контура «Планир» (P9-T1)
 
-Руководство по ручному развёртыванию deploy/prod на prod-хосте. Это **не**
-автоматизированный шаг — все команды выполняются оператором. CI/CD не настроен
-(см. docs/ops/ci-runner.md).
+Руководство по развёртыванию `deploy/prod` на prod-хосте. Это **не**
+автоматизированный шаг: команды выполняет оператор. Сборка образа по тегу и
+публикация в реестр описаны в `.github/workflows/deploy.yml` (ручной запуск +
+подтверждение через environment `production`).
 
-> Все секреты — **вне** репозитория (ТЗ §12.2). Никаких значений по умолчанию.
+> Все секреты — **вне** репозитория (ТЗ §12.2). Никаких значений по умолчанию:
+> в compose стоят формы `${VAR:?…}`, пустое значение останавливает запуск.
 
-## Что нужно до старта
+## Что должно быть на хосте, а что поднимается контейнерами
 
-1. **Хост**: podman + podman-compose (rootless), PostgreSQL 18, Redis 7, MinIO.
-   Смотри docs/ops/runbook.md.
-2. **Фаервол** (nftables, из P8-T2): ограничить 443 подсетями Telegram.
+Разведено явно (находка 15 ревью `t_2987ac79`):
+
+| Компонент | Где живёт | Чем поднимается |
+|---|---|---|
+| podman, podman-compose | хост | пакеты дистрибутива |
+| nftables (ограничение 443 подсетями Telegram) | хост | `deploy/firewall.sh` (P8-T2) |
+| DNS-запись + валидный сертификат | хост/провайдер | Caddy выпускает через ACME |
+| PostgreSQL 18, Redis 7, MinIO | **контейнеры** | сервисы `postgres`, `redis`, `minio` в `deploy/prod/compose.yaml` |
+| приложение, воркеры, Caddy | контейнеры | `app`, `jobs`, `caddy` |
+| Prometheus, Alertmanager, node/postgres-exporter, Grafana | контейнеры (profile `monitoring`) | те же сервисы под `--profile monitoring` |
+
+Хостового PostgreSQL/Redis/MinIO **не требуется**: приложение ходит на сервисы
+по именам в сети `planner-net`. Порт `postgres` наружу не публикуется вовсе.
+
+## 1. Секреты
+
+Основной путь — env-файл `ro`-смонтированный в контейнеры:
+`/run/planner/app.env` (создаётся вручную, вне репозитория). Полный список
+переменных — `deploy/prod/.env.example` (сверен с `src/config.rs`; там же
+`PG_URL` целиком с логином и паролем, `PG_PASSWORD`, `MINIO_ROOT_*`,
+`PG_EXPORTER_DSN`, `GRAFANA_ADMIN_*`).
+
+Альтернатива — systemd credentials (паттерн `deploy/hardening.md:59`); в compose
+для этого есть закомментированная секция `secrets:` у сервиса `app`.
+
+## 2. Alertmanager с реальными значениями
+
+Alertmanager **не раскрывает переменные окружения** в конфиге (флага
+`--config.expand-env` у него нет — проверено `alertmanager --help`). Поэтому:
+
+1. скопировать шаблон на хост: `cp deploy/prometheus/alertmanager.yaml /run/planner/alertmanager.yaml`;
+2. заменить в хостовой копии `bot_token: "__TELEGRAM_BOT_TOKEN__"` и
+   `chat_id: 123456789` на реальные значения (chat_id — число, непустое);
+3. указать путь в env-файле: `ALERTMANAGER_CONFIG=/run/planner/alertmanager.yaml`
+   (compose монтирует эту переменную, по умолчанию — шаблон из репозитория);
+4. проверить копию тем же инструментом, что и гейт:
+   `podman run --rm --entrypoint /bin/amtool -v /run/planner/alertmanager.yaml:/etc/alertmanager/alertmanager.yaml:ro prom/alertmanager:latest check-config /etc/alertmanager/alertmanager.yaml`.
+
+## 3. Фиксация образов по digest
+
+Тег — изменяемая ссылка, digest — нет (правило P8-T2, `deploy/hardening.md:64`).
+После публикации образа по тегу в реестр:
+
+```bash
+podman push plansrv:local registry.example/plansrv:0.1.0
+podman inspect --format '{{.Digest}}' registry.example/plansrv:0.1.0
+# → sha256:…; в deploy/prod/compose.yaml: image: registry.example/plansrv@sha256:<digest>
+```
+
+В шаблоне сейчас стоят `@sha256:PLACEHOLDER_DIGEST_*` — это заглушки, их
+заменяет оператор (12 ссылок, 10 разных образов). В `compose.yaml` есть
+комментарий «как получить».
+
+## 4. Деплой по тегу
+
+1. Собрать и опубликовать образ (CI, `.github/workflows/deploy.yml`,
+   ручной запуск с тегом; подтверждение через environment `production`).
+2. Получить digest по правилу из §3 и подставить в `deploy/prod/compose.yaml`.
+3. Применить миграции **до** старта новой версии — отдельным сервисом:
    ```bash
-   sudo deploy/firewall.sh --allow-backends --dry-run   # сначала проверить
-   sudo deploy/firewall.sh --allow-backends
+   podman-compose -f deploy/prod/compose.yaml run --rm migrate
    ```
-3. **Домен с валидным сертификатом** для `WEBHOOK_DOMAIN` (ТЗ §12.3).
-   Caddy выпускает его через ACME (TLS-ALPN-01 на :443).
+   Миграции идемпотентны (`sqlx` пропускает применённые); сервис `app` стартует
+   только после `service_completed_successfully` от `migrate`, поэтому сломанная
+   схема не поднимается молча.
+4. Поднять контур:
+   ```bash
+   podman-compose -f deploy/prod/compose.yaml up -d
+   podman-compose --profile monitoring -f deploy/prod/compose.yaml up -d   # с мониторингом
+   ```
+   Порядок: `migrate` → `postgres/redis/minio` (healthcheck) → `app/jobs` → `caddy`.
 
-## 1. Секреты (ТЗ §12.2)
+## 5. Регистрация вебхука
 
-Рекомендуется **systemd credentials** (паттерн — deploy/hardening.md:59):
-
-```bash
-# /etc/systemd/system/deploy_app.service.d/credentials.conf
-# (создаётся вручную, вне репозитория)
-```
-
-Альтернатива — env-файл на хосте `/run/planner/app.env` (смонтирован `ro` в
-compose). Шаблон переменных — deploy/prod/.env.example (все значения пустые).
-
-Список переменных: PG_URL, REDIS_URL, S3_*, TELEGRAM_BOT_TOKEN,
-WEBHOOK_*_TOKEN, WEBHOOK_DOMAIN, WEBHOOK_PATH, PII_SALT, ADMIN_TG_ID,
-RUST_LOG.
-
-## 2. Фиксация образов по digest
-
-Все образы в deploy/prod/compose.yaml стоят как `@sha256:PLACEHOLDER_DIGEST_*`.
-Заменить на реальные digests (получить через `podman pull` + `podman inspect`):
+`WEBHOOK_PUBLIC_URL` — публичный HTTPS-адрес вебхука, `WEBHOOK_SECRET_TOKEN` —
+секрет для заголовка `X-Telegram-Bot-Api-Secret-Token`:
 
 ```bash
-podman pull registry.example/plansrv:latest
-DIGEST=$(podman inspect registry.example/plansrv:latest --format '{{index .RepoDigests 0}}')
-# подставить в compose.yaml вместо PLACEHOLDER_DIGEST_APP
+curl -s "https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/setWebhook" \
+  -d "url=${WEBHOOK_PUBLIC_URL}" \
+  -d "secret_token=${WEBHOOK_SECRET_TOKEN}" \
+  -d "max_connections=40" \
+  -d "allowed_updates=[\"message\",\"callback_query\"]"
+
+curl -s "https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/getWebhookInfo"
 ```
 
-## 3. Запуск
+Критерий «`getWebhookInfo` чист»: в ответе `"url"` совпадает с
+`WEBHOOK_PUBLIC_URL`, `"last_error_date"`/`"last_error_message"` отсутствуют,
+`"pending_update_count"` близко к нулю. Значения токена и скрытого пути в
+командах — из env-файла, в репозиторий не попадают.
+
+## 6. Проверка после запуска
 
 ```bash
-# prod-контур без мониторинга
-podman-compose -f deploy/prod/compose.yaml up -d
-
-# prod-контур с мониторингом
-podman-compose --profile monitoring -f deploy/prod/compose.yaml up -d
+podman ps                                                # все сервисы Up
+podman logs deploy_migrate_1                             # миграции, exit 0
+podman logs deploy_app_1                                 # BIND_ADDR 127.0.0.1:8080
+podman exec deploy_app_1 wget -qO- http://127.0.0.1:8080/healthz
 ```
 
-Порядок поднимается автоматически:
-`migrate` (одноразово) → `postgres/redis/minio` (healthcheck) → `app/jobs` →
-`caddy`. Мониторинг — отдельно по profile.
+Плюс: `https://<WEBHOOK_DOMAIN>` отдаёт Mini App (полная цепочка сертификата,
+без редиректа на HTTP), Grafana доступна только по loopback
+(`127.0.0.1:3000`), `getWebhookInfo` чист.
 
-## 4. Проверка
-
-- `podman ps` — все сервисы `Up`.
-- `podman logs deploy_migrate_1` — миграции применились, exit 0.
-- `podman logs deploy_app_1` — app слушает `127.0.0.1:8080`.
-- Публичный доступ только через Caddy на `https://<WEBHOOK_DOMAIN>`.
-- Дашборды Grafana — только по loopback (`127.0.0.1:3000`).
-
-## 5. Откат
+**Тестовый алерт** (критерий приёмки — «тестовый алерт доставлен»):
 
 ```bash
-podman-compose -f deploy/prod/compose.yaml down
-# или отдельный сервис:
-podman-compose -f deploy/prod/compose.yaml down app
+podman exec deploy_alertmanager_1 amtool alert add \
+  alertname=TestAlert severity=page \
+  --alertmanager.url=http://localhost:9093
+# → сообщение в Telegram-чат оператора; затем
+podman exec deploy_alertmanager_1 amtool alert query \
+  --alertmanager.url=http://localhost:9093
 ```
+
+## 7. Откат на предыдущий тег
+
+Откат — это возврат к предыдущему **digest**, а не просто остановка:
+
+```bash
+# 1. взять digest прошлой версии (он зафиксирован в истории compose.yaml)
+git -C <репозиторий> log -p -1 -- deploy/prod/compose.yaml | grep -m1 'image: registry'
+# 2. подставить прошлый digest в deploy/prod/compose.yaml
+# 3. пересоздать сервисы приложения (БД и тома не трогаем)
+podman-compose -f deploy/prod/compose.yaml up -d --force-recreate app jobs
+# 4. проверить §6
+```
+
+Миграции **не откатываются автоматически**: схема совместима вперёд, поэтому
+откат образа при уже применённой миграции допустим только если миграция была
+аддитивной. Если нет — откат данных делается восстановлением из бэкапа
+(`scripts/restore_drill.sh`, runbook).
 
 ## Ограничения
 
-- **/metrics (P9-T2) ещё не запущен.** Мониторинг приложения — из JSON-лога
-  (docs/ops/monitoring.md).
-- **systemd не в репозитории.** systemd units устанавливаются на хосте вручную
-  (паттерн — scripts/install-disk-guard.sh).
-- **Нет CI/CD.** Развёртывание — ручное. CI — docs/ops/ci-runner.md.
+- **`/metrics` (карта P9-T2) ещё не реализован.** Метрики приложения
+  Prometheus не собирает; правила на `planner_*` валидны, но молчат. Состояние
+  и способ проверки — `docs/ops/monitoring.md`.
+- **systemd units не в репозитории** — устанавливаются на хосте вручную
+  (паттерн `scripts/install-disk-guard.sh`).
+- **CI/CD**: сборка по тегу и публикация — `.github/workflows/deploy.yml`, но
+  запуск на прод-хост остаётся ручным (§4).
+- **Живой деплой в карте не выполнялся**: прод-хоста нет, всё выше — процедура
+  для оператора. Что именно нельзя проверить без прод-хоста, перечислено в
+  отчёте карты `docs/tasks/P9-T1.md`.

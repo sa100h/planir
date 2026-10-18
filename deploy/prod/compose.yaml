@@ -31,8 +31,9 @@ services:
     image: registry.example/plansrv@sha256:PLACEHOLDER_DIGEST_APP  # как получить — docs/ops/deploy.md
     command: ["--migrate"]
     environment:
-      # Query-param форма, а не user:pass@: URI-форма маскируется драйвером.
-      DATABASE_URL: "${PG_URL}?user=planner&password=planner"
+      # Логин и пароль — ЧАСТЬ PG_URL (env-файл вне репозитория): литералов
+      # пользователя/пароля здесь нет (находка 8 ревью t_2987ac79).
+      DATABASE_URL: "${PG_URL:?PG_URL обязателен: полный DSN postgres://user:pass@host:5432/planner}"
     depends_on:
       postgres:
         condition: service_healthy
@@ -112,7 +113,8 @@ services:
     image: postgres:18@sha256:PLACEHOLDER_DIGEST_PG
     environment:
       POSTGRES_USER: planner
-      POSTGRES_PASSWORD: planner
+      # Пароль — только из env-файла вне репозитория (находка 8).
+      POSTGRES_PASSWORD: "${PG_PASSWORD:?PG_PASSWORD обязателен, задаётся в /run/planner/app.env}"
       POSTGRES_DB: planner
     volumes:
       - pgdata:/var/lib/postgresql
@@ -144,8 +146,9 @@ services:
     image: minio/minio@sha256:PLACEHOLDER_DIGEST_MINIO
     command: server /data --console-address ":9001"
     environment:
-      MINIO_ROOT_USER: planner
-      MINIO_ROOT_PASSWORD: planner123456
+      # Креды MinIO — из env-файла вне репозитория (находка 8).
+      MINIO_ROOT_USER: "${MINIO_ROOT_USER:?MINIO_ROOT_USER обязателен}"
+      MINIO_ROOT_PASSWORD: "${MINIO_ROOT_PASSWORD:?MINIO_ROOT_PASSWORD обязателен}"
     healthcheck:
       test: ["CMD", "curl", "-f", "http://localhost:9001/minio/health/live"]
       interval: 15s
@@ -167,8 +170,11 @@ services:
     ports:
       - "443:443"
     volumes:
-      - ./Caddyfile.prod:/etc/caddy/Caddyfile:ro
-      - caddydata:/etc/caddy
+      # Пути считаются от каталога этого файла (deploy/prod/), поэтому — `../`
+      # (находка 2 ревью): реальные конфиги лежат в deploy/.
+      - ../Caddyfile.prod:/etc/caddy/Caddyfile:ro
+      # Caddy держит сертификаты ACME в /data, а не в /etc/caddy (находка 10).
+      - caddydata:/data
     environment:
       WEBHOOK_DOMAIN: "${WEBHOOK_DOMAIN}"   # домен с валидным сертификатом
       WEBHOOK_PATH: "${WEBHOOK_PATH}"       # /webhook/<hex12>
@@ -191,7 +197,9 @@ services:
       - "--storage.tsdb.path=/prometheus"
       - "--web.listen-address=:9090"
     volumes:
-      - ./prometheus/prometheus.yaml:/etc/prometheus/prometheus.yaml:ro
+      - ../prometheus/prometheus.yaml:/etc/prometheus/prometheus.yaml:ro
+      # Правила алертов — из deploy/prometheus/rules/ (путь в конфиге Prometheus).
+      - ../prometheus/rules:/etc/prometheus/rules:ro
       - promdata:/prometheus
     networks:
       - planner-net
@@ -203,7 +211,12 @@ services:
     command:
       - "--config.file=/etc/alertmanager/alertmanager.yaml"
     volumes:
-      - ./prometheus/alertmanager.yaml:/etc/alertmanager/alertmanager.yaml:ro
+      # По умолчанию — шаблон из репозитория (плейсхолдеры вместо секретов).
+      # Оператор указывает в ALERTMANAGER_CONFIG хостовую копию с реальными
+      # bot_token/chat_id: Alertmanager не раскрывает переменные окружения в
+      # конфиге (флага --config.expand-env у него нет), поэтому значения
+      # вносятся в файл, см. docs/ops/deploy.md.
+      - ${ALERTMANAGER_CONFIG:-../prometheus/alertmanager.yaml}:/etc/alertmanager/alertmanager.yaml:ro
       - amdata:/etc/alertmanager
     networks:
       - planner-net
@@ -216,7 +229,10 @@ services:
     volumes:
       - /proc:/proc:ro
       - /sys:/sys:ro
-      - /: /host:ro
+      # Корень хоста: строка тома, а не YAML-словарь (`- /: /host:ro`
+      # разбирался как словарь и ронял `podman-compose --profile monitoring config`,
+      # находка 1 ревью t_2987ac79).
+      - /:/host:ro
     command: ["--path.prefix=/host", "--web.listen-address=:9100"]
     networks:
       - planner-net
@@ -227,7 +243,9 @@ services:
     image: prometheuscommunity/postgres-exporter@sha256:PLACEHOLDER_DIGEST_PGEXP
     profiles: ["monitoring"]
     environment:
-      DATA_SOURCE_URL: "postgresql://planner:planner@postgres:5432/planner?sslmode=disable"
+      # DSN с паролем — из env-файла (находка 9: заглушка `***` не давала
+      # подключения, а на pg_up/pg_stat_* завязаны правила и панели).
+      DATA_SOURCE_URL: "${PG_EXPORTER_DSN:?PG_EXPORTER_DSN обязателен}"
     networks:
       - planner-net
     restart: unless-stopped
@@ -236,13 +254,16 @@ services:
     image: grafana/grafana@sha256:PLACEHOLDER_DIGEST_GRAF
     profiles: ["monitoring"]
     environment:
-      # админ-логин/пароль — из systemd credentials (см. deploy/prod/README.md)
-      GF_SECURITY_ADMIN_USER__FILE: /run/secrets/grafana_admin_user
-      GF_SECURITY_ADMIN_PASSWORD__FILE: /run/secrets/grafana_admin_pw
+      # Логин/пароль — из env-файла вне репозитория (вариант A — systemd
+      # credentials: см. deploy/prod/README.md). Раньше указывались файлы
+      # /run/secrets/*, которых compose не предоставлял (находка 10).
+      GF_SECURITY_ADMIN_USER: "${GRAFANA_ADMIN_USER:?GRAFANA_ADMIN_USER обязателен}"
+      GF_SECURITY_ADMIN_PASSWORD: "${GRAFANA_ADMIN_PASSWORD:?GRAFANA_ADMIN_PASSWORD обязателен}"
       GF_AUTH_ANONYMOUS_ENABLED: "false"
     volumes:
-      - ./grafana/provisioning/dashboards.yml:/etc/grafana/provisioning/dashboards/dashboards.yml:ro
-      - ./grafana/provisioning/datasources.yml:/etc/grafana/provisioning/datasources/datasources.yml:ro
+      - ../grafana/provisioning/dashboards.yml:/etc/grafana/provisioning/dashboards/dashboards.yml:ro
+      - ../grafana/provisioning/datasources.yml:/etc/grafana/provisioning/datasources/datasources.yml:ro
+      - ../grafana/dashboards:/var/lib/grafana/dashboards:ro
       - grafdata:/var/lib/grafana
     ports:
       - "127.0.0.1:3000:3000"   # только loopback: дашборды — для оператора
