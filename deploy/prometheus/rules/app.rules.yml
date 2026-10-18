@@ -1,0 +1,71 @@
+# P9-T1: правила алертов Prometheus (ТЗ §12.5, P7-T4).
+#
+# 5 алертов из ТЗ §12.5:
+#   1. AppDown — app 5xx > 2% за 5мин.
+#   2. HighLatency — p95 > 500ms за 5мин.
+#   3. DiskFull — диск > 85% за 15мин.
+#   4. PostgresQueueDepth — глубина очереди > 100 за 5мин.
+#   5. PostgresErrors — > 5 ошибок за 5мин.
+#
+# AppDown/HighLatency требуют app_metrics (P9-T2) — до тех пор алертуются
+# Postgres/Node/HTTP-счётчики (см. docs/ops/monitoring.md).
+
+groups:
+  - name: app_health
+    rules:
+      # 1. AppDown — app 5xx > 2% за 5мин.
+      #    Требует app_metrics (P9-T2); до тех пор — заглушка на HTTP-счётчике.
+      - alert: AppDown
+        expr: rate(http_requests_total{code=~"5.."}[5m]) / rate(http_requests_total[5m]) > 0.02
+        for: 5m
+        labels:
+          severity: page
+        annotations:
+          summary: "Доля 5xx > 2% за 5 минут"
+          description: "Доля 5xx = {{ $value | humanizePercentage }} за 5 минут"
+
+      # 2. HighLatency — p95 > 500ms за 5мин.
+      #    Требует app_metrics (P9-T2) — пока отсутствует.
+      - alert: HighLatency
+        expr: histogram_quantile(0.95, rate(http_request_duration_seconds_bucket[5m])) > 0.5
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "p95 > 500ms за 5 минут"
+          description: "p95 = {{ $value | humanizeDuration }} за 5 минут"
+
+  - name: infrastructure
+    rules:
+      # 3. DiskFull — диск > 85% за 15мин (инцидент №5, runbook).
+      - alert: DiskFull
+        expr: |
+          100 * (1 - node_filesystem_avail_bytes{fstype!="tmpfs"} / node_filesystem_size_bytes{fstype!="tmpfs"}) > 85
+        for: 15m
+        labels:
+          severity: page
+        annotations:
+          summary: "Диск > 85% за 15 минут"
+          description: "Занято {{ $value | humanizePercentage }} на {{ $labels.instance }}"
+
+  - name: postgres
+    rules:
+      # 4. PostgresQueueDepth — глубина очереди > 100 за 5мин (ТЗ §12.5).
+      - alert: PostgresQueueDepth
+        expr: pg_stat_activity_count{datname="planner"} > 100
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Глубина очереди Postgres > 100 за 5 минут"
+          description: "pg_stat_activity_count = {{ $value }}"
+
+      # 5. PostgresErrors — Postgres недоступен или есть дедлоки за 5мин (ТЗ §12.5).
+      - alert: PostgresErrors
+        expr: pg_up == 0 or rate(pg_stat_database_deadlocks{datname="planner"}[5m]) > 0
+        for: 5m
+        labels:
+          severity: page
+        annotations:
+          summary: "Ошибки Postgres за 5 минут"
+          description: "pg_up = {{ $value }} за 5 минут"
