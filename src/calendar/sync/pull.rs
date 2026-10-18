@@ -26,12 +26,33 @@ use sqlx::{PgPool, Row as _};
 use uuid::Uuid;
 
 use crate::calendar::ics::{TASK_MARKER, event_from_task, parse_events, uid_for_task};
+use crate::calendar::ics::IcsError;
+use crate::calendar::sync::config::params_from_config;
 use crate::calendar::provider::{CalendarProvider, ConnectionParams, ProviderError, RemoteEvent};
-use crate::error::AppError;
+use crate::crypto::envelope::{CryptoError, Keyring};
 use crate::tasks::repo as tasks_repo;
+use crate::tasks::repo::TaskRepoError;
 
-use crate::calendar::sync::config::ConnectionRow;
-use crate::crypto::envelope::Keyring;
+
+/// Строка `calendar_connections`, нужная синхронизации.
+#[derive(Debug, Clone)]
+struct ConnectionRow {
+    /// Первичный ключ подключения.
+    id: Uuid,
+    /// Владелец подключения.
+    user_id: Uuid,
+    /// Провайдер (`caldav`/`google`).
+    provider: String,
+    /// Папка/аккаунт подключения.
+    folder: String,
+    /// Граница дельты: время предыдущего прогона.
+    last_sync_at: Option<DateTime<Utc>>,
+    /// JSONB: или конверт секретов, или открытые поля (dev).
+    config: Value,
+}
+
+/// Провайдер, который реализован в v1 (Google перенесён в v1.1, решение D7).
+const PROVIDER_CALDAV: &str = "caldav";
 
 /// Маркер для документации: имя свойства, по которому событие опознаётся как наше.
 pub const MARKER: &str = TASK_MARKER;
@@ -130,6 +151,37 @@ impl fmt::Display for SyncStats {
             self.push_skipped
         )
     }
+}
+
+/// Отказ синхронизации.
+///
+/// Секретов не несёт: варианты называют причину и идентификаторы.
+#[derive(Debug, thiserror::Error)]
+pub enum SyncError {
+    /// Подключения нет или оно выключено — синхронизировать нечего.
+    #[error("подключение {0} не найдено или выключено")]
+    NotActive(Uuid),
+    /// Провайдер подключения в v1 не поддержан.
+    #[error("провайдер «{0}» в v1 не поддержан")]
+    UnsupportedProvider(String),
+    /// `config` не разобран (нет ни открытых полей, ни конверта).
+    #[error("config подключения не разобран: {0}")]
+    Config(String),
+    /// Конверт не расшифрован (нет ключа, подмена байтов, чужой `key_id`).
+    #[error("секреты подключения не расшифрованы: {0}")]
+    Crypto(#[from] CryptoError),
+    /// Отказ провайдера.
+    #[error("календарь: {0}")]
+    Provider(#[from] ProviderError),
+    /// Отказ базы.
+    #[error("база: {0}")]
+    Database(#[from] sqlx::Error),
+    /// Строка `tasks` не читается.
+    #[error("задачи: {0}")]
+    Tasks(#[from] TaskRepoError),
+    /// ICS от провайдера не разобран.
+    #[error("икалендарь: {0}")]
+    Ics(#[from] IcsError),
 }
 
 /// Синхронизировать одно подключение целиком.

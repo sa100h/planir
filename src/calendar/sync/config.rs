@@ -1,8 +1,7 @@
 //! Конверт секретов и разбор `config` подключения к календарю.
 //!
 //! P5-T6: «расшифровку делает вызывающий» — [`sync_connection`] передаёт
-//! провайдеру уже открытые [`ConnectionParams`]. Здесь же живёт [`ConnectionRow`],
-//! строка `calendar_connections`, нужная синхронизации.
+//! провайдеру уже открытые [`ConnectionParams`].
 
 use serde_json::Value;
 
@@ -11,7 +10,7 @@ use base64::engine::general_purpose::STANDARD as BASE64;
 
 use crate::calendar::provider::ConnectionParams;
 use crate::crypto::envelope::Keyring;
-use crate::calendar::sync::handler::SyncError;
+use crate::calendar::sync::pull::SyncError;
 
 /// Ключ JSONB-конверта: версия формата.
 const KEY_ENVELOPE_VERSION: &str = "v";
@@ -27,9 +26,6 @@ const KEY_USERNAME: &str = "username";
 const KEY_SECRET: &str = "secret";
 /// Единственная поддерживаемая версия конверта в JSONB.
 const ENVELOPE_JSON_VERSION: u8 = 1;
-/// Провайдер, который реализован в v1 (Google перенесён в v1.1, решение D7).
-const PROVIDER_CALDAV: &str = "caldav";
-
 /// Зашифровать параметры подключения в JSONB-конверт (P5-T6).
 ///
 /// Формат — тот же, что читает [`params_from_config`]: закрытая часть лежит

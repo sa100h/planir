@@ -27,7 +27,7 @@ use crate::calendar::provider::{CalendarProvider, ProviderError};
 use crate::crypto::envelope::Keyring;
 use crate::jobs::worker::{JobError, JobFuture, JobHandler};
 
-use crate::calendar::sync::pull::{SyncError, changed_tasks, sync_connection};
+use crate::calendar::sync::pull::{SyncError, SyncStats, changed_tasks, sync_connection};
 
 /// После скольких неудачных попыток одного прогона уведомляем владельца (P5-T5c).
 pub const ALERT_AFTER_ATTEMPTS: i32 = 3;

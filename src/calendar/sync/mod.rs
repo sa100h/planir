@@ -85,7 +85,7 @@ pub use pull::changed_tasks;
 pub use pull::MARKER;
 
 /// Отказ синхронизации.
-pub use handler::SyncError;
+pub use pull::SyncError;
 /// Отправить владельцу одну строку текста (без секретов).
 pub use handler::NotifyAlert;
 /// Будущее отправки уведомления.
@@ -97,3 +97,5 @@ pub use handler::ALERT_AFTER_ATTEMPTS;
 
 /// Зашифровать параметры подключения в JSONB-конверт (P5-T6).
 pub use config::secret_envelope;
+/// Собрать параметры подключения из `config` подключения (карты push/purge).
+pub use config::params_from_config;
