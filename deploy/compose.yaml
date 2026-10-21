@@ -50,6 +50,14 @@ x-app-env: &app-env
   # источник). Совпадает с дефолтом кода и EXPOSE в Dockerfile.
   BIND_ADDR: "0.0.0.0:8080"
   HOSTNAME: localhost
+  # Доверие заголовкам прокси (tech-debt-2). Трафик в стенде идёт через caddy
+  # (Caddyfile: `reverse_proxy app:8080`) — оно живёт в planner-net, поэтому
+  # источник запроса к `app` это адрес/подсеть caddy. Лимитер доверяет
+  # X-Forwarded-For/X-Real-IP только когда источник в TRUSTED_PROXY_CIDRS;
+  # пустое значение = не доверять (субъект = адрес прокси, все в одном бакете).
+  # Подсеть зафиксирована ниже в `networks.planner-net.ipam.config.subnet`,
+  # поэтому CIDR детерминирован и не «плавает» от запуска к запуску.
+  TRUSTED_PROXY_CIDRS: "172.28.0.0/16"
   # Соль маскирования ПДн в логах (P8-T2). Здесь — стендовая заглушка;
   # в проде 32+ случайных байта из секрет-менеджера (deploy/hardening.md).
   PII_SALT: "${PII_SALT:-localdev-pii-salt}"
@@ -340,3 +348,6 @@ volumes:
 networks:
   planner-net:
     driver: bridge
+    ipam:
+      config:
+        - subnet: 172.28.0.0/16
