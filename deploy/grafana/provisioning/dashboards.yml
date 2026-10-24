@@ -6,7 +6,8 @@
 # ⚠️ app_metrics (P9-T2) ещё не запущен: дашборды app_overview и
 #   app_requests пока не показывают данные — включите scrape_target
 #   app_metrics в deploy/prometheus/prometheus.yaml, когда P9-T2 запустит
-#   /metrics. До тех пор работают dashboards: postgres и infrastructure.
+#   /metrics. До тех пор в репозитории работают dashboards: planner-infra
+#   (postgres + infrastructure); файлов app_overview/app_requests в дереве нет.
 
 apiVersion: 1
 

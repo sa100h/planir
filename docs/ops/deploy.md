@@ -106,9 +106,12 @@ curl -s "https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/getWebhookInfo"
 
 ```bash
 podman ps                                                # все сервисы Up
-podman logs deploy_migrate_1                             # миграции, exit 0
-podman logs deploy_app_1                                 # BIND_ADDR 127.0.0.1:8080
-podman exec deploy_app_1 wget -qO- http://127.0.0.1:8080/healthz
+podman logs prod_migrate_1                               # миграции, exit 0
+podman logs prod_app_1                                   # BIND_ADDR 0.0.0.0:8080
+# В образе app нет wget/curl (runtime-стадия — debian:trixie-slim без установки
+# пакетов), поэтому проверка идёт внешним клиентом в сети контейнера:
+podman run --rm --network container:prod_app_1 curlimages/curl \
+  -fsS http://127.0.0.1:8080/healthz                     # {"status":"ok"}
 ```
 
 Плюс: `https://<WEBHOOK_DOMAIN>` отдаёт Mini App (полная цепочка сертификата,
@@ -118,11 +121,11 @@ podman exec deploy_app_1 wget -qO- http://127.0.0.1:8080/healthz
 **Тестовый алерт** (критерий приёмки — «тестовый алерт доставлен»):
 
 ```bash
-podman exec deploy_alertmanager_1 amtool alert add \
+podman exec prod_alertmanager_1 amtool alert add \
   alertname=TestAlert severity=page \
   --alertmanager.url=http://localhost:9093
 # → сообщение в Telegram-чат оператора; затем
-podman exec deploy_alertmanager_1 amtool alert query \
+podman exec prod_alertmanager_1 amtool alert query \
   --alertmanager.url=http://localhost:9093
 ```
 
