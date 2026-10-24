@@ -32,23 +32,20 @@
 //!
 //! Транскрипт, текст фразы и ключи в лог не пишутся (СЗ §12): в лог уходят
 //! длины, идентификаторы и коды ошибок.
-use std::sync::Arc;
-use chrono::{DateTime, Utc};
-use serde_json::{Value, json};
-use sqlx::Row as _;
-use sqlx::postgres::{PgPool, PgRow};
-use uuid::Uuid;
-use crate::bot::handlers::callbacks::CallbackAction;
-use crate::bot::send::{dedup_key, SendQueue, SendRequest};
+use crate::bot::send::{SendQueue, SendRequest, dedup_key};
 use crate::config::Config;
 use crate::error::AppError;
 use crate::jobs::worker::{JobError, JobFuture, JobHandler};
 use crate::storage::{ObjectStore, StorageError};
-use crate::tasks::domain::TaskStatus;
 use crate::users::repo as users_repo;
 use crate::voice::extract::{DateParser, ExtractProviderKind, LlmExtractor, from_transcript};
-use crate::voice::extract::dates::PREVIEW_DEDUP_KIND;
 use crate::voice::stt::{SttProvider, transcribe_with_retry};
+use chrono::{DateTime, Utc};
+use serde_json::{Value, json};
+use sqlx::Row as _;
+use sqlx::postgres::{PgPool, PgRow};
+use std::sync::Arc;
+use uuid::Uuid;
 /// Срок жизни подтверждения (ТЗ §6: 30 минут).
 pub const PENDING_TTL_MINUTES: i64 = 30;
 
@@ -670,7 +667,12 @@ async fn resolve_upload(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::bot::handlers::callbacks::CallbackAction;
+    use crate::tasks::domain::TaskStatus;
     use crate::voice::stt::SttError;
+    // `task_from_payload` живёт в `apply` и наружу модуля не отдаётся —
+    // тесты берут её напрямую, как это было до разложения (приватной).
+    use super::apply::task_from_payload;
 
     fn extraction(title: &str) -> crate::voice::extract::Extraction {
         from_transcript(title)
@@ -789,5 +791,5 @@ mod tests {
 mod apply;
 mod ui;
 
-pub use apply::{apply_edit, cancel_pending, confirm_pending, task_from_payload, EditOutcome};
+pub use apply::{EditOutcome, apply_edit, cancel_pending, confirm_pending};
 pub use ui::{confirm_keyboard, preview_text};
