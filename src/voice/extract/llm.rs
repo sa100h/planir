@@ -303,10 +303,11 @@ fn build_extraction(fields: LlmFields, phrase: &str, parser: &DateParser) -> Opt
     // Глобальная дедупляция тегов (решение владельца). Vec::dedup удалял только
     // СОСЕДНИЕ повторы — ["a","b","a"] остался бы ["a","b","a"], порядок от
     // модели влиял на состав. Убираем повторы в ЛЮБОМ порядке, сохраняя порядок
-    // первого вхождения: HashSet даёт O(1) проверку «уже видели», .retain оставляет
-    // первый встречающийся тег, все последующие дубли падают.
-    let mut seen: std::collections::HashSet<&str> = std::collections::HashSet::new();
-    tags.retain(|tag| seen.insert(tag));
+    // первого вхождения: HashSet хранит уже виденные теги, .retain оставляет
+    // первый встречающийся тег, все последующие дубли падают. Тегов ≤ TAGS_MAX_COUNT
+    // (20) — клонирование при проверке «уже видели» пренебрежимо.
+    let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
+    tags.retain(|tag| seen.insert(tag.clone()));
 
     let confidence = fields.confidence.unwrap_or(0.0).clamp(0.0, 1.0);
 
@@ -630,8 +631,7 @@ mod tests {
     /// первый встречающийся каждый.
     #[test]
     fn owner_example_a_a_b_a_collapses_to_a_b() {
-        let body =
-            response_with(r#"{"title":"Задача","tags":["a","a","b","a"],"confidence":0.9}"#);
+        let body = response_with(r#"{"title":"Задача","tags":["a","a","b","a"],"confidence":0.9}"#);
         let extraction = parse_llm_response(&body, "задача", &parser()).expect("разбирается");
         assert_eq!(extraction.task.tags, vec!["a".to_owned(), "b".to_owned()]);
     }
@@ -647,7 +647,13 @@ mod tests {
         let extraction = parse_llm_response(&body, "задача", &parser()).expect("разбирается");
         assert_eq!(
             extraction.task.tags,
-            vec!["c".to_owned(), "x".to_owned(), "a".to_owned(), "b".to_owned(), "d".to_owned()]
+            vec![
+                "c".to_owned(),
+                "x".to_owned(),
+                "a".to_owned(),
+                "b".to_owned(),
+                "d".to_owned()
+            ]
         );
     }
 
