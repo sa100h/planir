@@ -32,29 +32,23 @@
 //!
 //! Транскрипт, текст фразы и ключи в лог не пишутся (СЗ §12): в лог уходят
 //! длины, идентификаторы и коды ошибок.
-
 use std::sync::Arc;
-
 use chrono::{DateTime, Utc};
 use serde_json::{Value, json};
 use sqlx::Row as _;
 use sqlx::postgres::{PgPool, PgRow};
-use teloxide::types::{InlineKeyboardButton, InlineKeyboardMarkup};
 use uuid::Uuid;
-
 use crate::bot::handlers::callbacks::CallbackAction;
-use crate::bot::send::{SendQueue, SendRequest, dedup_key};
+use crate::bot::send::{dedup_key, SendQueue, SendRequest};
 use crate::config::Config;
 use crate::error::AppError;
 use crate::jobs::worker::{JobError, JobFuture, JobHandler};
-use crate::reminders;
 use crate::storage::{ObjectStore, StorageError};
-use crate::tasks::domain::{NewTask, TaskStatus};
-use crate::tasks::repo as tasks_repo;
+use crate::tasks::domain::TaskStatus;
 use crate::users::repo as users_repo;
 use crate::voice::extract::{DateParser, ExtractProviderKind, LlmExtractor, from_transcript};
+use crate::voice::extract::dates::PREVIEW_DEDUP_KIND;
 use crate::voice::stt::{SttProvider, transcribe_with_retry};
-
 /// Срок жизни подтверждения (ТЗ §6: 30 минут).
 pub const PENDING_TTL_MINUTES: i64 = 30;
 
@@ -364,56 +358,6 @@ pub async fn has_active_calendar(pool: &PgPool, user_id: Uuid) -> Result<bool, A
     .await?;
     Ok(exists)
 }
-
-/// Текст превью для бота: транскрипт, заголовок и срок.
-pub fn preview_text(payload: &Value) -> String {
-    let transcript = payload
-        .get("transcript")
-        .and_then(Value::as_str)
-        .unwrap_or_default();
-    let title = payload
-        .get("title")
-        .and_then(Value::as_str)
-        .unwrap_or_default();
-    let due = payload.get("due_at").and_then(Value::as_str);
-
-    let mut text = String::from("🎤 Разобрал голосовое:\n«");
-    text.push_str(transcript);
-    text.push_str("»\n\nЗадача: ");
-    text.push_str(title);
-    text.push('\n');
-    match due {
-        Some(due) => {
-            text.push_str("Срок: ");
-            text.push_str(due);
-            text.push('\n');
-        }
-        None => text.push_str("Срок: не указан\n"),
-    }
-    text.push_str("\nПодтвердите создание:");
-    text
-}
-
-/// Клавиатура подтверждения: «✅ Создать / ✏️ Изменить / 🗑 Отменить».
-pub fn confirm_keyboard(pending_id: Uuid) -> InlineKeyboardMarkup {
-    InlineKeyboardMarkup::new(vec![
-        vec![InlineKeyboardButton::callback(
-            "✅ Создать",
-            CallbackAction::ConfirmCreate { pending_id }.encode(),
-        )],
-        vec![
-            InlineKeyboardButton::callback(
-                "✏️ Изменить",
-                CallbackAction::ConfirmEdit { pending_id }.encode(),
-            ),
-            InlineKeyboardButton::callback(
-                "🗑 Отменить",
-                CallbackAction::ConfirmCancel { pending_id }.encode(),
-            ),
-        ],
-    ])
-}
-
 /// Ключ дедупликации превью: подтверждение и адресат.
 fn preview_dedup_key(pending_id: Uuid, tg_user_id: i64) -> String {
     // `dedup_key` принимает i64: берём младшие 8 байт UUID — стабильно для
@@ -423,234 +367,6 @@ fn preview_dedup_key(pending_id: Uuid, tg_user_id: i64) -> String {
     low.copy_from_slice(&bytes[8..]);
     let id = i64::from_be_bytes(low);
     dedup_key(PREVIEW_DEDUP_KIND, id, tg_user_id)
-}
-
-/// Подтвердить голосовую задачу: создать задачу (и поставить `calendar.sync`).
-///
-/// Право проверяется по `user_id` строки pending — не по данным клиента.
-/// Повторный вызов возвращает [`ConfirmOutcome::AlreadyConfirmed`] без второго
-/// `INSERT`; истёкшее подтверждение удаляется.
-///
-/// # Ошибки
-/// `AppError::Validation` — поля извлечения не проходят доменные правила;
-/// `AppError::Database` — сбой запроса.
-pub async fn confirm_pending(
-    pool: &PgPool,
-    user_id: Uuid,
-    id: Uuid,
-) -> Result<ConfirmOutcome, AppError> {
-    let Some(pending) = load_pending(pool, id).await? else {
-        return Ok(ConfirmOutcome::NotFound);
-    };
-    if pending.user_id != user_id {
-        return Ok(ConfirmOutcome::NotFound);
-    }
-    if pending.is_consumed() {
-        return match pending.task_id() {
-            Some(task_id) => Ok(ConfirmOutcome::AlreadyConfirmed { task_id }),
-            // Помеченное подтверждение без задачи — рассинхрон: повторять
-            // INSERT нельзя, но и «уже создано» сказать нечего.
-            None => {
-                tracing::error!(pending_id = %id, "подтверждение помечено, но задачи нет");
-                Ok(ConfirmOutcome::NotFound)
-            }
-        };
-    }
-
-    let profile =
-        sqlx::query("SELECT reminder_offset_min, notify_enabled FROM users WHERE id = $1")
-            .bind(user_id)
-            .fetch_optional(pool)
-            .await?;
-    let Some(profile) = profile else {
-        return Ok(ConfirmOutcome::NotFound);
-    };
-    let offset_min: i32 = profile.try_get("reminder_offset_min")?;
-    let notify_enabled: bool = profile.try_get("notify_enabled")?;
-
-    let new_task = task_from_payload(&pending.payload)?;
-    let task = tasks_repo::insert(pool, user_id, &new_task, offset_min)
-        .await
-        .map_err(|err| match err {
-            tasks_repo::TaskRepoError::Domain(domain) => match domain.fields() {
-                Some(fields) => AppError::Validation {
-                    fields: fields.clone(),
-                },
-                None => AppError::Conflict(domain.to_string()),
-            },
-            tasks_repo::TaskRepoError::Database(err) => AppError::Database(err),
-        })?;
-
-    // P6-T1: задача из голосового подтверждения тоже получает напоминание.
-    reminders::reschedule_logged(pool, user_id, &task, offset_min, notify_enabled).await;
-
-    let mark = json!({ KEY_CONSUMED: true, KEY_TASK_ID: task.id.to_string() });
-    sqlx::query("UPDATE pending_confirms SET payload = payload || $2::jsonb WHERE id = $1")
-        .bind(id)
-        .bind(mark.to_string())
-        .execute(pool)
-        .await?;
-
-    let mut calendar_sync = false;
-    if new_task.due_at.is_some() {
-        // Дебаунс (P5-T5c): ключ идемпотентности считается от подключения и
-        // пятиминутного окна, поэтому три подтверждения за пять минут дают один
-        // прогон, а не три. Для текста подтверждения важно только, есть ли
-        // активное подключение.
-        calendar_sync = crate::calendar::sync::enqueue_sync(pool, user_id, Some(task.id))
-            .await?
-            .has_connection();
-    }
-
-    tracing::info!(
-        task_id = %task.id,
-        calendar_sync,
-        "голосовая задача подтверждена"
-    );
-    Ok(ConfirmOutcome::Created {
-        task_id: task.id,
-        calendar_sync,
-    })
-}
-
-/// Отменить подтверждение: строка удаляется, задача не создаётся.
-///
-/// # Ошибки
-/// `AppError::Database` — сбой запроса.
-pub async fn cancel_pending(pool: &PgPool, user_id: Uuid, id: Uuid) -> Result<bool, AppError> {
-    let Some(pending) = load_pending(pool, id).await? else {
-        return Ok(false);
-    };
-    if pending.user_id != user_id {
-        return Ok(false);
-    }
-    delete_pending(pool, id).await?;
-    Ok(true)
-}
-
-/// Что произошло при попытке правки.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum EditOutcome {
-    /// Поля пересчитаны по новой формулировке; сколько попыток потрачено.
-    Updated {
-        /// Номер текущей попытки (1 — первая правка).
-        attempt: i32,
-        /// Заголовок после извлечения — для ответа пользователю.
-        title: String,
-    },
-    /// Лимит повторных извлечений исчерпан: дальше только ручной ввод.
-    AttemptsExhausted,
-    /// Строки нет, она истекла или чужая.
-    NotFound,
-}
-
-/// Пересчитать поля по новой формулировке.
-///
-/// Повторных извлечений не больше [`MAX_EDIT_ATTEMPTS`]; дальше возвращается
-/// [`EditOutcome::AttemptsExhausted`] и пользователю предлагается ручной ввод.
-///
-/// # Ошибки
-/// `AppError::Database` — сбой запроса.
-pub async fn apply_edit(
-    pool: &PgPool,
-    config: &Config,
-    user_id: Uuid,
-    id: Uuid,
-    phrase: &str,
-) -> Result<EditOutcome, AppError> {
-    let Some(pending) = load_pending(pool, id).await? else {
-        return Ok(EditOutcome::NotFound);
-    };
-    if pending.user_id != user_id || pending.is_consumed() {
-        return Ok(EditOutcome::NotFound);
-    }
-    let attempts = pending.edit_attempts();
-    if attempts >= MAX_EDIT_ATTEMPTS {
-        return Ok(EditOutcome::AttemptsExhausted);
-    }
-
-    // P4-T4b: срок пересчитывается по таймзоне владельца подтверждения.
-    let tz_offset_minutes = user_tz_offset_minutes(pool, user_id).await;
-    let extraction = extract_fields(config, phrase, tz_offset_minutes).await;
-    let transcript = phrase.trim();
-    let fields = json!({
-        "transcript": transcript,
-        "title": extraction.task.title,
-        "due_at": extraction.task.due_at.map(|due| due.to_rfc3339()),
-        "remind_offset_min": extraction.task.remind_offset_min,
-        "priority": extraction.task.priority,
-        "tags": extraction.task.tags,
-        "confidence": extraction.task.confidence,
-        "source": extraction.source,
-        "needs_review": extraction.needs_review,
-        KEY_EDITING: false,
-        KEY_EDIT_ATTEMPTS: attempts + 1,
-    });
-
-    sqlx::query("UPDATE pending_confirms SET payload = payload || $2::jsonb WHERE id = $1")
-        .bind(id)
-        .bind(fields.to_string())
-        .execute(pool)
-        .await?;
-
-    Ok(EditOutcome::Updated {
-        attempt: attempts + 1,
-        title: extraction.task.title,
-    })
-}
-
-/// Собрать [`NewTask`] из payload-а подтверждения.
-///
-/// Значения приходят из БД, которую наполнил наш же пайплайн, но доверия «на
-/// слово» нет: отсутствующий/нестроковый заголовок — отказ, а не паника.
-/// Статус новой задачи — `backlog`, напоминание считается репозиторием от
-/// профиля пользователя (ТЗ §6).
-fn task_from_payload(payload: &Value) -> Result<NewTask, AppError> {
-    let title = payload
-        .get("title")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|title| !title.is_empty())
-        .ok_or_else(|| AppError::Validation {
-            fields: std::collections::BTreeMap::from([(
-                "title".to_owned(),
-                "в подтверждении нет заголовка задачи".to_owned(),
-            )]),
-        })?;
-
-    let due_at = payload
-        .get("due_at")
-        .and_then(Value::as_str)
-        .and_then(|raw| DateTime::parse_from_rfc3339(raw).ok())
-        .map(|due| due.with_timezone(&Utc));
-
-    let priority = payload
-        .get("priority")
-        .and_then(Value::as_i64)
-        .and_then(|value| i32::try_from(value).ok())
-        .unwrap_or(crate::tasks::domain::DEFAULT_PRIORITY);
-
-    let tags = payload
-        .get("tags")
-        .and_then(Value::as_array)
-        .map(|items| {
-            items
-                .iter()
-                .filter_map(Value::as_str)
-                .map(str::to_owned)
-                .collect::<Vec<_>>()
-        })
-        .unwrap_or_default();
-
-    Ok(NewTask {
-        title: title.to_owned(),
-        description: None,
-        due_at,
-        remind_at: None,
-        priority,
-        tags,
-        status: TaskStatus::Backlog,
-    })
 }
 
 /// Извлечь поля задачи из фразы: LLM при `EXTRACT_PROVIDER=llm`, иначе деградация.
@@ -707,7 +423,6 @@ pub fn pending_payload(transcript: &str, extraction: &crate::voice::extract::Ext
         KEY_CONSUMED: false,
     })
 }
-
 /// Обработчик задачи `voice.process`: голос → подтверждение с кнопками.
 pub struct VoiceProcessHandler {
     pool: PgPool,
@@ -952,7 +667,6 @@ async fn resolve_upload(
         })?,
     }))
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1071,3 +785,9 @@ mod tests {
         assert!(SttError::Transient("таймаут".to_owned()).is_transient());
     }
 }
+
+mod apply;
+mod ui;
+
+pub use apply::{apply_edit, cancel_pending, confirm_pending, task_from_payload, EditOutcome};
+pub use ui::{confirm_keyboard, preview_text};

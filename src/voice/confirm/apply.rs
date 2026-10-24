@@ -15,9 +15,8 @@ use crate::error::AppError;
 use crate::reminders;
 use crate::tasks::domain::{NewTask, TaskStatus};
 use crate::tasks::repo as tasks_repo;
-use crate::voice::extract::{DateParser, LlmExtractor, from_transcript};
 
-use super::*;
+use super::{MAX_EDIT_ATTEMPTS, KEY_EDITING, KEY_EDIT_ATTEMPTS, pending_payload};
 /// Подтвердить голосовую задачу: создать задачу (и поставить `calendar.sync`).
 ///
 /// Право проверяется по `user_id` строки pending — не по данным клиента.

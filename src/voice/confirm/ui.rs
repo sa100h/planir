@@ -10,10 +10,8 @@ use serde_json::Value;
 use teloxide::types::{InlineKeyboardButton, InlineKeyboardMarkup};
 
 use crate::bot::handlers::callbacks::CallbackAction;
-use crate::bot::send::dedup_key;
-use crate::voice::extract::dates::PREVIEW_DEDUP_KIND;
 
-use super::*;
+use uuid::Uuid;
 /// Текст превью для бота: транскрипт, заголовок и срок.
 pub fn preview_text(payload: &Value) -> String {
     let transcript = payload
