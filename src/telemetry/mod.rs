@@ -63,9 +63,8 @@ pub fn init(config: &Config) -> Result<(), TelemetryError> {
 
     // Слой stdout: тот же MaskedFormat, что и у файлового слоя — маскирование
     // не зависит от приёмника (writer).
-    let stdout_layer = tracing_subscriber::fmt()
+    let stdout_layer = tracing_subscriber::fmt::layer()
         .event_format(MaskedFormat::new(masker.clone(), json))
-        .with_env_filter(filter.clone())
         .with_writer(io::stdout);
 
     // Слой файла: тот же MaskedFormat (маскирование в event_format → не обходится),
@@ -75,20 +74,23 @@ pub fn init(config: &Config) -> Result<(), TelemetryError> {
     let file_layer = match log_dir(config) {
         Some(dir) => match RollingFileAppender::new(Rotation::DAILY, &dir, "planner.log") {
             Ok(appender) => Some(
-                tracing_subscriber::fmt()
+                tracing_subscriber::fmt::layer()
                     .event_format(MaskedFormat::new(masker, json))
-                    .with_env_filter(filter)
                     .with_writer(appender),
             ),
             Err(err) => {
-                tracing::warn!(log_dir = %dir, "не удалось открыть файл логов: {err} — логи только в stdout");
+                tracing::warn!(log_dir = dir.to_string_lossy(), "не удалось открыть файл логов: {err} — логи только в stdout");
                 None
             }
         },
         None => None,
     };
 
+    // Один subscriber: фильтр + stdout (JSON для прода, человекочитаемо для
+    // dev) + файл (та же MaskedFormat, суточная ротация). Повторный вызов
+    // вернёт ошибку — подписчик ставится один раз на процесс.
     tracing_subscriber::registry()
+        .with(filter)
         .with(stdout_layer)
         .with(file_layer)
         .try_init()
