@@ -300,7 +300,14 @@ fn build_extraction(fields: LlmFields, phrase: &str, parser: &DateParser) -> Opt
         .filter(|tag| !tag.is_empty() && tag.chars().count() <= domain::TAG_MAX_LEN)
         .take(domain::TAGS_MAX_COUNT)
         .collect();
-    tags.dedup();
+    // Глобальная дедупляция тегов (решение владельца). Vec::dedup удалял только
+    // СОСЕДНИЕ повторы — ["a","b","a"] остался бы ["a","b","a"], порядок от
+    // модели влиял на состав. Убираем повторы в ЛЮБОМ порядке, сохраняя порядок
+    // первого вхождения: HashSet хранит уже виденные теги, .retain оставляет
+    // первый встречающийся тег, все последующие дубли падают. Тегов ≤ TAGS_MAX_COUNT
+    // (20) — клонирование при проверке «уже видели» пренебрежимо.
+    let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
+    tags.retain(|tag| seen.insert(tag.clone()));
 
     let confidence = fields.confidence.unwrap_or(0.0).clamp(0.0, 1.0);
 
@@ -599,13 +606,55 @@ mod tests {
         assert_eq!(extraction.task.tags.len(), domain::TAGS_MAX_COUNT);
     }
 
-    /// Случай 9: дубликатные теги — `.dedup()` (llm.rs:255) убирает СОСЕДНИЕ повторы.
-    /// `["a","a","b"]` → `["a","b"]`.
+    /// Слай 9: дубликатные теги — ГЛОБАЛЬНАЯ дедупляция (llm.rs:303-307):
+    /// убирает повторы в ЛЮБОМ порядке, сохраняя порядок первого вхождения.
+    /// `["a","a","b"]` → `["a","b"]` (соседние) и `["a","b","a"]` → `["a","b"]`
+    /// (несоседние). HashSet даёт O(1) проверку «уже видели».
     #[test]
     fn adjacent_duplicate_tags_are_deduped() {
         let body = response_with(r#"{"title":"Задача","tags":["a","a","b"],"confidence":0.9}"#);
         let extraction = parse_llm_response(&body, "задача", &parser()).expect("разбирается");
         assert_eq!(extraction.task.tags, vec!["a".to_owned(), "b".to_owned()]);
+    }
+
+    /// Случай 9а: несоседние повторы. `["a","b","a"]` → `["a","b"]` (не
+    /// `["a","b","a"]`, как это делал Vec::dedup). Удалён второй «a».
+    #[test]
+    fn non_adjacent_duplicate_tags_are_deduped() {
+        let body = response_with(r#"{"title":"Задача","tags":["a","b","a"],"confidence":0.9}"#);
+        let extraction = parse_llm_response(&body, "задача", &parser()).expect("разбирается");
+        assert_eq!(extraction.task.tags, vec!["a".to_owned(), "b".to_owned()]);
+    }
+
+    /// Случай 9б: пример владельца `["a","a","b","a"]` → `["a","b"]` — и дубликат
+    /// подряд, и повтор после вставки; все копии «a» и «b» схлопываются, остаётся
+    /// первый встречающийся каждый.
+    #[test]
+    fn owner_example_a_a_b_a_collapses_to_a_b() {
+        let body = response_with(r#"{"title":"Задача","tags":["a","a","b","a"],"confidence":0.9}"#);
+        let extraction = parse_llm_response(&body, "задача", &parser()).expect("разбирается");
+        assert_eq!(extraction.task.tags, vec!["a".to_owned(), "b".to_owned()]);
+    }
+
+    /// Порядок остальных тегов не меняется: `["c","x","a","b","a","c","d"]` →
+    /// `["c","x","a","b","d"]`. Дубль «a» удалён, дубль «c» (вторая копия) удалён,
+    /// но «d» на своём месте после первого «c»/«b».
+    #[test]
+    fn remaining_tag_order_preserved_under_global_dedup() {
+        let body = response_with(
+            r#"{"title":"Задача","tags":["c","x","a","b","a","c","d"],"confidence":0.9}"#,
+        );
+        let extraction = parse_llm_response(&body, "задача", &parser()).expect("разбирается");
+        assert_eq!(
+            extraction.task.tags,
+            vec![
+                "c".to_owned(),
+                "x".to_owned(),
+                "a".to_owned(),
+                "b".to_owned(),
+                "d".to_owned()
+            ]
+        );
     }
 
     /// Случай 10: `title` длиннее `TITLE_MAX_LEN` (512) — `truncate_chars` (llm.rs:233)
