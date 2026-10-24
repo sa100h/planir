@@ -5,8 +5,14 @@
 # быстрее, чем он освобождается (замер — 26 ГиБ за cargo clean --profile dev;
 # джоба test в CI падала по месту, а не по коду). Скрипт периодически:
 #   1. cargo clean --profile dev в $CARGO_TARGET_DIR (или ./target),
-#   2. rm -rf .worktrees/*/target,
-#   3. podman image prune -f
+#   2. rm -rf .worktrees/*/target* (ловим plain target и сторонние — target-5a,
+#      target-rw …): но только настоящие cargo-каталоги (CACHEDIR.TAG /
+#      .rustc_info.json), чтобы не тронуть случайные «target-foo» и не зацепить
+#      target внутри .git (глоб /*/target* совпадает только с одним компонентом),
+#   3. podman image prune -f,
+#   4. (--with-caches) rm -rf ~/.cache/trivy — base cargo-audit (~1,5 ГБ), вне
+#      репозитория; при следующем прогоне заново скачивается, поэтому — только по
+#      флагу, не по умолчанию (решение зафиксировано в шапке и в флаге --with-caches).
 # но ТОЛЬКО когда свободно меньше порога и в момент уборки нет живой сборки.
 #
 # Что запрещено (категорически, вне зависимости от порога):
@@ -19,17 +25,28 @@
 # Уборка — эвристика, а не причина: нормальный исход — 0, не падение.
 #
 # Использование:
-#   scripts/disk-guard.sh                      # порог 12 ГиБ
+#   scripts/disk-guard.sh                      # порог 15 ГиБ (THRESHOLD_GB)
 #   scripts/disk-guard.sh --threshold 8        # чистить, если свободно < 8 ГиБ
 #   scripts/disk-guard.sh --dry-run            # план, ничего не трогать
 #   scripts/disk-guard.sh --no-podman          # без podman image prune
-#   scripts/disk-guard.sh --help               # эта справка
+#   scripts/disk-guard.sh --with-caches        # + уборка ~/.cache/trivy (по флагу)
+#   scripts/disk-guard.sh --help               # эту справку
 #
 # Переменные окружения:
 #   CARGO_TARGET_DIR   общий каталог сборки (по умолчанию <root>/target)
 #   REPO_ROOT          корень основного чекаута (автоопределение — если unset)
 #   HERMES_KANBAN_DB   путь к БД канбана (для предохранителя)
 #   DISK_GUARD_LOG     журнал (по умолчанию /tmp/plannir-disk-guard.log)
+#
+# Порог 15 ГиБ задан единственным местом — THRESHOLD_GB (см. ниже); systemd-юнит
+# передаёт его явно (--threshold 15), менять порог надо там и там — оба значения 15.
+#
+# Замер 24.10.2026 (перед картой): target/debug 5,6 → 6,1 ГБ после прогона,
+# .worktrees/t_b21bf8cd/target-5a — 6,3 ГБ (создан 18.10, не менялся >2 суток),
+# ~/.cache/trivy — 1,5 ГБ. Диск был 82% (63 ГБ из 77), после ручной уборки — 63%.
+#
+# Решение по trivy: ~/.cache/trivy вне репозитория, поэтому уборка кэша — только
+# по --with-caches, не по умолчанию (иначе каждый прогон заново скачивает ~1,5 ГБ).
 #
 # Код возврата: 0 — уборка выполнена / не требуется / предохранитель сработал;
 #               2 — ошибка использования.
@@ -38,9 +55,12 @@ set -uo pipefail
 
 usage() { sed -n '2,40p' "$0" | sed 's/^#\s\?//'; exit 0; }
 
-THRESHOLD_GB=12
+# Порог по умолчанию — единственное место, где он задан для автономного запуска;
+# systemd-юнит передаёт его явно (--threshold 15), менять порог надо там и там.
+THRESHOLD_GB=15
 DRY_RUN=0
 NO_PODMAN=0
+WITH_CACHES=0
 
 while [[ $# -gt 0 ]]; do
     case "$1" in
@@ -49,6 +69,7 @@ while [[ $# -gt 0 ]]; do
             THRESHOLD_GB="$2"; shift 2 ;;
         --dry-run)   DRY_RUN=1; shift ;;
         --no-podman) NO_PODMAN=1; shift ;;
+        --with-caches) WITH_CACHES=1; shift ;;
         --help)      usage ;;
         *) echo "неизвестный флаг: $1" >&2; echo "попробуйте: scripts/disk-guard.sh --help" >&2; exit 2 ;;
     esac
@@ -150,24 +171,52 @@ fi
 
 log "порог достигнут: свободно ${before_gb} ГиБ < $THRESHOLD_GB ГиБ — план уборки:"
 
-# ── План уборки ──────────────────────────────────────────────────────
-# Что будет сделано (в live) / что было бы (в dry-run).
-worktree_targets=()
-shopt -s nullglob
-for d in "$REPO_ROOT"/.worktrees/*/target; do
-    [[ -d "$d" ]] && worktree_targets+=("$d")
-done
-shopt -u nullglob
+# ── Предохранитель: живая сборка — определяем ОДИН РАЗ и строим по нему plan ──
+# Если сейчас идёт cargo/rustc, задание CI или на борде есть running-карты — мы не
+# можем гарантировать, что какой-либо из катогов .worktrees/*/target* сейчас именно
+# этим процессом пишется, поэтому при живой сборке не чистим ни один target* (безопаснее,
+# чем сломать живую сборку). podman image prune — безопасна всегда (не трогает
+# cargo-каталоги), поэтому её не связываем с предохранителем.
+live_reasons=$(build_running_reasons)
 
+# ── Plan уборки ──────────────────────────────────────────────────────
+# Что будет сделано (в live) / что было бы (v dry-run).
 plan=""
-plan+="1. cargo clean --profile dev в $TARGET_DIR"
-if [[ ${#worktree_targets[@]} -gt 0 ]]; then
+
+# 1. dev-профиль основного каталога сборки.
+if [[ -n "$live_reasons" ]]; then
+    plan+="1. cargo clean --profile dev — пропущено ($live_reasons, live сборка)"
+else
+    plan+="1. cargo clean --profile dev в $TARGET_DIR"
+fi
+
+# 2. target* worktree'ев — ловим не только plain target, но и сторонние (target-5a,
+#    target-rw …): но ТОЛЬКО если это настоящий cargo-каталог (CACHEDIR.TAG или
+#    .rustc_info.json) — случайные «target-foo» не трогаем. При живой сборке — чистку
+#    не начинаем вовсе (см. предохранитель выше — нельзя гарантировать, какой каталог).
+shopt -s nullglob
+worktree_targets=()
+if [[ -z "$live_reasons" ]]; then
+    for d in "$REPO_ROOT"/.worktrees/*/target*; do
+        [[ -d "$d" ]] || continue
+        if [[ -e "$d/CACHEDIR.TAG" || -e "$d/.rustc_info.json" ]]; then
+            worktree_targets+=("$d")
+        fi
+    done
+fi
+shopt -u nullglob
+if [[ -n "$live_reasons" ]]; then
     plan+="
-2. rm -rf .worktrees/*/target (${#worktree_targets[@]} шт.: ${worktree_targets[*]})"
+2. rm -rf .worktrees/*/target* — пропущено ($live_reasons, нельзя гарантировать, какой каталог активен)"
+elif [[ ${#worktree_targets[@]} -gt 0 ]]; then
+    plan+="
+2. rm -rf .worktrees/*/target* (${#worktree_targets[@]} шт. — только cargo-каталоги: ${worktree_targets[*]})"
 else
     plan+="
-2. .worktrees/*/target — пусто (ничего не удалять)"
+2. .worktrees/*/target* (cargo-каталоги) — нет (ничего не удалять)"
 fi
+
+# 3. dangling-образы podman (без -a — кэш слоёв остаётся).
 if [[ $NO_PODMAN -eq 1 ]]; then
     plan+="
 3. podman image prune — пропущено (--no-podman)"
@@ -179,20 +228,61 @@ else
 3. podman image prune — podman не найден, пропускаю"
 fi
 
-log "план уборки:$plan"
+# 4. кэш cargo-audit (~/.cache/trivy, ~1,5 ГБ) — вне репозитория, при следующем прогоне
+#    заново скачивается; поэтому чистка ТОЛЬКО по --with-caches, не по умолчанию (решение
+#    зафиксировано в шапке скрипта).
+if [[ $WITH_CACHES -eq 1 ]]; then
+    if [[ -n "$live_reasons" ]]; then
+        plan+="
+4. rm -rf ~/.cache/trivy — пропущено ($live_reasons, live сборка)"
+    elif [[ -d "${TRIVY_CACHE:-$HOME/.cache/trivy}" ]]; then
+        plan+="
+4. rm -rf ${TRIVY_CACHE:-$HOME/.cache/trivy}"
+    else
+        plan+="
+4. ~/.cache/trivy — не найден (ничего не удалять)"
+    fi
+fi
+
+# Оценка суммарного объёма, который plan обещает освободить (для dry-run: размеры
+# берём до удаления, чистку не выполняем). Работает только в не-живом режиме.
+estimate_freed_kb() {
+    local sum_kb=0 d tv_kb
+    local -a measure=()
+    [[ -d "$TARGET_DIR" ]] && measure+=("$TARGET_DIR")
+    for d in "${worktree_targets[@]:-}"; do [[ -n "$d" ]] && measure+=("$d"); done
+    [[ ${#measure[@]} -gt 0 ]] &&
+        sum_kb=$(du -sk "${measure[@]}" 2>/dev/null | awk '{s+=$1} END{print s+0}')
+    if [[ -d "${TRIVY_CACHE:-$HOME/.cache/trivy}" ]]; then
+        tv_kb=$(du -sk "${TRIVY_CACHE:-$HOME/.cache/trivy}" 2>/dev/null | awk '{print $1}')
+        sum_kb=$(( sum_kb + tv_kb ))
+    fi
+    printf '%s' "$sum_kb"
+}
+if [[ -z "$live_reasons" ]]; then
+    est_kb=$(estimate_freed_kb)
+    est_gb=$(awk -v kb="$est_kb" 'BEGIN{printf "%.2f", kb/1048576}')
+    plan+="
+~ обещает освободить: ${est_gb} ГиБ (оценка, до чистки)"
+fi
+
+log "plan уборки:$plan"
 
 # ── Dry-run: показать план и выйти, ничего не трогая ────────────────
 if [[ $DRY_RUN -eq 1 ]]; then
-    log "dry-run: ничего не изменено (будет сделано:$plan)"
-    echo "сторож: dry-run — план выше, ничего не сделано"
+    if [[ -n "$live_reasons" ]]; then
+        log "dry-run: plan выше, но live сборка ($live_reasons) — в live чистку не начнём; повторить без сборки"
+    else
+        log "dry-run: ничего не изменено (будет сделано:$plan)"
+    fi
+    echo "сторж: dry-run — plan выше, ничего не сделано"
     exit 0
 fi
 
 # ── Предохранитель: живая сборка — ничего не чистить (только live) ──
-reasons=$(build_running_reasons)
-if [[ -n "$reasons" ]]; then
-    log "предохранитель: живая сборка ($reasons) — ничего не чищу"
-    echo "сторож: предохранитель сработал — живая сборка ($reasons), ничего не сделано"
+if [[ -n "$live_reasons" ]]; then
+    log "предoхранитель: живая сборка ($live_reasons) — ничего не чистить"
+    echo "сторж: предохранитель сработал — live сборка ($live_reasons), ничего не сделано"
     exit 0
 fi
 
