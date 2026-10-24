@@ -2,20 +2,16 @@
 //!
 //! Действия (чтение по владельцу, запись, синхронизация) живут в `super`; этот
 //! модуль только рисует результат — как и Mini App.
+use crate::bot::handlers::Links;
+use crate::bot::handlers::callbacks::CallbackAction;
+use crate::tasks::{Task, TaskStatus};
 use chrono::{DateTime, Utc};
 use teloxide::types::{InlineKeyboardButton, InlineKeyboardMarkup};
-use crate::bot::handlers::callbacks::CallbackAction;
-use crate::bot::handlers::Links;
-use crate::tasks::{Task, TaskStatus};
 /// Ограничение длины заголовка в списке: сообщение должно оставаться читаемым.
 pub const TITLE_LIMIT: usize = 60;
 
 /// Ограничение длины описания в подробностях.
 pub const DESCRIPTION_LIMIT: usize = 500;
-
-/// Отказ: задача не найдена **или** принадлежит другому пользователю — ответ
-/// один и тот же, чтобы по тексту нельзя было узнать о чужой задаче.
-pub(crate) const NOT_FOUND: &str = "Задача не найдена";
 
 /// Значок статуса в списке.
 pub fn status_icon(status: TaskStatus) -> &'static str {

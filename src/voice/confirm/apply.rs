@@ -6,17 +6,20 @@
 //! для формирования `PendingConfirm` в `mod.rs`.
 
 use chrono::{DateTime, Utc};
-use serde_json::json;
+use serde_json::{Value, json};
+use sqlx::Row;
+use sqlx::postgres::PgPool;
 use uuid::Uuid;
 
-use crate::bot::handlers::callbacks::CallbackAction;
-use crate::calendar::sync::enqueue_sync;
+use crate::config::Config;
 use crate::error::AppError;
 use crate::reminders;
 use crate::tasks::domain::{NewTask, TaskStatus};
 use crate::tasks::repo as tasks_repo;
 
-use super::{MAX_EDIT_ATTEMPTS, KEY_EDITING, KEY_EDIT_ATTEMPTS, pending_payload};
+use super::{
+    ConfirmOutcome, KEY_CONSUMED, KEY_EDIT_ATTEMPTS, KEY_EDITING, KEY_TASK_ID, MAX_EDIT_ATTEMPTS,
+};
 /// Подтвердить голосовую задачу: создать задачу (и поставить `calendar.sync`).
 ///
 /// Право проверяется по `user_id` строки pending — не по данным клиента.
@@ -197,7 +200,7 @@ pub async fn apply_edit(
 /// слово» нет: отсутствующий/нестроковый заголовок — отказ, а не паника.
 /// Статус новой задачи — `backlog`, напоминание считается репозиторием от
 /// профиля пользователя (ТЗ §6).
-fn task_from_payload(payload: &Value) -> Result<NewTask, AppError> {
+pub(super) fn task_from_payload(payload: &Value) -> Result<NewTask, AppError> {
     let title = payload
         .get("title")
         .and_then(Value::as_str)
