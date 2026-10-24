@@ -135,6 +135,14 @@ pub struct Config {
     #[arg(long, env = "STATIC_DIR", default_value = "web/dist")]
     pub static_dir: String,
 
+    /// Каталог файлового логирования (запись в файл с ротацией, чтобы логи
+    /// пережили рестарт/перездание контейнера, task t_f16d19ae). Пусто — только
+    /// stdout (дефолт: файлогирование выключено — безопасно, логи в stdout).
+    /// Каталог вне репозитории: в compose монтуируется томом под `LOG_DIR`
+    /// (`deploy/compose.yaml`); в dev задаётся переменной/флагом.
+    #[arg(long, env = "LOG_DIR", default_value = "")]
+    pub log_dir: String,
+
     /// Telegram-чат оператора для служебных алертов (P6-T1b: переполнение
     /// очереди напоминаний). Не задан — алерт остаётся только в логе: молчаливое
     /// «отправлять некуда» лучше, чем падение.
@@ -441,7 +449,7 @@ mod tests {
         assert_eq!(bare.static_dir, "web/dist");
 
         // Переменная окружения перекрывает дефолт.
-        let override_env = config_from(&[
+        let override_env = config_from([
             "plannir",
             "--database-url",
             "postgres://localhost/db",
@@ -449,6 +457,30 @@ mod tests {
             "some/other/dir",
         ]);
         assert_eq!(override_env.static_dir, "some/other/dir");
+    }
+
+    /// Каталог логов `LOG_DIR` по умолчанию пуст — файлогирование выключено
+    /// (только stdout), а задаётся переменной или флагом. Дефолт осмысленно
+    /// проверяем в изолированном окружении: `LOG_DIR` читается из env (clap
+    /// `env =`) и затеняет литерал `default_value = ""`.
+    #[test]
+    fn log_dir_is_empty_by_default_and_reads_override() {
+        let _lock = locked_env();
+        let _env = EnvGuard::unset("LOG_DIR");
+
+        // По умолчанию — пустая строка: файлогирование выключено.
+        let bare = config_from(&["plannir", "--database-url", "postgres://localhost/db"]);
+        assert_eq!(bare.log_dir, "");
+
+        // Переменная окружения и флаг переопределяют дефолт.
+        let override_env = config_from([
+            "plannir",
+            "--database-url",
+            "postgres://localhost/db",
+            "--log-dir",
+            "/var/log/planner",
+        ]);
+        assert_eq!(override_env.log_dir, "/var/log/planner");
     }
 
     #[test]
