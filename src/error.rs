@@ -71,6 +71,12 @@ pub enum AppError {
     /// а не про его содержимое (webhook, P3-T1).
     #[error("некорректное тело запроса: {0}")]
     Malformed(String),
+    /// Тело запроса в неподдерживаемом формате (P2-T2c): у маршрутов с
+    /// JSON-телом пришёл чужой `Content-Type` → 415. Отдельный вариант, а не
+    /// `Malformed`, чтобы клиент видел машинный код `unsupported_media_type`,
+    /// а не «тело не разбирается»: причина у отказов разная.
+    #[error("неподдерживаемый формат тела запроса: {0}")]
+    UnsupportedMediaType(String),
     /// Аудио не принято приёмником (P4-T2): превышен размер/длительность или
     /// недопустимый тип. Код и статус задаёт приёмник, чтобы клиент получил
     /// машинную причину (`audio_too_large`, `audio_too_long`,
@@ -104,6 +110,7 @@ impl AppError {
             Self::Rejected(_) => StatusCode::FORBIDDEN,
             Self::AdminOnly => StatusCode::FORBIDDEN,
             Self::Malformed(_) => StatusCode::BAD_REQUEST,
+            Self::UnsupportedMediaType(_) => StatusCode::UNSUPPORTED_MEDIA_TYPE,
             Self::AudioRejected { status, .. } => *status,
         }
     }
@@ -125,6 +132,7 @@ impl AppError {
             Self::Rejected(_) => "forbidden",
             Self::AdminOnly => "admin_only",
             Self::Malformed(_) => "malformed_body",
+            Self::UnsupportedMediaType(_) => "unsupported_media_type",
             Self::AudioRejected { code, .. } => code,
         }
     }
@@ -143,6 +151,7 @@ impl AppError {
             Self::Rejected(_) => "доступ запрещён",
             Self::AdminOnly => "доступ только для оператора",
             Self::Malformed(_) => "некорректное тело запроса",
+            Self::UnsupportedMediaType(_) => "тело запроса должно быть в формате JSON",
             Self::AudioRejected { .. } => "аудио не принято: превышен лимит или недопустимый тип",
             Self::Database(_) | Self::Cache(_) | Self::Internal => "внутренняя ошибка сервиса",
         }
@@ -164,6 +173,9 @@ impl AppError {
             Self::Conflict(reason) => tracing::warn!(reason, "конфликт состояния"),
             Self::Rejected(reason) => tracing::warn!(reason, "запрос отклонён"),
             Self::Malformed(reason) => tracing::warn!(reason, "тело запроса не принято"),
+            Self::UnsupportedMediaType(reason) => {
+                tracing::warn!(reason, "тело запроса: неподдерживаемый Content-Type")
+            }
             Self::TooManyRequests { retry_after } => tracing::warn!(
                 retry_after_secs = retry_after_secs(*retry_after),
                 "превышен лимит запросов"

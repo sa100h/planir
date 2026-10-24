@@ -46,6 +46,7 @@ use crate::error::AppError;
 use crate::http::dto::calendar::{
     CalendarListResponse, CalendarView, CreateCalendarRequest, QueuedJobResponse,
 };
+use crate::http::reject::JsonBody;
 use crate::http::routes::consented_profile;
 use crate::state::AppState;
 
@@ -88,7 +89,7 @@ async fn list_calendars(
 async fn create_calendar(
     State(state): State<AppState>,
     user: AuthUser,
-    Json(body): Json<CreateCalendarRequest>,
+    JsonBody(body): JsonBody<CreateCalendarRequest>,
 ) -> Result<(StatusCode, Json<CalendarView>), AppError> {
     let profile = consented_profile(&state, &user).await?;
     let draft = body.into_draft()?;

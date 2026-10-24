@@ -29,6 +29,7 @@ use uuid::Uuid;
 
 use crate::auth::AuthUser;
 use crate::error::AppError;
+use crate::http::reject::JsonBody;
 use crate::state::AppState;
 use crate::users::repo as users_repo;
 use crate::voice::confirm::{self, ConfirmOutcome, EditOutcome};
@@ -225,7 +226,7 @@ async fn update_fields(
     State(state): State<AppState>,
     user: AuthUser,
     Path(id): Path<Uuid>,
-    Json(body): Json<FieldsUpdate>,
+    JsonBody(body): JsonBody<FieldsUpdate>,
 ) -> Result<Json<FieldsResponse>, AppError> {
     let profile = users_repo::ensure_user(state.pool(), user.id).await?;
     require_consent(&profile)?;

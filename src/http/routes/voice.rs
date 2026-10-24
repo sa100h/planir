@@ -16,7 +16,8 @@
 //! Размер тела ограничен [`crate::http::VOICE_BODY_LIMIT_BYTES`] на уровне
 //! роутера (`src/http/mod.rs`), отдельно от общего лимита каркаса.
 
-use axum::extract::{Multipart, State};
+use axum::extract::State;
+use axum::extract::multipart::Multipart;
 use axum::http::StatusCode;
 use axum::routing::post;
 use axum::{Json, Router};
@@ -26,6 +27,7 @@ use uuid::Uuid;
 
 use crate::auth::AuthUser;
 use crate::error::AppError;
+use crate::http::reject::MultipartBody;
 use crate::state::AppState;
 use crate::users::repo as users_repo;
 use crate::voice::intake::{self, AudioMeta};
@@ -56,7 +58,7 @@ pub struct UploadResponse {
 async fn upload(
     State(state): State<AppState>,
     user: AuthUser,
-    multipart: Multipart,
+    MultipartBody(multipart): MultipartBody,
 ) -> Result<(StatusCode, Json<UploadResponse>), AppError> {
     let Some(store) = state.storage().cloned() else {
         tracing::error!("voice: объектное хранилище не сконфигурировано");
