@@ -65,7 +65,7 @@ Prometheus → Alertmanager (`alertmanager:9093`) → Telegram-чат опера
 Проверка тестовым алертом:
 
 ```bash
-podman exec deploy_alertmanager_1 amtool alert add \
+podman exec prod_alertmanager_1 amtool alert add \
   alertname=TestAlert severity=page \
   --alertmanager.url=http://localhost:9093
 ```

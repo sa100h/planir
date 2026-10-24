@@ -4,14 +4,16 @@
 #   - образы зафиксированы по digest (см. комментарии и deploy/hardening.md:64);
 #   - секреты — из systemd credentials / env-файла ВНЕ репозитория (ТЗ §12.2);
 #   - миграции — отдельным одноразовым сервисом ДО старта app (идемпотентно);
-#   - приложение слушает loopback, публичный HTTPS — только через Caddy.
+#   - приложение слушает все интерфейсы контейнера (BIND_ADDR=0.0.0.0), но порт
+#     НЕ публикуется на хост: снаружи достижим только Caddy (443).
 #
 # Поднимается на prod-хосте (см. docs/ops/deploy.md). Секретов в репозитории нет.
 # Шаблон переменных — deploy/prod/.env.example (все значения — пустые заглушки).
 #
 # ⚠️ /metrics (приёмка P9-T2) ещё не реализован в бинарнике — см. docs/ops/monitoring.md.
 #   Prometheus скребит app:8080/metrics по контракту ТЗ §12.5/§231; пока его нет,
-#   метрики приложения собираются из JSON-лога и /healthz (см. docs/ops/monitoring.md).
+#   метрики приложения доступны ТОЛЬКО разбором JSON-лога (скрейпа /healthz в
+#   deploy/prometheus/prometheus.yaml нет — расхождение B5 исправлено).
 
 # ── Секреты: env-файл ВНЕ репозитория (ТЗ §12.2) ────────────────────────
 # Вариант A (рекомендуется): systemd credentials на хосте.
@@ -45,9 +47,24 @@ services:
   app:
     image: registry.example/plansrv@sha256:PLACEHOLDER_DIGEST_APP
     environment:
-      # hardening: app слушает только loopback; публичный доступ — через Caddy.
-      BIND_ADDR: "127.0.0.1:8080"
+      # B1 приёмки t_7b17e56e: app ОБЯЗАН слушать 0.0.0.0 внутри контейнера.
+      # При 127.0.0.1:8080 сокет доступен только собственному loopback, а Caddy —
+      # ДРУГОЙ контейнер со своим сетевым пространством имён: `reverse_proxy
+      # http://app:8080` (deploy/Caddyfile.prod:36,40) получал Connection refused,
+      # и прод-URL по HTTPS не работал ни при каком сертификате (замер приёмки:
+      # podman pod … --infra=false --share= → SharedNamespaces=[]).
+      # Периметр держит не listen-адрес, а отсутствие публикации портов ниже
+      # (у app нет `ports:`) плюс nftables deploy/firewall.sh.
+      BIND_ADDR: "0.0.0.0:8080"
       HOSTNAME: "planner-app"
+      # Доверие заголовкам прокси (находка Н1 приёмки): трафик доходит до app
+      # через caddy, который живёт в той же planner-net. Без этой переменной
+      # лимитер игнорирует X-Forwarded-For и берёт адрес сокета — а это всегда
+      # адрес caddy, то есть ВСЕ анонимные клиенты попадают в один бакет и
+      # лимит вырождается. Подсеть задана фиксированно (networks.planner-net
+      # ниже), поэтому CIDR детерминирован и не «плавает» между запусками.
+      # НЕ ставить 0.0.0.0/0: заголовок подделывается любым клиентом.
+      TRUSTED_PROXY_CIDRS: "172.28.0.0/16"
       # webhook-секреты, токен бота, PII_SALT и т.д. — из env_file (см. ниже).
     env_file:
       # ХОСТ-путь, вне репозитория. Создаётся вручную (deploy/prod/README.md).
@@ -163,8 +180,9 @@ services:
 
   # ── Caddy: публичный HTTPS (ТЗ §12.3) ────────────────────────────────────
   # Публичный периметр — 443. Вход ограничивается фаерволом deploy/firewall.sh
-  # до подсетей Telegram. Приложение слушает loopback (BIND_ADDR), поэтому
-  # caddy — единственный публичный вход; 80 не публикуем (нет редиректа на HTTP).
+  # до подсетей Telegram. У app нет публикации портов и он слушает 0.0.0.0 внутри
+  # planner-net, поэтому caddy — единственный публичный вход; 80 не публикуем
+  # (нет редиректа на HTTP).
   caddy:
     image: caddy:2.8-alpine@sha256:PLACEHOLDER_DIGEST_CADDY
     ports:
@@ -217,7 +235,12 @@ services:
       # конфиге (флага --config.expand-env у него нет), поэтому значения
       # вносятся в файл, см. docs/ops/deploy.md.
       - ${ALERTMANAGER_CONFIG:-../prometheus/alertmanager.yaml}:/etc/alertmanager/alertmanager.yaml:ro
-      - amdata:/etc/alertmanager
+      # Находка Н2 приёмки: у образа prom/alertmanager Cmd задаёт
+      # --storage.path=/alertmanager (WorkingDir=/alertmanager), а том стоял на
+      # /etc/alertmanager — то есть ВНЕ каталога состояния, и тишины (silences),
+      # счётчики уведомлений и журнал алертов терялись при пересоздании.
+      # Монтируем ровно каталог состояния.
+      - amdata:/alertmanager
     networks:
       - planner-net
     restart: unless-stopped
@@ -282,3 +305,10 @@ volumes:
 networks:
   planner-net:
     driver: bridge
+    # Подсеть зафиксирована явно: на неё ссылается TRUSTED_PROXY_CIDRS у app
+    # (доверие X-Forwarded-For от caddy). При автоматическом выделении CIDR
+    # «плавает» между запусками и доверие молча ломается — тогда лимитер снова
+    # схлопывает всех клиентов в один бакет. Тот же приём, что в dev-стенде.
+    ipam:
+      config:
+        - subnet: 172.28.0.0/16
