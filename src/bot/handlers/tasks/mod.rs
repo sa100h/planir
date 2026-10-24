@@ -12,11 +12,9 @@
 mod render;
 pub use render::*;
 
-use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
-use super::callbacks::CallbackAction;
-use super::{Dispatcher, Links, TASKS_IN_LIST};
+use super::{Dispatcher, TASKS_IN_LIST};
 use crate::calendar::sync;
 use crate::error::AppError;
 use crate::reminders;
@@ -277,7 +275,9 @@ fn repo_error(err: TaskRepoError) -> AppError {
 mod tests {
     use super::super::MAX_CALLBACK_DATA;
     use super::*;
-    use chrono::TimeZone as _;
+    use crate::bot::handlers::Links;
+    use crate::bot::handlers::callbacks::CallbackAction;
+    use chrono::{DateTime, TimeZone as _, Utc};
 
     fn task(status: TaskStatus, due: Option<DateTime<Utc>>, title: &str) -> Task {
         Task {
