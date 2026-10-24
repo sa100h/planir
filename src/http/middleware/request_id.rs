@@ -4,6 +4,8 @@
 //! иначе генерируется UUIDv4. Итоговый идентификатор попадает в span трассировки
 //! (все логи запроса помечены им) и возвращается клиенту тем же заголовком.
 
+use std::time::Instant;
+
 use axum::extract::Request;
 use axum::http::{HeaderName, HeaderValue};
 use axum::middleware::Next;
@@ -17,6 +19,11 @@ pub const HEADER: HeaderName = HeaderName::from_static("x-request-id");
 const MAX_ID_LEN: usize = 128;
 
 /// Проставить идентификатор запроса в span и в ответ.
+///
+/// Здесь же снимается гистограмма длительности запросов (P9-T2, `HttpP95Slow`):
+/// middleware — единственная точка, через которую проходят все запросы, поэтому
+/// инструментировать отдельные хендлеры не нужно. `/metrics` исключён, иначе
+/// скрейп Prometheus сам себя записывал бы в гистограмму.
 pub async fn request_id(mut req: Request, next: Next) -> Response {
     let id = incoming(&req).unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
     req.headers_mut().insert(HEADER, header_value(&id));
@@ -28,8 +35,16 @@ pub async fn request_id(mut req: Request, next: Next) -> Response {
         path = %req.uri().path(),
     );
 
+    let is_metrics = req.uri().path() == "/metrics";
+    let started = Instant::now();
+
     let mut response = next.run(req).instrument(span).await;
     response.headers_mut().insert(HEADER, header_value(&id));
+
+    if !is_metrics {
+        crate::metrics::record_http_duration_secs(started.elapsed().as_secs_f64());
+    }
+
     response
 }
 

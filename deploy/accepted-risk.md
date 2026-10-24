@@ -78,14 +78,49 @@ Total: 43 (HIGH: 43, CRITICAL: 0)
 
 **Что делаем**
 
-- `deny.toml`: `RUSTSEC-2026-0173` внесён в `[advisories] ignore` с объяснением —
-  если политику ужесточат до `unmaintained = "all"`, принятый риск не покраснеет,
-  а незакрытый `async-std` — покраснеет (это и требуется). Проверено локально:
-  `cargo deny check advisories` → `advisories ok`, exit 0; единственное замечание —
-  предупреждение `advisory-not-detected` («no crate matched advisory criteria»),
-  и это ожидаемо: при текущем `unmaintained = "workspace"` проверка не заходит в
-  транзитивные зависимости, поэтому запись пока «про запас». Предупреждение не
-  валит ни `cargo deny check`, ни джобу `deny` в CI.
+- `deny.toml`: запись `RUSTSEC-2026-0173` **снята** из `[advisories] ignore` 2026-10-24
+  (карта `t_3e46dd59`). При `unmaintained = "workspace"` cargo deny проверяет «не
+  поддерживается» только у прямых зависимостей, а `proc-macro-error2` — транзитивный
+  (`teloxide → aquamarine`), гейтом не виден и выдаёт только `advisory-not-detected`
+  (предупреждение, не сбой) — запись была «про запас». Теперь принятый риск несёт сам
+  этой таблице, а не список ignore. Проверено: `cargo deny check` → `advisories ok`,
+  exit 0, предупреждение `advisory-not-detected` исчезло. **Риск ужесточения**: если
+  позже поднять `unmaintained` до `all`, запись нужно будет вернуть в `ignore`, иначе
+  `proc-macro-error2` краснеет.
 - При плановом обновлении `teloxide` — перепроверить `cargo tree -i proc-macro-error2`
   и снять запись, если крейт ушёл.
 - Дата пересмотра: 2027-01-13 или при обновлении `teloxide`.
+
+## Принятый риск: снятие поддержки multi-region SigV4a (RUSTSEC-2026-0387)
+
+Решение владельца / фикс координатора 2026-10-24 (карта `t_3e46dd59`).
+
+**Действие.** Убрана фича `sigv4a` из объявления `aws-sdk-s3` в `Cargo.toml`
+(`features = ["default-https-client", "http-1x", "rt-tokio"]`, без `sigv4a`) и
+выполнен `cargo update` (обновлены `webpki-roots 1.0.9→1.0.11`,
+`rustls-webpki 0.103.15→0.103.16`, `ctutils 0.4.3→0.4.5`, `tokio 1.53.2→1.54.1`,
+`aws-sdk-s3 1.152→1.155`). Вместе с фичей из дерева ушёл `aws-sigv4` → `crypto-bigint
+0.5.5` (RUSTSEC-2026-0387: timing-сайд-канал в операциях, которые должны быть
+constant-time) и `ctutils 0.4.3` (RUSTSEC-2026-0385). После этого `cargo audit` и
+`cargo deny check` — exit 0.
+
+**Почему фича не нужна.** `grep -rniE "sigv4a|signing_region|multi.region" src/ tests/`
+→ пусто. `src/storage/s3.rs` использует обычный SigV4 (`BehaviorVersion`,
+`Credentials`, `Region`, `Client::from_conf`) — MinIO/одиночный S3/R2-совместимый
+режим. Multi-region-SigV4a (подпись с фиксированным регионом для произвольного
+эндпоинта) в проекте не используется.
+
+**Что с этим делаем.** Риск принят как остаточный: для MinIO/одичного S3/R2
+multi-region-подпись не нужна, поэтому снятие фичи не ухудшает функцию.
+
+**Как вернуть.** Если в будущем понадобится multi-region SigV4a — снова включить фичу
+`sigv4a` в `Cargo.toml` и **принять** RUSTSEC-2026-0387 записью в эту же таблицу
+(по образцу `RUSTSEC-2021-0141` и `RUSTSEC-2023-0071`): вернуть `crypto-bigint 0.5.5`
+в дерево, внести `RUSTSEC-2026-0387` в `[advisories] ignore` `deny.toml` с
+обоснованием и обновить дату пересмотра.
+
+| Крейт при восстановлении фичи | Advisory | Где работает | Решение |
+|---|---|---|---|
+| `crypto-bigint` 0.5.5 (через `aws-sigv4`) | RUSTSEC-2026-0387 | тайминг-сайд-канал в constant-time операциях; в текущем MinIO/одиночном S3-пути атака ненаблюдаема | **не активен** — фича `sigv4a` убрана; принятие записью в `ignore` возможно только при повторном включении фичи |
+
+- Дата пересмотра: 2027-01-13 или при включении фичи `sigv4a` обратно.
