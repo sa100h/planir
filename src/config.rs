@@ -449,7 +449,7 @@ mod tests {
         assert_eq!(bare.static_dir, "web/dist");
 
         // Переменная окружения перекрывает дефолт.
-        let override_env = config_from([
+        let override_env = config_from(&[
             "plannir",
             "--database-url",
             "postgres://localhost/db",
@@ -473,7 +473,7 @@ mod tests {
         assert_eq!(bare.log_dir, "");
 
         // Переменная окружения и флаг переопределяют дефолт.
-        let override_env = config_from([
+        let override_env = config_from(&[
             "plannir",
             "--database-url",
             "postgres://localhost/db",
