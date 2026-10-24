@@ -100,7 +100,8 @@
 | Секреты | secrecy crate | SecretString в config |
 | Конфиг | clap + dotenv (.env только dev) | |
 | Логирование | tracing + tracing-subscriber (JSON stdout) | |
-| Объектное хранилище | aws-sdk-s3 (MinIO dev, S3/R2 prod) | аудио |
+| Логирование в файл | tracing-appender 0.2 (RollingFileAppender, суточная ротация) | LOG_DIR |
+|| Объектное хранилище | aws-sdk-s3 (MinIO dev, S3/R2 prod) | аудио |
 | Тесты | tokio test, httpmock, wiremock, testcontainers/ docker PG | |
 | Линкованный LLM | OpenAI/DeepSeek (через HTTP API, JSON schema) | extraction |
 
