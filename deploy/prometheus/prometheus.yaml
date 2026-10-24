@@ -6,11 +6,8 @@
 # внутри блока `alerting:` его нет — на этом конфиг не грузился, находка 3
 # ревью t_2987ac79).
 #
-# ⚠️ /metrics (карта P9-T2) ещё не реализован в бинарнике: app:8080/metrics
-#   пока отсутствует. scrape_target app_metrics ниже закомментирован — включить,
-#   когда P9-T2 запустит endpoint. До тех пор метрики приложения недоступны, а
-#   правила на `planner_*` метриках будут молчать (promtool их принимает, но
-#   серий нет) — это зафиксировано в docs/ops/monitoring.md.
+# /metrics реализован в бинарнике (карта P9-T2): endpoint `GET /metrics`
+#   отдаёт формат Prometheus, scrape_target app_metrics ниже включён.
 
 global:
   scrape_interval: 15s
@@ -36,12 +33,10 @@ scrape_configs:
     static_configs:
       - targets: ["node_exporter:9100"]
 
-  # Метрики приложения — ВКЛЮЧИТЬ после P9-T2 (endpoint /metrics).
-  # Пока закомментирован: app слушает loopback:8080, /metrics ещё нет.
-  #
-  # - job_name: app_metrics
-  #   static_configs:
-  #     - targets: ["app:8080"]
+  # Метрики приложения (P9-T2): `GET /metrics` — пять метрик контракта правил.
+  - job_name: app_metrics
+    static_configs:
+      - targets: ["app:8080"]
 
 # Правила алертов — список файлов верхнего уровня.
 rule_files:

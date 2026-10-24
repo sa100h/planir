@@ -196,6 +196,21 @@ pub async fn run(
     }
 
     while !shutdown.is_stopping() {
+        // P9-T2: обновить глубину очереди по видам работ (`JobsQueueDepthHigh`).
+        // Снимаем на каждом тике, до взятия задач: значение — «сколько ещё не
+        // сделано», а не «сколько осталось после работы». Ошибка запроса не
+        // роняет цикл: метрика — наблюдение, а не условие работы воркера.
+        for kind in &config.kinds {
+            match queue::depth_of_kind(pool, kind.as_str()).await {
+                Ok(depth) => crate::metrics::record_jobs_queue_depth(kind.as_str(), depth as u64),
+                Err(err) => tracing::debug!(
+                    kind = kind.as_str(),
+                    error = %err,
+                    "jobs: глубину очереди не снять — пропуск метрики"
+                ),
+            }
+        }
+
         match run_once(pool, &handlers, &shutdown, &config).await {
             // Нечего делать — ждём с джиттером, но выходим сразу по остановке.
             Ok(0) => sleep_or_stop(&shutdown, config.idle + jitter(&config)).await,
