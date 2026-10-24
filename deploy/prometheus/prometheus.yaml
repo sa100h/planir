@@ -1,0 +1,49 @@
+# P9-T1: Prometheus-конфиг для prod-контура «Планир» (ТЗ §12.5).
+#
+# 5 сигналов алертов из ТЗ §12.5 (карточка P9-T1) — правила в
+# /etc/prometheus/rules/app.rules.yml, список правил задаётся ниже, в
+# `rule_files` верхнего уровня (в схеме Prometheus это поле верхнего уровня;
+# внутри блока `alerting:` его нет — на этом конфиг не грузился, находка 3
+# ревью t_2987ac79).
+#
+# /metrics реализован в бинарнике (карта P9-T2): endpoint `GET /metrics`
+#   отдаёт формат Prometheus, scrape_target app_metrics ниже включён.
+
+global:
+  scrape_interval: 15s
+  evaluation_interval: 15s
+  scrape_timeout: 10s
+
+# Метка контура (prod-инстанс не скребёт dev-сервисы) задаётся оператором на
+# хосте — при необходимости флагом `--web.external-url`; поля `scrape_class`
+# у Prometheus не существует, это понятие ТЗ/декомпозиции (находка 14 ревью).
+
+scrape_configs:
+  - job_name: prometheus
+    static_configs:
+      - targets: ["localhost:9090"]
+
+  # Метрики Postgres (глубина очереди, ошибки, TTFB).
+  - job_name: postgres
+    static_configs:
+      - targets: ["postgres_exporter:9187"]
+
+  # Метрики хоста (диск — инцидент №5).
+  - job_name: node_exporter
+    static_configs:
+      - targets: ["node_exporter:9100"]
+
+  # Метрики приложения (P9-T2): `GET /metrics` — пять метрик контракта правил.
+  - job_name: app_metrics
+    static_configs:
+      - targets: ["app:8080"]
+
+# Правила алертов — список файлов верхнего уровня.
+rule_files:
+  - /etc/prometheus/rules/*.rules.yml
+
+# Alerting: куда отправлять сработавшие правила (в Alertmanager).
+alerting:
+  alertmanagers:
+    - static_configs:
+        - targets: ["alertmanager:9093"]

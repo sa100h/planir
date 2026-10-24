@@ -694,6 +694,11 @@ impl Dispatcher {
 impl UpdateHandler for Dispatcher {
     fn handle(&self, update: Update) -> Pin<Box<dyn Future<Output = ()> + Send + '_>> {
         Box::pin(async move {
+            // P9-T2: счётчик принятых апдейтов (`TelegramUpdatesSilent`). Считаем
+            // здесь, а не в webhook-маршруте: сюда приходят апдейты из обоих
+            // источников (webhook и polling), и это единственная общая точка.
+            crate::metrics::record_telegram_updates(1);
+
             let outcome = match &update.kind {
                 UpdateKind::Message(message) => self.on_message(message).await,
                 UpdateKind::CallbackQuery(query) => self.on_callback(query).await,

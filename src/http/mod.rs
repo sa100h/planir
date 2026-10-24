@@ -57,6 +57,8 @@ pub fn router(state: AppState) -> Router {
     let mut app = Router::new()
         .route("/healthz", get(healthz))
         .route("/readyz", get(readyz))
+        // P9-T2: exposition метрики Prometheus (один маршрут, никаких новых групп).
+        .route("/metrics", get(crate::metrics::handle))
         .merge(routes::me::router())
         .merge(routes::tasks::router())
         .merge(routes::calendars::router())
@@ -123,3 +125,6 @@ async fn readyz(State(state): State<AppState>) -> Result<Json<Value>, AppError> 
     state.readiness().await?;
     Ok(Json(json!({ "status": "ready" })))
 }
+
+// P9-T2: `GET /metrics` реализован в `crate::metrics` (см. `src/metrics/mod.rs`):
+// общая точка для server и jobs-слушателя — `get(crate::metrics::handle)`.

@@ -7,6 +7,7 @@
 // --- Инфраструктура приложения (P0-T5) ---
 pub mod config;
 pub mod error;
+pub mod metrics; // P9-T2: экспозиция метрик в Prometheus (`/metrics`, `install` в server/jobs).
 pub mod ratelimit;
 pub mod shutdown;
 pub mod state;

@@ -1,0 +1,313 @@
+# P9-T1: продакшн-контур «Планир» (podman-compose).
+#
+# Это НЕ локальный стэнд (deploy/compose.yaml). Различия:
+#   - образы зафиксированы по digest (см. комментарии и deploy/hardening.md:64);
+#   - секреты — из systemd credentials / env-файла ВНЕ репозитория (ТЗ §12.2);
+#   - миграции — отдельным одноразовым сервисом ДО старта app (идемпотентно);
+#   - приложение слушает все интерфейсы контейнера (BIND_ADDR=0.0.0.0), но порт
+#     НЕ публикуется на хост: снаружи достижим только Caddy (443).
+#
+# Поднимается на prod-хосте (см. docs/ops/deploy.md). Секретов в репозитории нет.
+# Шаблон переменных — deploy/prod/.env.example (все значения — пустые заглушки).
+#
+# /metrics (приёмка P9-T2) реализован в бинарнике — см. docs/ops/monitoring.md.
+#   Prometheus скребит app:8080/metrics (scrape-таргет app_metrics) по контракту
+#   ТЗ §12.5/§231.
+
+# ── Секреты: env-файл ВНЕ репозитория (ТЗ §12.2) ────────────────────────
+# Вариант A (рекомендуется): systemd credentials на хосте.
+#   /etc/systemd/system/deploy_app.service.d/credentials.conf
+#   (паттерн — deploy/hardening.md:59).
+# Вариант B: env-файл на хосте, смонтированный read-only:
+#   /run/planner/app.env  ← создаётся вручную, в репозитории отсутствует.
+# Шаблон — deploy/prod/.env.example.
+
+services:
+  # ── Миграции: одноразовый шаг ДО app (ТЗ §P9-T1) ──────────────────────
+  # Тот же образ, что и app, но команда --migrate применяет
+  # plannir::db::run_migrations и завершается с кодом 0. Повторный прогон
+  # идемпотенен (sqlx пропускает применённые миграции). При поломке миграции
+  # app не стартует — сломанная схема не поднимается молча.
+  migrate:
+    image: registry.example/plansrv@sha256:PLACEHOLDER_DIGEST_APP  # как получить — docs/ops/deploy.md
+    command: ["--migrate"]
+    environment:
+      # Логин и пароль — ЧАСТЬ PG_URL (env-файл вне репозитория): литералов
+      # пользователя/пароля здесь нет (находка 8 ревью t_2987ac79).
+      DATABASE_URL: "${PG_URL:?PG_URL обязателен: полный DSN postgres://user:pass@host:5432/planner}"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks:
+      - planner-net
+    restart: "no"
+
+  # ── Application ────────────────────────────────────────────────────────
+  app:
+    image: registry.example/plansrv@sha256:PLACEHOLDER_DIGEST_APP
+    environment:
+      # B1 приёмки t_7b17e56e: app ОБЯЗАН слушать 0.0.0.0 внутри контейнера.
+      # При 127.0.0.1:8080 сокет доступен только собственному loopback, а Caddy —
+      # ДРУГОЙ контейнер со своим сетевым пространством имён: `reverse_proxy
+      # http://app:8080` (deploy/Caddyfile.prod:36,40) получал Connection refused,
+      # и прод-URL по HTTPS не работал ни при каком сертификате (замер приёмки:
+      # podman pod … --infra=false --share= → SharedNamespaces=[]).
+      # Периметр держит не listen-адрес, а отсутствие публикации портов ниже
+      # (у app нет `ports:`) плюс nftables deploy/firewall.sh.
+      BIND_ADDR: "0.0.0.0:8080"
+      HOSTNAME: "planner-app"
+      # Доверие заголовкам прокси (находка Н1 приёмки): трафик доходит до app
+      # через caddy, который живёт в той же planner-net. Без этой переменной
+      # лимитер игнорирует X-Forwarded-For и берёт адрес сокета — а это всегда
+      # адрес caddy, то есть ВСЕ анонимные клиенты попадают в один бакет и
+      # лимит вырождается. Подсеть задана фиксированно (networks.planner-net
+      # ниже), поэтому CIDR детерминирован и не «плавает» между запусками.
+      # НЕ ставить 0.0.0.0/0: заголовок подделывается любым клиентом.
+      TRUSTED_PROXY_CIDRS: "172.28.0.0/16"
+      # webhook-секреты, токен бота, PII_SALT и т.д. — из env_file (см. ниже).
+    env_file:
+      # ХОСТ-путь, вне репозитория. Создаётся вручную (deploy/prod/README.md).
+      - /run/planner/app.env
+    # systemd credentials — альтернатива env_file (Вариант A), раскомментировать:
+    # secrets:
+    #   - telegram_bot_token
+    #   - webhook_secret_token
+    #   - pii_salt
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      minio:
+        condition: service_healthy
+    user: "1001:1001"
+    read_only: true
+    tmpfs:
+      - /tmp:size=16m,mode=1777
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    networks:
+      - planner-net
+    restart: unless-stopped
+
+  # ── Worker: фоновые работы (/app/jobs) ─────────────────────────────────
+  # Тот же образ, что и app/migrate, но бинарник воркеров /app/jobs. В образе
+  # ENTRYPOINT=/app/server (Dockerfile), поэтому entrypoint переопределяем явно,
+  # чтобы передался только бинарник (иначе /app/server /app/jobs → clap exit 2).
+  jobs:
+    image: registry.example/plansrv@sha256:PLACEHOLDER_DIGEST_APP
+    entrypoint: ["/app/jobs"]
+    environment:
+      # тот же Config, что и app — те же переменные из env_file.
+    env_file:
+      - /run/planner/app.env
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    user: "1001:1001"
+    read_only: true
+    tmpfs:
+      - /tmp:size=16m,mode=1777
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    networks:
+      - planner-net
+    restart: unless-stopped
+
+  # ── PostgreSQL 18 (ТЗ: как в CI) ────────────────────────────────────────
+  postgres:
+    image: postgres:18@sha256:PLACEHOLDER_DIGEST_PG
+    environment:
+      POSTGRES_USER: planner
+      # Пароль — только из env-файла вне репозитория (находка 8).
+      POSTGRES_PASSWORD: "${PG_PASSWORD:?PG_PASSWORD обязателен, задаётся в /run/planner/app.env}"
+      POSTGRES_DB: planner
+    volumes:
+      - pgdata:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U planner -d planner"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+    networks:
+      - planner-net
+    restart: unless-stopped
+
+  # ── Redis 7 ─────────────────────────────────────────────────────────────
+  redis:
+    image: redis:7@sha256:PLACEHOLDER_DIGEST_REDIS
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 5s
+    networks:
+      - planner-net
+    restart: unless-stopped
+
+  # ── MinIO (object storage) ──────────────────────────────────────────────
+  minio:
+    image: minio/minio@sha256:PLACEHOLDER_DIGEST_MINIO
+    command: server /data --console-address ":9001"
+    environment:
+      # Креды MinIO — из env-файла вне репозитория (находка 8).
+      MINIO_ROOT_USER: "${MINIO_ROOT_USER:?MINIO_ROOT_USER обязателен}"
+      MINIO_ROOT_PASSWORD: "${MINIO_ROOT_PASSWORD:?MINIO_ROOT_PASSWORD обязателен}"
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:9001/minio/health/live"]
+      interval: 15s
+      timeout: 10s
+      retries: 5
+      start_period: 10s
+    volumes:
+      - miniodata:/data
+    networks:
+      - planner-net
+    restart: unless-stopped
+
+  # ── Caddy: публичный HTTPS (ТЗ §12.3) ────────────────────────────────────
+  # Публичный периметр — 443. Вход ограничивается фаерволом deploy/firewall.sh
+  # до подсетей Telegram. У app нет публикации портов и он слушает 0.0.0.0 внутри
+  # planner-net, поэтому caddy — единственный публичный вход; 80 не публикуем
+  # (нет редиректа на HTTP).
+  caddy:
+    image: caddy:2.8-alpine@sha256:PLACEHOLDER_DIGEST_CADDY
+    ports:
+      - "443:443"
+    volumes:
+      # Пути считаются от каталога этого файла (deploy/prod/), поэтому — `../`
+      # (находка 2 ревью): реальные конфиги лежат в deploy/.
+      - ../Caddyfile.prod:/etc/caddy/Caddyfile:ro
+      # Caddy держит сертификаты ACME в /data, а не в /etc/caddy (находка 10).
+      - caddydata:/data
+    environment:
+      WEBHOOK_DOMAIN: "${WEBHOOK_DOMAIN}"   # домен с валидным сертификатом
+      WEBHOOK_PATH: "${WEBHOOK_PATH}"       # /webhook/<hex12>
+    depends_on:
+      - app
+    networks:
+      - planner-net
+    restart: unless-stopped
+
+  # ── Мониторинг (профиль `monitoring`) ───────────────────────────────────
+  # В базовый `up` НЕ входит. Поднимать отдельно (см. docs/ops/deploy.md):
+  #   podman-compose --profile monitoring up -d
+  # Конфы — deploy/prometheus/*, дашборды — deploy/grafana/*.
+
+  prometheus:
+    image: prom/prometheus@sha256:PLACEHOLDER_DIGEST_PROM
+    profiles: ["monitoring"]
+    command:
+      - "--config.file=/etc/prometheus/prometheus.yaml"
+      - "--storage.tsdb.path=/prometheus"
+      - "--web.listen-address=:9090"
+    volumes:
+      - ../prometheus/prometheus.yaml:/etc/prometheus/prometheus.yaml:ro
+      # Правила алертов — из deploy/prometheus/rules/ (путь в конфиге Prometheus).
+      - ../prometheus/rules:/etc/prometheus/rules:ro
+      - promdata:/prometheus
+    networks:
+      - planner-net
+    restart: unless-stopped
+
+  alertmanager:
+    image: prom/alertmanager@sha256:PLACEHOLDER_DIGEST_AM
+    profiles: ["monitoring"]
+    command:
+      - "--config.file=/etc/alertmanager/alertmanager.yaml"
+    volumes:
+      # По умолчанию — шаблон из репозитория (плейсхолдеры вместо секретов).
+      # Оператор указывает в ALERTMANAGER_CONFIG хостовую копию с реальными
+      # bot_token/chat_id: Alertmanager не раскрывает переменные окружения в
+      # конфиге (флага --config.expand-env у него нет), поэтому значения
+      # вносятся в файл, см. docs/ops/deploy.md.
+      - ${ALERTMANAGER_CONFIG:-../prometheus/alertmanager.yaml}:/etc/alertmanager/alertmanager.yaml:ro
+      # Находка Н2 приёмки: у образа prom/alertmanager Cmd задаёт
+      # --storage.path=/alertmanager (WorkingDir=/alertmanager), а том стоял на
+      # /etc/alertmanager — то есть ВНЕ каталога состояния, и тишины (silences),
+      # счётчики уведомлений и журнал алертов терялись при пересоздании.
+      # Монтируем ровно каталог состояния.
+      - amdata:/alertmanager
+    networks:
+      - planner-net
+    restart: unless-stopped
+
+  # Метрики хоста (диск — инцидент №5 в runbook, ТЗ §12.5).
+  node_exporter:
+    image: prom/node-exporter@sha256:PLACEHOLDER_DIGEST_NODE
+    profiles: ["monitoring"]
+    volumes:
+      - /proc:/proc:ro
+      - /sys:/sys:ro
+      # Корень хоста: строка тома, а не YAML-словарь (`- /: /host:ro`
+      # разбирался как словарь и ронял `podman-compose --profile monitoring config`,
+      # находка 1 ревью t_2987ac79).
+      - /:/host:ro
+    command: ["--path.prefix=/host", "--web.listen-address=:9100"]
+    networks:
+      - planner-net
+    restart: unless-stopped
+
+  # Метрики Postgres (глубина очереди, ошибки — ТЗ §12.5).
+  postgres_exporter:
+    image: prometheuscommunity/postgres-exporter@sha256:PLACEHOLDER_DIGEST_PGEXP
+    profiles: ["monitoring"]
+    environment:
+      # DSN с паролем — из env-файла (находка 9: заглушка `***` не давала
+      # подключения, а на pg_up/pg_stat_* завязаны правила и панели).
+      DATA_SOURCE_URL: "${PG_EXPORTER_DSN:?PG_EXPORTER_DSN обязателен}"
+    networks:
+      - planner-net
+    restart: unless-stopped
+
+  grafana:
+    image: grafana/grafana@sha256:PLACEHOLDER_DIGEST_GRAF
+    profiles: ["monitoring"]
+    environment:
+      # Логин/пароль — из env-файла вне репозитория (вариант A — systemd
+      # credentials: см. deploy/prod/README.md). Раньше указывались файлы
+      # /run/secrets/*, которых compose не предоставлял (находка 10).
+      GF_SECURITY_ADMIN_USER: "${GRAFANA_ADMIN_USER:?GRAFANA_ADMIN_USER обязателен}"
+      GF_SECURITY_ADMIN_PASSWORD: "${GRAFANA_ADMIN_PASSWORD:?GRAFANA_ADMIN_PASSWORD обязателен}"
+      GF_AUTH_ANONYMOUS_ENABLED: "false"
+    volumes:
+      - ../grafana/provisioning/dashboards.yml:/etc/grafana/provisioning/dashboards/dashboards.yml:ro
+      - ../grafana/provisioning/datasources.yml:/etc/grafana/provisioning/datasources/datasources.yml:ro
+      - ../grafana/dashboards:/var/lib/grafana/dashboards:ro
+      - grafdata:/var/lib/grafana
+    ports:
+      - "127.0.0.1:3000:3000"   # только loopback: дашборды — для оператора
+    networks:
+      - planner-net
+    restart: unless-stopped
+
+volumes:
+  pgdata:
+  miniodata:
+  caddydata:
+  promdata:
+  amdata:
+  grafdata:
+
+networks:
+  planner-net:
+    driver: bridge
+    # Подсеть зафиксирована явно: на неё ссылается TRUSTED_PROXY_CIDRS у app
+    # (доверие X-Forwarded-For от caddy). При автоматическом выделении CIDR
+    # «плавает» между запусками и доверие молча ломается — тогда лимитер снова
+    # схлопывает всех клиентов в один бакет. Тот же приём, что в dev-стенде.
+    ipam:
+      config:
+        - subnet: 172.28.0.0/16
