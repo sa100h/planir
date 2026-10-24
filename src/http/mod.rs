@@ -23,10 +23,7 @@ pub mod reject;
 pub mod routes;
 pub mod static_files;
 
-use axum::body::Body;
 use axum::extract::State;
-use axum::http::StatusCode;
-use axum::response::Response;
 use axum::routing::get;
 use axum::{Json, Router};
 use serde_json::{Value, json};
@@ -60,8 +57,8 @@ pub fn router(state: AppState) -> Router {
     let mut app = Router::new()
         .route("/healthz", get(healthz))
         .route("/readyz", get(readyz))
-        // P9-T2: экспозиция метрики Prometheus (один маршрут, никаких новых групп).
-        .route("/metrics", get(metrics_handler))
+        // P9-T2: exposition метрики Prometheus (один маршрут, никаких новых групп).
+        .route("/metrics", get(crate::metrics::handle))
         .merge(routes::me::router())
         .merge(routes::tasks::router())
         .merge(routes::calendars::router())
@@ -126,7 +123,7 @@ async fn healthz() -> Json<Value> {
 /// Readiness: 200, если PostgreSQL и Redis отвечают; иначе 503.
 async fn readyz(State(state): State<AppState>) -> Result<Json<Value>, AppError> {
     state.readiness().await?;
-    Ok(Json(json!({ "status": "ready" })));
+    Ok(Json(json!({ "status": "ready" })))
 }
 
 /// `GET /metrics` — сериал Prometheus для скрейпа (P9-T2).
@@ -136,19 +133,4 @@ async fn readyz(State(state): State<AppState>) -> Result<Json<Value>, AppError> 
 ///
 /// Формат `text/plain; version=0.0.4` — как Prometheus ожидает; секреты (токены, body) не
 /// входят в метрики, карнальность меток ограничена (см. `src/metrics/mod.rs`).
-pub(crate) async fn metrics_handler() -> Response {
-    let (status, text) = match crate::metrics::render() {
-        Some(text) => (StatusCode::OK, text),
-        None => (
-            StatusCode::SERVICE_UNAVAILABLE,
-            "metrics: recorder not installed\n".to_owned(),
-        ),
-    };
-    Response::from_parts(
-        axum::http::response::Parts {
-            status,
-            ..Default::default()
-        },
-        Body::from(text),
-    )
-}
+/// Хендлер — `plannir::metrics::handle()` (общая точка для server + jobs-слушателя).

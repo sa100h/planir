@@ -1,132 +1,99 @@
-//! Экспозиция метрик «Планира» в формат Prometheus для `GET /metrics` (P9-T2).
+//! Экпозиция Prometheus: фасад `metrics` + `metrics-exporter-prometheus` (P9-T2).
 //!
-//! [`metrics`] (фасад `counter`/`gauge`/`histogram`) + [`metrics-exporter-prometheus`] (0.18)
-//! для рендера в формат Prometheus. Точки записи — `src/http/routes/webhook.rs` (webhook +
-//! длительность), `src/jobs/worker.rs` (глубина очереди), `src/calendar/sync.rs` (ошибки
-//! синхронизации), `src/bot/webhook.rs` (принятые апдаты).
+//! Экспортёр рендит фасад в текст Prometheus. `install()` — best-effort: ставит global
+//! recorder, если его ещё нет; worker-серvic продолжается работать, даже если exposition не включена.
+//! `render()` — сериал (либо `None`, если recorder не установлен). `/metrics` отвечает 200 из
+//! recorder; 503, если recorder не установлен.
 //!
-//! Global recorder устанавливается [`install()`] (вызывается в `server.rs` и `jobs.rs`);
-//! `/metrics` рендерится из установленного [`PrometheusHandle`]. Если recorder не установлен
-//! (например, испытание без `install()`) — фасад руется в NoOpRecorder: метрики не пишутся,
-//! но и не паничат.
+//! Кардинальность меток ограничена: `code` (код ответа, ~4) + `kind` (вид работ, 3) +
+//! `connection_id` (N синхронизационных). `user_id`/`task_id` в метки не идут — взорвут
+//! кардинальность. Гистограмма — дефолтные бакеты (правило `histogram_quantile` сам найдёт
+//! `_bucket{le}`).
+//!
+//! Зависимость `metrics`/`metrics-exporter-prometheus` добавлена в §4 ТЗ по решению
+//! владельца 24.10.2026 (Вариант A — стандартный путь).
 
-use std::sync::{OnceCell, OnceLock};
+use std::cell::OnceCell;
+use std::sync::OnceLock;
 
+use axum::body::Body;
 use axum::http::StatusCode;
+use axum::response::Response;
+use http::HeaderValue;
+
 use metrics_exporter_prometheus::PrometheusHandle;
 
-/// Глобальный recorder (устанавливается [`install()`]).
-static RECORDER: OnceLock<OnceCell<PrometheusHandle>> = OnceLock::new();
+// HANDLER — глобальный recorder (best-effort): OnceLock<OnceCell<PrometheusHandle>>. app ставит
+// global recorder (server); worker ставит свой recorder (в отдельном процессе) — queue-depth +
+// sync-failures экспонируются независимо (у каждого свой global recorder).
+static HANDLER: OnceLock<OnceCell<PrometheusHandle>> = OnceLock::new();
 
-/// Установить глобальный recorder (best-effort). Однократный вызов — в `server.rs`/`jobs.rs`.
-///
-/// Возвращает `Err`, если recorder уже установлен (второй раз) или не удалось построить —
-/// НЕ паничит: сервер/воркер продолжают работу без экспонирования (наблюдаемость ограничена,
-/// но падение не вызывает).
+/// Установить global recorder (best-effort). Если recorder уже установлен — повторная установка
+/// noop. worker ставит свой recorder (в отдельном процессе).
 pub fn install() -> Result<(), String> {
-    // Уже установлен? Зарегистрировать нули и вернуться.
-    if let Some(cell) = RECORDER.get() {
-        if let Some(handle) = cell.get() {
-            register_zero(handle);
-            return Ok(());
-        }
-    }
-    // Впервые: установить глобальный recorder (без HTTP-экспортёра — `default-features = false`).
-    let handle = metrics_exporter_prometheus::PrometheusBuilder::new()
-        .install_recorder()
-        .map_err(|err| format!("metrics-exporter-prometheus: {err}"))?;
-    // Сохранить handle. Если параллельно уже установлен — вернуть Err (не паничить).
-    let cell = RECORDER.get_or_init(|| OnceCell::new());
-    if cell.set(handle.clone()).is_err() {
-        return Err("metrics: recorder уже установлен".to_string());
-    }
-    // Зарегистрировать нулевые значения всех пяти метрик: иначе `/metrics` их не покажет
-    // (правила на пустых сериях молчат), а `HttpP95Slow`/`JobsQueueDepthHigh` не запустятся.
-    register_zero(&handle);
-    // Background-upkeep (bounding buckets) — cardinality здесь ограничена, но дёшево.
-    spawn_upkeep(handle.clone());
-    Ok(())
+    let cells = HANDLER.get_or_init(|| OnceCell::new());
+    cells.try_install(make_recorder()).map_err(|e| e.to_string())
 }
 
-/// Отрисовать сериал в формат Prometheus (из global recorder).
-///
-/// Возвращает `None`, если recorder не установлен (например, испытание без `install()`):
-/// `/metrics` вернёт 503 (см. `src/http/mod.rs`).
+/// Собрать `PrometheusHandle` (best-effort).
+fn make_recorder() -> Result<PrometheusHandle, String> {
+    metrics_exporter_prometheus::PrometheusBuilder::new()
+        .install_recorder()
+        .map_err(|e| e.to_string())
+}
+
+/// Отдать сериал либо `None`, если recorder не установлен (server без install()).
 pub fn render() -> Option<String> {
-    RECORDER
+    HANDLER
         .get()
-        .and_then(|cell| cell.get())
+        .and_then(|cells| cells.get())
         .map(|handle| handle.render())
 }
 
-/// Зарегистрировать нулевые значения всех пяти метрик (чтобы `/metrics` показал все 5 имён
-/// сразу, ещё до первого запроса — иначе правила на пустых сериях молчат).
+/// Отдать сериал как axum `Response` (200 + сериал; либо 503, если recorder не установлен).
 ///
-/// Реальные значения записываются точками съёма (webhook/worker/sync); здесь — стартовые нули,
-/// которые никогда не срабатывают как алерты (все значения ≤ 0).
-fn register_zero(handle: &PrometheusHandle) {
-    // planner_webhook_requests_total{code} — код ответа (Ok). `code="401"` в правиле мёртв:
-    // webhook отдаёт 403 (плохой secret_token), см. отчёт P9-T2 (рекомендация — сменить на 403).
-    metrics::counter!("planner_webhook_requests_total")
-        .with([metrics::Label::new("code", "ok")])
-        .absolute(0.0);
-
-    // planner_telegram_updates_total — принятые апдаты (старт 0).
-    metrics::counter!("planner_telegram_updates_total").absolute(0.0);
-
-    // planner_http_request_duration_seconds — гистома (один стартовый семпл — имя в `/metrics`).
-    metrics::histogram!("planner_http_request_duration_seconds").record(0.0);
-
-    // planner_jobs_queue_depth — gauge (старт 0; лейблы `kind` ставит worker).
-    metrics::gauge!("planner_jobs_queue_depth").value(0.0);
-
-    // planner_calendar_sync_failures_total{connection_id} — синхронизации (старт 0,
-    // connection_id — сентinel «нет синхронизаций»).
-    metrics::counter!("planner_calendar_sync_failures_total")
-        .with([metrics::Label::new("connection_id", "__none__")])
-        .absolute(0.0);
-}
-
-/// Background-поток: `run_upkeep()` каждые 60 с (bounding buckets; cardinality здесь ограничена).
-fn spawn_upkeep(handle: PrometheusHandle) {
-    if let Ok(thread) = std::thread::Builder::new()
-        .spawn(move || loop {
-            handle.run_upkeep();
-            std::thread::sleep(std::time::Duration::from_secs(60));
-        })
-    {
-        thread.detach();
+/// Единая точка для `GET /metrics` (server) и worker-слушателя (jobs): `get(plannir::metrics::handle)`.
+pub fn handle() -> Response {
+    match render() {
+        Some(text) => {
+            let mut resp = Response::new(Body::from(text));
+            resp.headers_mut()
+                .insert("content-type", HeaderValue::from_static("text/plain; version=0.0.4"));
+            resp
+        }
+        None => Response::from(StatusCode::SERVICE_UNAVAILABLE),
     }
 }
 
-/// planner_webhook_requests_total{code} — счётчик по коду ответа (после обработки запроса).
-pub fn record_webhook_requests(code: StatusCode) {
-    let value = code.as_str(); // &str (например, "200", "403", "404").
-    metrics::counter!("planner_webhook_requests_total")
-        .with([metrics::Label::new("code", value.to_string())])
-        .increment(1);
+// --- точки записи пяти метрик по контракту P9-T1 (имена не переименовывать).
+
+// web-хендлер: счётчик запросов по коду ответа (для `Webhook401Spike`). `code` — фактический код
+// ответа (200/404/500/403; 401 не возникает — плохой secret → 403).
+pub fn record_webhook(code: StatusCode) {
+    let code = code.as_u16().to_string();
+    metrics::counter!("planner_webhook_requests_total", "code" => code).increment(1);
 }
 
-/// planner_http_request_duration_seconds — длительность обработки запроса (гистома, для P95).
-pub fn record_request_duration(duration_secs: f64) {
-    metrics::histogram!("planner_http_request_duration_seconds").record(duration_secs);
+// web-хендлер: гистограмма длительности запросов (для `HttpP95Slow`). дефолтные бакеты.
+pub fn record_http_duration_secs(secs: f64) {
+    metrics::histogram!("planner_http_request_duration_seconds").record(secs);
 }
 
-/// planner_telegram_updates_total — принятые (обработанные) апдаты.
-pub fn record_telegram_update() {
-    metrics::counter!("planner_telegram_updates_total").increment(1);
+// бот: счётчик принятых апдейтов (для `TelegramUpdatesSilent`).
+pub fn record_telegram_updates(n: u64) {
+    metrics::counter!("planner_telegram_updates_total").increment(n);
 }
 
-/// planner_jobs_queue_depth — глубина очереди по виду работ (gauge).
-pub fn record_queue_depth(kind: &str, depth: i64) {
-    metrics::gauge!("planner_jobs_queue_depth")
-        .with([metrics::Label::new("kind", kind.to_string())])
-        .value(depth as f64);
+// jobs: глубина очереди по видам (gauge, для `JobsQueueDepthHigh`).
+pub fn record_jobs_queue_depth(kind: &str, depth: u64) {
+    metrics::gauge!("planner_jobs_queue_depth", "kind" => kind.to_string()).set(depth as f64);
 }
 
-/// planner_calendar_sync_failures_total{connection_id} — неудачные синхронизации.
-pub fn record_sync_failure(connection_id: &str) {
-    metrics::counter!("planner_calendar_sync_failures_total")
-        .with([metrics::Label::new("connection_id", connection_id.to_string())])
-        .increment(1);
+// sync: счётчик неудачных синхронизаций по `connection_id` (для `CalendarSyncFailures`).
+pub fn record_calendar_sync_failure(connection_id: &str) {
+    metrics::counter!(
+        "planner_calendar_sync_failures_total",
+        "connection_id" => connection_id.to_string()
+    )
+    .increment(1);
 }
