@@ -100,6 +100,7 @@
 | Секреты | secrecy crate | SecretString в config |
 | Конфиг | clap + dotenv (.env только dev) | |
 | Логирование | tracing + tracing-subscriber (JSON stdout) | |
+| Логирование в файл | tracing-appender 0.2 (RollingFileAppender, суточная ротация) | LOG_DIR |
 | Метрики Prometheus | `metrics` (фасад: counter/gauge/histogram) + `metrics-exporter-prometheus` (рендер в формат Prometheus для `/metrics`) | экспозиция `/metrics` (P9-T2) |
 | Объектное хранилище | aws-sdk-s3 (MinIO dev, S3/R2 prod) | аудио |
 | Тесты | tokio test, httpmock, wiremock, testcontainers/ docker PG | |
