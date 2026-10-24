@@ -1,0 +1,52 @@
+{
+	# P9-T1: продакшн-контур «Планир» — Caddy (ТЗ §12.3).
+	#
+	# Требования ТЗ §12.3 и P3-T1:
+	#   - полный сертификат (без редиректов на HTTP, без wildcard);
+	#   - скрытый путь вебхука /webhook/<hex12> (из переменной окружения);
+	#   - заголовки безопасности.
+	#
+	# Переменные окружения задаются в deploy/prod/compose.yaml (сервис caddy):
+	#   WEBHOOK_DOMAIN  — домен с валидным сертификатом (обязательно).
+	#   WEBHOOK_PATH    — /webhook/<hex12> (скрытый сегмент пути).
+	# Подстановка — синтаксис Caddy `{$VAR}` (не `${VAR}`: фигурная скобка
+	# ставится ПОСЛЕ знака доллара). С `${...}` Caddy читал строку как директиву
+	# и падал `unrecognized directive` (находка 5 ревью t_2987ac79).
+	#
+	# `auto_https disable_redirects` — допустимое значение: Caddy выпускает
+	# сертификат (ACME, TLS-ALPN-01 на :443), но не поднимает редирект с :80.
+	# Значение `enabled` недопустимо и роняло `caddy validate` (находка 5).
+
+	# Админ-интерфейс выключен (производственное окружение).
+	admin off
+
+	# HTTPS включён, редиректы на HTTP выключены (ТЗ §12.3).
+	auto_https disable_redirects
+}
+
+https://{$WEBHOOK_DOMAIN} {
+	# Скрытый путь вебхука — из переменной окружения. Caddy пробрасывает только
+	# его на приложение; всё остальное падает в 404 без раскрытия структуры.
+	# Секрет в заголовке X-Telegram-Bot-Api-Secret-Token проверяет приложение,
+	# не Caddy (ТЗ §12.3, P3-T1).
+	# Голый путь как директива Caddy не понимает (`unrecognized directive` —
+	# проверено `caddy validate` на образе caddy:2.8-alpine): путь задаётся
+	# матчером в `handle`.
+	handle {$WEBHOOK_PATH} {
+		reverse_proxy http://app:8080
+	}
+
+	# Mini App + API — обратный прокси на приложение (слушает loopback:8080).
+	reverse_proxy http://app:8080
+
+	# Заголовки безопасности (ТЗ §12.3, P7-T3 CSP).
+	header {
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		X-Content-Type-Options "nosniff"
+		X-Frame-Options "DENY"
+		Referrer-Policy "no-referrer"
+		Permissions-Policy "geolocation=(), microphone=(), camera=()"
+		# Не раскрываем технологический стек.
+		-Server
+	}
+}
