@@ -10,10 +10,9 @@
 # Поднимается на prod-хосте (см. docs/ops/deploy.md). Секретов в репозитории нет.
 # Шаблон переменных — deploy/prod/.env.example (все значения — пустые заглушки).
 #
-# ⚠️ /metrics (приёмка P9-T2) ещё не реализован в бинарнике — см. docs/ops/monitoring.md.
-#   Prometheus скребит app:8080/metrics по контракту ТЗ §12.5/§231; пока его нет,
-#   метрики приложения доступны ТОЛЬКО разбором JSON-лога (скрейпа /healthz в
-#   deploy/prometheus/prometheus.yaml нет — расхождение B5 исправлено).
+# /metrics (приёмка P9-T2) реализован в бинарнике — см. docs/ops/monitoring.md.
+#   Prometheus скребит app:8080/metrics (scrape-таргет app_metrics) по контракту
+#   ТЗ §12.5/§231.
 
 # ── Секреты: env-файл ВНЕ репозитория (ТЗ §12.2) ────────────────────────
 # Вариант A (рекомендуется): systemd credentials на хосте.
