@@ -2,7 +2,7 @@
 
 Решения принимает владелец продукта (Ildar), фиксирует координатор. Карты задач ссылаются на этот файл; при расхождении ТЗ и этого журнала приоритет у журнала, при расхождении журнала и явного указания в теле карты — у карты.
 
-Дата последнего обновления: 2026-10-03.
+Дата последнего обновления: 2026-10-24.
 
 ---
 
@@ -78,7 +78,7 @@
 
 - **Замер** (копия рабочего дерева, cargo-deny 0.20.2): default-фичи `aws-sdk-s3 = "1"` тянут фичу `rustls` → `aws-smithy-runtime/tls-rustls` → `aws-smithy-http-client/legacy-rustls-ring` → `hyper 0.14` / `hyper-rustls 0.24` / `rustls 0.21.12` → `rustls-webpki 0.101.7` (RUSTSEC-2026-0104: panic при разборе CRL, достижим до проверки подписи).
 - **`cargo update` не лечит**: `aws-sdk-s3 1.152.0` и `aws-smithy-http-client 1.5.0` — последние версии на crates.io (30.09.2026 / 01.10.2026), в линии `rustls-webpki 0.101` патча нет (максимум 0.103.15 — другой semver). Полный `cargo update` подтянул 13 патч-версий и не тронул ни один крейт этой цепочки.
-- **Решение**: `aws-sdk-s3 = { version = "1", default-features = false, features = ["default-https-client", "http-1x", "rt-tokio", "sigv4a"] }`. Современный путь TLS — `rustls 0.23` + `aws-lc-rs` + `rustls-native-certs`, openssl не появляется. Новых зависимостей нет: меняются только объявленные фичи уже разрешённого §4 ТЗ крейта.
+- **Решение**: `aws-sdk-s3 = { version = "1", default-features = false, features = ["default-https-client", "http-1x", "rt-tokio"] }` (позже убрана и фича `sigv4a` — см. D14). Современный путь TLS — `rustls 0.23` + `aws-lc-rs` + `rustls-native-certs`, openssl не появляется. Новых зависимостей нет: меняются только объявленные фичи уже разрешённого §4 ТЗ крейта.
 - **Замер после правки**: из `Cargo.lock` ушли 6 крейтов (515 → 509: `rustls 0.21.12`, `rustls-webpki 0.101.7`, `hyper-rustls 0.24.2`, `tokio-rustls 0.24.1`, `h2 0.3.27`, `sct 0.7.1`); уязвимости 4 → 0 (ушли RUSTSEC-2026-0104/0098/0099/0258); дубли версий 33 → 21; `cargo check --workspace --all-targets` — зелёно, 45 с. Оставшийся `hyper 0.14` приходит только из dev-зависимости `httpmock`.
 - **Следствие**: `cmake` остаётся в дереве как build-зависимость `aws-lc-sys`, поэтому в `[bans]` запрета на `cmake` не ставим. Альтернатива (провайдер `rustls-ring` вместо aws-lc) не выбирается: aws-lc уже в дереве с P0-T1, менять нечего.
 
@@ -96,3 +96,32 @@
 - **Достижимость**: в `Cargo.lock` rsa приходит только из `sqlx-mysql` (`sqlx → sqlx-mysql → rsa`), но фичи проекта — `postgres` + `runtime-tokio-rustls` (Cargo.toml): `cargo tree | grep rsa` → пусто, rsa в бинарное не собирается. Атака требует наблюдаемых извне RSA-операций — такого пути нет.
 - **Решение**: `ignore = ["RUSTSEC-2023-0071"]` в `.cargo/audit.toml` (рядом с RUSTSEC-2021-0141). Заменить sqlx нельзя — §4 ТЗ; `patched = []` лишает и апгрейд-пути. Пересмотр — в P8, если появится патч (следить за RustCrypto/RSA#626) или при смене БД-драйвера.
 - **Замечание**: D11 измерил «уязвимости 4 → 0» на advisory-db того дня; rsa-запись появилась в БД позже — дерево не менялось, это свежие данные advisory-db, а не регрессия D11.
+
+## D14. Supply-chain чистка: `cargo update` + снятие фичи `sigv4a` (карта `t_3e46dd59`, 2026-10-24)
+
+Назначение — снять красноту джоб `audit`/`deny` в CI (до этой правки они падали на
+каждой ветке и на `main`, что было запретом на мерж). Без новых зависимостей: только
+обновление версий в `Cargo.lock` и снятие одной фичи.
+
+- **Действие 1 — `cargo update`**: обновлёны `webpki-roots 1.0.9→1.0.11`,
+  `rustls-webpki 0.103.15→0.103.16`, `ctutils 0.4.3→0.4.5`, `tokio 1.53.2→1.54.1`,
+  `aws-sdk-s3 1.152→1.155`. Сняты 3 из 4 уязвимостей.
+- **Действие 2 — снятие фичи `sigv4a`** из `aws-sdk-s3` в `Cargo.toml`: вместе с ней
+  из дерева ушёл `aws-sigv4 → crypto-bigint 0.5.5` (RUSTSEC-2026-0387) и `ctutils
+  0.4.3` (RUSTSEC-2026-0385). Обоснование — `grep -rniE "sigv4a|signing_region|multi.region"
+  src/ tests/` пуст; `src/storage/s3.rs` использует обычный SigV4 (MinIO/одичный S3/R2).
+  Остальная часть TLS-пути (D11) не затронута.
+- **Итог гейтов**: `cargo audit` → exit 0 (0 уязвимостей, 1 предупреждение
+  `proc-macro-error2` как «unmaintained»); `cargo deny check` → exit 0
+  (`advisories ok, bans ok, licenses ok, sources ok`); `cargo fmt --check`,
+  `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` —
+  exit 0.
+- **`deny.toml`**: после чистки запись `RUSTSEC-2026-0173` (proc-macro-error2) стала
+  мертвым весом — под `unmaintained = "workspace"` cargo deny не видит транзитивных
+  крейтов и выдаёт только `advisory-not-detected`. Запись **снята** из `[advisories]
+  ignore`; принятый риск перенесён в `deploy/accepted-risk.md`. Риск: при ужесточении
+  `unmaintained` до `all` запись нужно вернуть.
+- **Остаточный риск**: убрана поддержка multi-region SigV4a. Для MinIO/одичного S3/R2
+  не нужна. Если понадобится вернуть — фича включается обратно и RUSTSEC-2026-0387
+  принимается записью в `deploy/accepted-risk.md` (см. D «Снятие поддержки multi-region
+  SigV4a»).
