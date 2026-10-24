@@ -27,7 +27,7 @@ axum = { version = "0.8", features = ["multipart"] }
 tower-http = { version = "0.6", features = ["timeout", "trace", "limit", "cors", "fs"] }
 sqlx = { version = "0.8", features = ["postgres", "runtime-tokio-rustls", "macros", "chrono", "uuid"] }
 redis = { version = "0.27", features = ["tokio-comp"] }
-aws-sdk-s3 = { version = "1", default-features = false, features = ["default-https-client", "http-1x", "rt-tokio", "sigv4a"] }
+aws-sdk-s3 = { version = "1", default-features = false, features = ["default-https-client", "http-1x", "rt-tokio"] }
 icalendar = "0.17"
 oauth2 = { version = "5", default-features = false, features = ["reqwest", "rustls-tls"] }
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "multipart"] }
@@ -53,6 +53,11 @@ sha2 = { version = "0.10", features = ["std"] }
 subtle = { version = "2.5", features = ["std"] }
 dotenv = "0.15"
 tracing-appender = "0.2"
+# --- P9-T2: мониторинг (экспозиция /metrics). Одобрено владельцем 24.10.2026 (вариант A):
+# `metrics` — фасад (counter/gauge/histogram) для записи, `metrics-exporter-prometheus` —
+# рендер в формат Prometheus для `/metrics`. Зависимость внесена в §4 ТЗ (docs/telegram-planner-tz.md).
+metrics = { version = "0.24", default-features = false }
+metrics-exporter-prometheus = { version = "0.18", default-features = false }
 
 [dev-dependencies]
 # `test-util` — фиктивные часы в испытаниях (`#[tokio::test(start_paused = true)]`):
