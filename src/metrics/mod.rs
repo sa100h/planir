@@ -1,7 +1,7 @@
-//! Экпозиция Prometheus: фасад `metrics` + `metrics-exporter-prometheus` (P9-T2).
+//! Экспозиция Prometheus: фасад `metrics` + `metrics-exporter-prometheus` (P9-T2).
 //!
 //! Экспортёр рендит фасад в текст Prometheus. `install()` — best-effort: ставит global
-//! recorder, если его ещё нет; worker-серvic продолжается работать, даже если exposition не включена.
+//! recorder, если его ещё нет; сервис продолжает работать, даже если exposition не включена.
 //! `render()` — сериал (либо `None`, если recorder не установлен). `/metrics` отвечает 200 из
 //! recorder; 503, если recorder не установлен.
 //!
@@ -13,55 +13,73 @@
 //! Зависимость `metrics`/`metrics-exporter-prometheus` добавлена в §4 ТЗ по решению
 //! владельца 24.10.2026 (Вариант A — стандартный путь).
 
-use std::cell::OnceCell;
 use std::sync::OnceLock;
 
 use axum::body::Body;
-use axum::http::StatusCode;
+use axum::http::{HeaderValue, StatusCode};
 use axum::response::Response;
-use http::HeaderValue;
-
 use metrics_exporter_prometheus::PrometheusHandle;
 
-// HANDLER — глобальный recorder (best-effort): OnceLock<OnceCell<PrometheusHandle>>. app ставит
+// HANDLER — глобальный recorder (best-effort): `OnceLock<PrometheusHandle>`. app ставит
 // global recorder (server); worker ставит свой recorder (в отдельном процессе) — queue-depth +
 // sync-failures экспонируются независимо (у каждого свой global recorder).
-static HANDLER: OnceLock<OnceCell<PrometheusHandle>> = OnceLock::new();
+static HANDLER: OnceLock<PrometheusHandle> = OnceLock::new();
 
 /// Установить global recorder (best-effort). Если recorder уже установлен — повторная установка
 /// noop. worker ставит свой recorder (в отдельном процессе).
 pub fn install() -> Result<(), String> {
-    let cells = HANDLER.get_or_init(|| OnceCell::new());
-    cells.try_install(make_recorder()).map_err(|e| e.to_string())
+    if HANDLER.get().is_some() {
+        return Ok(());
+    }
+    let handle = make_recorder()?;
+    // Проигранная гонка `set` не ошибка: recorder уже стоит, цель достигнута.
+    let _ = HANDLER.set(handle);
+    Ok(())
 }
+
+/// Границы бакетов гистограммы длительности HTTP-запросов (секунды).
+///
+/// Без явных бакетов экспортёр рендерит гистограммы как summary (квантили без
+/// `_bucket{le}`), и правило `HttpP95Slow` с `histogram_quantile(... _bucket[5m])`
+/// не находит серий. Границы покрывают диапазон «быстро → медленно» вокруг
+/// порога правила (1 с) и совпадают с привычными prometheus-дефолтами.
+const HTTP_DURATION_BUCKETS: [f64; 11] = [
+    0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0, 10.0,
+];
 
 /// Собрать `PrometheusHandle` (best-effort).
 fn make_recorder() -> Result<PrometheusHandle, String> {
     metrics_exporter_prometheus::PrometheusBuilder::new()
+        .set_buckets(&HTTP_DURATION_BUCKETS)
+        .map_err(|e| e.to_string())?
         .install_recorder()
         .map_err(|e| e.to_string())
 }
 
-/// Отдать сериал либо `None`, если recorder не установлен (server без install()).
+/// Отдать сериал либо `None`, если recorder не установлен (сервис без `install()`).
 pub fn render() -> Option<String> {
-    HANDLER
-        .get()
-        .and_then(|cells| cells.get())
-        .map(|handle| handle.render())
+    HANDLER.get().map(|handle| handle.render())
 }
 
 /// Отдать сериал как axum `Response` (200 + сериал; либо 503, если recorder не установлен).
 ///
-/// Единая точка для `GET /metrics` (server) и worker-слушателя (jobs): `get(plannir::metrics::handle)`.
-pub fn handle() -> Response {
+/// Единая точка для `GET /metrics` (server) и worker-слушателя (jobs):
+/// `get(plannir::metrics::handle)`.
+pub async fn handle() -> Response {
     match render() {
         Some(text) => {
             let mut resp = Response::new(Body::from(text));
-            resp.headers_mut()
-                .insert("content-type", HeaderValue::from_static("text/plain; version=0.0.4"));
+            resp.headers_mut().insert(
+                "content-type",
+                HeaderValue::from_static("text/plain; version=0.0.4"),
+            );
             resp
         }
-        None => Response::from(StatusCode::SERVICE_UNAVAILABLE),
+        None => {
+            let mut resp = Response::new(Body::empty());
+            *resp.status_mut() = StatusCode::SERVICE_UNAVAILABLE;
+            resp
+        }
     }
 }
 

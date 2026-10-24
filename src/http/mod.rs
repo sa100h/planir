@@ -126,11 +126,5 @@ async fn readyz(State(state): State<AppState>) -> Result<Json<Value>, AppError> 
     Ok(Json(json!({ "status": "ready" })))
 }
 
-/// `GET /metrics` — сериал Prometheus для скрейпа (P9-T2).
-///
-/// Отдаёт сериал из установленного global recorder (см. `src/metrics/mod.rs`). Если recorder
-/// не установлен (например, испытание без `install()`) — 503 (наблюдаемость недоступна).
-///
-/// Формат `text/plain; version=0.0.4` — как Prometheus ожидает; секреты (токены, body) не
-/// входят в метрики, карнальность меток ограничена (см. `src/metrics/mod.rs`).
-/// Хендлер — `plannir::metrics::handle()` (общая точка для server + jobs-слушателя).
+// P9-T2: `GET /metrics` реализован в `crate::metrics` (см. `src/metrics/mod.rs`):
+// общая точка для server и jobs-слушателя — `get(crate::metrics::handle)`.

@@ -28,7 +28,22 @@ use crate::state::AppState;
 /// Сегмент пути — `hex12`, проверенный в [`WebhookSettings::from_config`],
 /// поэтому в строку маршрута не может попасть синтаксис axum (`{}`, `*`).
 pub fn router(settings: &WebhookSettings) -> Router<AppState> {
-    Router::new().route(&settings.path(), post(receive))
+    Router::new()
+        .route(&settings.path(), post(receive))
+        // P9-T2: счётчик запросов по коду ответа (`Webhook401Spike`). Считаем по
+        // фактическому коду ответа, поэтому middleware, а не тело хендлера —
+        // иначе коды ошибок (`AppError` → 4xx/5xx) не попали бы в метрику.
+        .layer(axum::middleware::from_fn(record_webhook_response))
+}
+
+/// Записать код ответа webhook-маршрута в `planner_webhook_requests_total{code}`.
+async fn record_webhook_response(
+    req: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> axum::response::Response {
+    let response = next.run(req).await;
+    crate::metrics::record_webhook(response.status());
+    response
 }
 
 /// Принять апдейт и ответить 200 быстро (ТЗ §7: < 100 мс).

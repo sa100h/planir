@@ -450,7 +450,26 @@ impl Outcome {
 /// — конверт не расшифрован; [`SyncError::Provider`] — отказ календаря;
 /// [`SyncError::Database`]/[`SyncError::Tasks`] — отказ базы;
 /// [`SyncError::Ics`] — ICS провайдера не разобран.
+///
+/// Обёртка над [`sync_connection_inner`]: единая точка съёма счётчика неудачных
+/// синхронизаций (P9-T2, `CalendarSyncFailures`). Считаем здесь, а не в теле, —
+/// тогда в метрику попадают отказы всех видов, включая ранние (`NotActive`,
+/// `UnsupportedProvider`), которые внутренняя функция возвращает до первой записи.
 pub async fn sync_connection(
+    pool: &PgPool,
+    provider: &dyn CalendarProvider,
+    keyring: Option<&Keyring>,
+    connection_id: Uuid,
+) -> Result<SyncStats, SyncError> {
+    let outcome = sync_connection_inner(pool, provider, keyring, connection_id).await;
+    if outcome.is_err() {
+        crate::metrics::record_calendar_sync_failure(&connection_id.to_string());
+    }
+    outcome
+}
+
+/// Тело синхронизации одного подключения (см. [`sync_connection`]).
+async fn sync_connection_inner(
     pool: &PgPool,
     provider: &dyn CalendarProvider,
     keyring: Option<&Keyring>,
