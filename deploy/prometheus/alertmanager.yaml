@@ -1,0 +1,47 @@
+# P9-T1: конфиг Alertmanager (ТЗ §12.5).
+#
+# Путь алертов: Prometheus → Alertmanager → Telegram.
+#
+# СЕКРЕТОВ ЗДЕСЬ НЕТ: `bot_token` и `chat_id` — плейсхолдеры. Реальные значения
+# оператор вносит в ХОСТОВУЮ копию этого файла (например /run/planner/alertmanager.yaml)
+# и указывает её в `ALERTMANAGER_CONFIG` (deploy/prod/compose.yaml) — порядок в
+# docs/ops/deploy.md.
+#
+# Почему не подстановка из окружения: Alertmanager не раскрывает переменные в
+# конфиге — флага `--config.expand-env` у него нет (проверено `alertmanager
+# --help` на образе prom/alertmanager), а `amtool check-config` отвергает
+# нечисловой `chat_id` (`cannot unmarshal !!str ... into int64`). Поэтому шаблон
+# в репозитории валиден как есть, а значения подставляет оператор.
+#
+# Поля Telegram-ресивера строго `bot_token`, `chat_id`, `send_resolved`:
+# `webhook_path` и `api_secret` в ресивере Alertmanager не существуют (находка 4
+# ревью t_2987ac79 — `amtool check-config` отвергал конфиг с ними), а
+# `telegram_configs` — СПИСОК, не словарь (та же находка).
+
+global:
+  resolve_timeout: 5m
+
+route:
+  receiver: telegram
+  group_by: [alertname]
+  group_wait: 30s
+  group_interval: 5m
+  repeat_interval: 1h
+  routes:
+    - match:
+        severity: page
+      receiver: telegram
+    - match:
+        severity: warning
+      receiver: telegram
+
+receivers:
+  - name: telegram
+    telegram_configs:
+      # __TELEGRAM_BOT_TOKEN__ → токен бота, который шлёт алерты.
+      - bot_token: "__TELEGRAM_BOT_TOKEN__"
+        # Заменить на chat_id оператора (int64). Значение должно быть непустым
+        # и ненулевым: `amtool check-config` с `chat_id: 0` отвечает
+        # «missing chat_id or chat_id_file on telegram_config».
+        chat_id: 123456789
+        send_resolved: true
