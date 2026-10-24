@@ -37,20 +37,32 @@ prod-контуру (`deploy/prod/compose.yaml`, profile `monitoring`).
   шуметь на разовых сбоях с backoff ×2; расхождение вынесено в отчёт карты.
 
 Все правила ссылаются на метрики `planner_*`, которые экспонирует `/metrics`
-приложения — его делает карта **P9-T2**.
+приложения (реализован картой **P9-T2**, см. ниже).
 
-## Ограничение: /metrics (P9-T2)
+## Экспозиция /metrics (P9-T2)
 
-Приложение пока **не** экспортирует `/metrics`, поэтому:
+Приложение экспортирует `/metrics` (`GET`, формат Prometheus `text/plain;
+version=0.0.4`). Контракт — ровно пять имён из ТЗ §12.5, имена зафиксированы
+правилами в `deploy/prometheus/rules/app.rules.yml`:
 
-- пять правил **валидны** (`promtool check rules` → `SUCCESS: 5 rules found`), но
-  серий нет и ни один алерт не срабатывает по данным приложения;
-- scrape-таргет `app_metrics` в `prometheus.yaml` закомментирован — включить,
-  когда P9-T2 запустит endpoint;
-- метрики инфраструктуры (`node_exporter`, `postgres_exporter`) собираются уже
-  сейчас и покрывают инцидент №5 (диск) из runbook;
-- до P9-T2 метрики приложения можно смотреть только по JSON-логу
-  (`docs/ops/runbook.md`, раздел про логирование).
+- `planner_webhook_requests_total{code}` — счётчик запросов вебхука по коду
+  ответа (правило `Webhook401Spike`);
+- `planner_telegram_updates_total` — счётчик принятых апдейтов
+  (`TelegramUpdatesSilent`);
+- `planner_http_request_duration_seconds` — гистограмма длительности запросов,
+  бакеты `_bucket{le}` (`HttpP95Slow`, `histogram_quantile(0.95, …)`);
+- `planner_jobs_queue_depth{kind}` — глубина очереди заданий (`JobsQueueDepthHigh`);
+- `planner_calendar_sync_failures_total{connection_id}` — неудачные синхронизации
+  (`CalendarSyncFailures`).
+
+Кардинальность меток ограничена: в метки идут только `code` (~4 значения),
+`kind` (виды работ) и `connection_id`. `user_id`/`task_id` в метки не выводятся —
+это закреплено испытанием `tests/metrics.rs`.
+
+Опрашивает endpoint scrape-таргет `app_metrics` в `deploy/prometheus/prometheus.yaml`
+(`targets: ["app:8080"]`). Метрики инфраструктуры (`node_exporter`,
+`postgres_exporter`) собираются независимо и покрывают инцидент №5 (диск) из
+runbook.
 
 Поля `scrape_class` у Prometheus не существует (это понятие ТЗ/декомпозиции): в
 конфиге метка контура задаётся оператором, при необходимости флагом

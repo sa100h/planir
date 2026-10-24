@@ -3,11 +3,10 @@
 # ТЗ §12.5: время ответа (p95), 5xx, очередь, нагрузка на хосте, глубина
 # очереди Postgres.
 #
-# ⚠️ app_metrics (P9-T2) ещё не запущен: дашборды app_overview и
-#   app_requests пока не показывают данные — включите scrape_target
-#   app_metrics в deploy/prometheus/prometheus.yaml, когда P9-T2 запустит
-#   /metrics. До тех пор в репозитории работают dashboards: planner-infra
-#   (postgres + infrastructure); файлов app_overview/app_requests в дереве нет.
+# app_metrics (P9-T2) запущен: `/metrics` экспонируется бинарником, scrape-таргет
+#   app_metrics в deploy/prometheus/prometheus.yaml включён. Дашборды
+#   app_overview/app_requests файлами в дереве пока не заведены — работают
+#   planner-infra (postgres + infrastructure) и правила алертов на planner_*.
 
 apiVersion: 1
 
