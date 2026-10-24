@@ -60,6 +60,12 @@ async fn main() -> Result<(), Box<dyn Error>> {
     let redis = redis::Client::open(config.redis_url.expose())?;
     let state = build_state(&config, pool, redis);
 
+    // P9-T2: экспозиция метрикас Prometheus (`/metrics` — best-effort: лог при отказе;
+    // worker-сервис продолжает работу, даже если exposition не включена).
+    if let Err(err) = plannir::metrics::install() {
+        tracing::warn!(error = %err, "metrics: exposition не включена — /metrics не отвечает");
+    }
+
     let listener = tokio::net::TcpListener::bind(config.bind_addr).await?;
     tracing::info!(addr = %listener.local_addr()?, "HTTP-сервис запущен");
 
