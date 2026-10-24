@@ -14,6 +14,11 @@ x-app-env: &app-env
   # подключения ломается — приёмка P4-T1 в «изменено».
   DATABASE_URL: postgres://db:5432/planner?user=planner&password=planner
   REDIS_URL: redis://redis:6379
+  # Файловое логирование (t_f16d19ae): каталог — том `logs`, см. `volumes:`.
+  # Без тома в `read_only: true` контейнере файл не открыть, и логи пойдут
+  # только в stdout (дефект приёмки t_f78c5235, критерий 6).
+  LOG_DIR: /var/log/planner
+  LOG_FORMAT: json
   # S3 — MinIO object storage; bucket plannir-audio создаётся ниже.
   S3_ENDPOINT_URL: http://minio:9000
   S3_REGION: us-east-1
@@ -102,6 +107,11 @@ services:
     read_only: true
     tmpfs:
       - /tmp:size=16m,mode=1777
+    # Файловые логи (t_f16d19ae): том под LOG_DIR. При `read_only: true`
+    # без него запись невозможна — проверка на живом контуре в приёмке
+    # t_f78c5235: файл переживает `podman rm -f`, ротация 14 файлов.
+    volumes:
+      - logs:/var/log/planner
     cap_drop:
       - ALL
     security_opt:
@@ -168,6 +178,10 @@ services:
     read_only: true
     tmpfs:
       - /tmp:size=16m,mode=1777
+    # Тот же том логов, что у `app` (t_f16d19ae): воркер пишет свой файл
+    # в тот же каталог — ротация ограничивает число файлов на оба процесса.
+    volumes:
+      - logs:/var/log/planner
     cap_drop:
       - ALL
     security_opt:
@@ -339,6 +353,10 @@ services:
 
 volumes:
   pgdata:
+  # Файловые логи приложения и воркера (t_f16d19ae, `LOG_DIR=/var/log/planner`):
+  # переживают пересоздание контейнера — в этом и был смысл отказа от
+  # драйвера `json-file`, который хранит логи по ID контейнера.
+  logs:
   # Модель whisper (P4-T6): переживает `down`, поэтому повторный старт
   # стенда мгновенный, без скачивания ~464 МБ.
   whisper-data:
