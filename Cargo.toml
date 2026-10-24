@@ -52,6 +52,7 @@ hmac = { version = "0.12", features = ["std"] }
 sha2 = { version = "0.10", features = ["std"] }
 subtle = { version = "2.5", features = ["std"] }
 dotenv = "0.15"
+tracing-appender = "0.2"
 # --- P9-T2: мониторинг (экспозиция /metrics). Одобрено владельцем 24.10.2026 (вариант A):
 # `metrics` — фасад (counter/gauge/histogram) для записи, `metrics-exporter-prometheus` —
 # рендер в формат Prometheus для `/metrics`. Зависимость внесена в §4 ТЗ (docs/telegram-planner-tz.md).

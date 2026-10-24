@@ -86,6 +86,11 @@ services:
     read_only: true
     tmpfs:
       - /tmp:size=16m,mode=1777
+    # Файловые логи (t_f16d19ae): том под LOG_DIR. Корень ФС только для
+    # чтения, поэтому без тома запись невозможна и логи уходят лишь в stdout.
+    # Путь LOG_DIR задаётся в /run/planner/app.env.
+    volumes:
+      - logs:/var/log/planner
     cap_drop:
       - ALL
     security_opt:
@@ -116,6 +121,11 @@ services:
     read_only: true
     tmpfs:
       - /tmp:size=16m,mode=1777
+    # Файловые логи (t_f16d19ae): том под LOG_DIR. Корень ФС только для
+    # чтения, поэтому без тома запись невозможна и логи уходят лишь в stdout.
+    # Путь LOG_DIR задаётся в /run/planner/app.env.
+    volumes:
+      - logs:/var/log/planner
     cap_drop:
       - ALL
     security_opt:
@@ -295,6 +305,8 @@ services:
 
 volumes:
   pgdata:
+  # Файловые логи app/jobs (t_f16d19ae): переживают пересоздание контейнера.
+  logs:
   miniodata:
   caddydata:
   promdata:
