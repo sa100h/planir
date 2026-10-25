@@ -1338,3 +1338,243 @@ async fn body_rejections_use_common_error_wrapper() -> Result<(), Box<dyn Error>
     assert_eq!(error_of(&body).0, "malformed_body", "тело: {body}");
     Ok(())
 }
+
+/// Префиксный поиск последнего токена (P2-T2b-fix-2): проверки приёмок из ТЗ.
+///
+/// Заменяет `websearch_to_tsquery` (не умеет префиксы → 0 строк) на
+/// `to_tsquery(..., LAST_LEXEME || ':*')` с AND по остальным лексемам и стеммингом.
+/// Все случаи из ТЗ — отдельное `#[tokio::test]` с живой БД; при отсутствии стенда
+/// каждого проходит без падения (AGENTS.md, `#[ignore]` запрещён).
+/// ID всех задач со страницы для сравствия найденного множества.
+fn ids_in(page: &Value) -> Vec<String> {
+    page["tasks"]
+        .as_array()
+        .map(|tasks| {
+            tasks
+                .iter()
+                .map(|task| task["id"].as_str().unwrap_or_default().to_owned())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// Percent-кодирование значения `q` для строки запроса: всё, что не unreserved
+/// (RFC 3986), в %XX. Так спецсимволы (`&`, `:`, `"`, `'`, `*`) не ломают URL.
+fn qenc(value: &str) -> String {
+    let mut out = String::from("q=");
+    for byte in value.bytes() {
+        match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'_' | b'-' | b'.' | b'~' => {
+                out.push(byte as char);
+            }
+            other => out.push_str(&format!("%{other:02X}")),
+        }
+    }
+    out
+}
+
+/// Хлеборезатель: «хле» (набор) находит «Buy хлеб». Главный критерий ТЗ.
+#[tokio::test]
+async fn prefix_search_half_typed_finds_task() -> Result<(), Box<dyn Error>> {
+    let Some(app) = live_app().await? else {
+        return Ok(());
+    };
+    let uid = unique_uid();
+    app.consented_user(uid).await?;
+
+    let bread = app.create(uid, "Купить хлеб", json!({})).await?;
+    let milk = app.create(uid, "Купить молоко", json!({})).await?;
+    let rolls = app
+        .create(
+            uid,
+            "Купить булочки",
+            json!({ "description": "хлебные крошки" }),
+        )
+        .await?;
+    let bread_id = bread["id"].as_str().unwrap_or_default().to_owned();
+
+    // Главный критерий: «хле» (набор) находит «Buy хлеб».
+    let page = app.page(uid, "q=хле").await?;
+    assert!(
+        ids_in(&page).contains(&bread_id),
+        "q=хле не нашёл «Купить хлеб» — префикс последнего токена не работает: {page}"
+    );
+
+    // Целое слово «хлеб» то же.
+    let page = app.page(uid, "q=хлеб").await?;
+    assert!(
+        ids_in(&page).contains(&bread_id),
+        "q=хлеб должен находить «Купить хлеб»: {page}"
+    );
+
+    // «купить хле» — префикс последнего токена в фразе (остальные точно).
+    let page = app.page(uid, "q=купить хле").await?;
+    assert!(
+        ids_in(&page).contains(&bread_id),
+        "q=купить хле должен находить «Купить хлеб»: {page}"
+    );
+
+    // Контроль: задачи без «хле» не попадают.
+    let page = app.page(uid, "q=молоко").await?;
+    let milk_id = milk["id"].as_str().unwrap_or_default().to_owned();
+    assert!(
+        !ids_in(&page).contains(&bread_id),
+        "q=молоко не должен находить «Купить хлеб» (у него нет «хле»): {page}"
+    );
+    assert!(
+        ids_in(&page).contains(&milk_id),
+        "q=молоко находит «Купить молоко» по заголовку: {page}"
+    );
+
+    // «хле» ищет и в описании: «хлебные крошки» → «хле» (rolls).
+    let rolls_id = rolls["id"].as_str().unwrap_or_default().to_owned();
+    let page = app.page(uid, "q=хле").await?;
+    assert!(
+        ids_in(&page).contains(&rolls_id),
+        "q=хле находит «хлебные» из описания: {page}"
+    );
+    Ok(())
+}
+
+/// Регистронезависимость: ХЛЕ / Хле находят то же, что хле.
+#[tokio::test]
+async fn prefix_search_is_case_insensitive() -> Result<(), Box<dyn Error>> {
+    let Some(app) = live_app().await? else {
+        return Ok(());
+    };
+    let uid = unique_uid();
+    app.consented_user(uid).await?;
+    let bread = app.create(uid, "Buy хлеб", json!({})).await?;
+    let bread_id = bread["id"].as_str().unwrap_or_default().to_owned();
+
+    let lower = app.page(uid, "q=хле").await?;
+    let cap1 = app.page(uid, "q=Хле").await?;
+    let cap2 = app.page(uid, "q=ХЛЕ").await?;
+    let a = ids_in(&lower);
+    let b = ids_in(&cap1);
+    let c = ids_in(&cap2);
+    assert_eq!(
+        a, b,
+        "q=хле и q=Хле должны совпадать: lower={a:?} cap1={b:?}"
+    );
+    assert_eq!(
+        a, c,
+        "q=хле и q=ХЛЕ должны совпадать: lower={a:?} cap2={c:?}"
+    );
+    assert!(a.contains(&bread_id), "q=хле находит «Buy хлеб»: {lower}");
+    Ok(())
+}
+
+/// Морфология не сломана: «Позвонил» ( прош. время) находит «Позвонить» (инфинитив).
+#[tokio::test]
+async fn prefix_search_preserves_morphology_past_tense() -> Result<(), Box<dyn Error>> {
+    let Some(app) = live_app().await? else {
+        return Ok(());
+    };
+    let uid = unique_uid();
+    app.consented_user(uid).await?;
+    let task = app.create(uid, "Позвонить маме", json!({})).await?;
+    let id = task["id"].as_str().unwrap_or_default().to_owned();
+
+    let page = app.page(uid, "q=Позвонил").await?;
+    assert!(
+        ids_in(&page).contains(&id),
+        "q=Позвонил должен находить «Позвонить» (морфология сохранена): {page}"
+    );
+    Ok(())
+}
+
+/// Пустой q (и отсутствие q совсем) отдаёт все задачи, фильтр не применяется.
+#[tokio::test]
+async fn empty_input_returns_all_tasks() -> Result<(), Box<dyn Error>> {
+    let Some(app) = live_app().await? else {
+        return Ok(());
+    };
+    let uid = unique_uid();
+    app.consented_user(uid).await?;
+
+    let mut created = Vec::new();
+    for name in ["Первый", "Второй", "Третий"] {
+        let task = app.create(uid, name, json!({})).await?;
+        created.push(task["id"].as_str().unwrap_or_default().to_owned());
+    }
+    created.sort();
+
+    // Порядок выдачи — дело репозитория (статус → срок → приоритет →
+    // создание → id), поэтому сравниваем множества, а не последовательности.
+    let sorted = |page: &serde_json::Value| {
+        let mut ids = ids_in(page);
+        ids.sort();
+        ids
+    };
+
+    // q совсем отсутствует — фильтр не применяется (все задачи).
+    let page = app.page(uid, "").await?;
+    assert_eq!(sorted(&page), created, "отсутствие q — все задачи: {page}");
+
+    // q="", но явно передан — тоже все задачи (пустой tsvector: пропуск).
+    let page = app.page(uid, "q=").await?;
+    assert_eq!(sorted(&page), created, "q=\"\" — все задачи: {page}");
+
+    Ok(())
+}
+
+/// Нет совпадений — пустой список, не ошибка.
+#[tokio::test]
+async fn no_match_returns_empty_list() -> Result<(), Box<dyn Error>> {
+    let Some(app) = live_app().await? else {
+        return Ok(());
+    };
+    let uid = unique_uid();
+    app.consented_user(uid).await?;
+    app.create(uid, "Купить хлеб", json!({})).await?;
+    app.create(uid, "Позвонить банку", json!({})).await?;
+
+    // page() сам по себе проверяет 200 (иначе паникнет) — значит «нет совпадений»
+    // это не 500/4xx, а обычный пустой список задач.
+    let page = app.page(uid, "q=абракадабра").await?;
+    assert_eq!(
+        ids_in(&page),
+        Vec::<String>::new(),
+        "нет совпадений — пустой список: {page}"
+    );
+    Ok(())
+}
+
+/// Сломанные спецсимволы (& ! : " *) не дают 500 и не ломают SQL.
+#[tokio::test]
+async fn special_characters_do_not_500() -> Result<(), Box<dyn Error>> {
+    let Some(app) = live_app().await? else {
+        return Ok(());
+    };
+    let uid = unique_uid();
+    app.consented_user(uid).await?;
+    let bread = app.create(uid, "Buy хлеб", json!({})).await?;
+    let bread_id = bread["id"].as_str().unwrap_or_default().to_owned();
+
+    for raw in ["хлеб & !", "\"*:\"", "'"] {
+        let response = app
+            .call(
+                Method::GET,
+                &format!("/api/v1/tasks?{}", qenc(raw)),
+                uid,
+                None,
+            )
+            .await?;
+        assert_eq!(
+            response.status(),
+            StatusCode::OK,
+            "q={:?} обязан отдавать 200 (не 500): {}",
+            raw,
+            response.text().await?
+        );
+    }
+
+    // Хлебное слово по-прежнему ищётся после спецсимволов.
+    let page = app.page(uid, "q=хлеб").await?;
+    assert!(
+        ids_in(&page).contains(&bread_id),
+        "q=хлеб находит «Buy хлеб» после проверки спецсимволов: {page}"
+    );
+    Ok(())
+}
