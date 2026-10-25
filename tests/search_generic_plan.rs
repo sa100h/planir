@@ -1,13 +1,12 @@
 //! P2-T2b-fix-3 · sargable-предикат под `force_generic_plan` — проверка корректности.
 //!
-//! Именованные подготовленные запросы (`PREPARE`, только они подчиняются
-//! `plan_cache_mode`) с новым предикатом `search @@ $N::tsquery`
-//! выполняются под `SET plan_cache_mode = force_generic_plan`; испытания
-//! утверждают, что выдача та же, что у приложения (`tasks::list`), и
-//! совпадает по каждому кейсу поведенческого контракта
-//! (`tests/search_prefix.rs`). Скорость generic-плана здесь не
-//! проверяется — для него есть бенч на ≥100k задач в отчёте
-//! `docs/tasks/t_2fb01ece.md`.
+//! Ограниченный (bind-параметры) запрос с sargable-предикатом
+//! `search @@ $N::tsquery`, выполняемый под
+//! `SET plan_cache_mode = force_generic_plan`; испытания утверждают,
+//! что выдача та же, что у приложения (`tasks::list`), и совпадает по
+//! каждому кейсу поведенического контракта (`tests/search_prefix.rs`).
+//! Скорность generic-плана здесь не проверяется — для него есть бенч на
+//! ≥100k задач в отчётте `docs/tasks/t_2fb01ece.md`.
 //!
 //! Все испытания требуют живую БД (PostgreSQL на хосте) и пользуются
 //! уникальным `tg_user_id`. При отсутствии живой PostgreSQL испытания
@@ -16,7 +15,7 @@
 use std::collections::BTreeSet;
 use std::error::Error;
 
-use plannir::tasks::{Task, TaskFilter, TaskSlice, list};
+use plannir::tasks::{Task, TaskFilter, TaskSlice, list, MAX_LIST_LIMIT};
 use sqlx::postgres::PgPoolOptions;
 use sqlx::Row as _;
 use uuid::Uuid;
@@ -41,6 +40,11 @@ fn unique_uid() -> i64 {
 fn q_filter(q: Option<&str>) -> TaskFilter {
     TaskFilter {
         q: q.map(str::to_string),
+        // Default::default() даёт limit = 0 — приложение клемпит его в
+        // 1..=MAX_LIST_LIMIT и отдаёт список ровно в одну задачу. Ставим MAX,
+        // чтобы `list` выдала все совпадения (как безлимитный запрос), а
+        // проверка не расходилась из-за обрезки страницы.
+        limit: MAX_LIST_LIMIT,
         ..TaskFilter::default()
     }
 }
@@ -95,13 +99,6 @@ async fn pipeline_tsquery(
     .await?;
     row.try_get::<Option<String>, _>(0)
 }
-
-/// Именованные `PREPARE` — единственный путь, через который
-/// `plan_cache_mode` действует на планы.
-const PREPARE_WITH_FTS: &str =
-    "PREPARE gsearch(uuid, text) AS SELECT title FROM tasks WHERE user_id = $1 AND search @@ $2::tsquery";
-const PREPARE_NO_FTS: &str =
-    "PREPARE gsearch(uuid) AS SELECT title FROM tasks WHERE user_id = $1";
 
 /// Прогон sargable-предиката под `force_generic_plan` и возврат
 /// множества выданных заголовков.
