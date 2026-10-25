@@ -1382,7 +1382,7 @@ async fn prefix_search_half_typed_finds_task() -> Result<(), Box<dyn Error>> {
     let uid = unique_uid();
     app.consented_user(uid).await?;
 
-    let bread = app.create(uid, "Buy хлеб", json!({})).await?;
+    let bread = app.create(uid, "Купить хлеб", json!({})).await?;
     let milk = app.create(uid, "Купить молоко", json!({})).await?;
     let rolls = app
         .create(
@@ -1397,21 +1397,21 @@ async fn prefix_search_half_typed_finds_task() -> Result<(), Box<dyn Error>> {
     let page = app.page(uid, "q=хле").await?;
     assert!(
         ids_in(&page).contains(&bread_id),
-        "q=хле не нашёл «Buy хлеб» — префикс последнего токена не работает: {page}"
+        "q=хле не нашёл «Купить хлеб» — префикс последнего токена не работает: {page}"
     );
 
     // Целое слово «хлеб» то же.
     let page = app.page(uid, "q=хлеб").await?;
     assert!(
         ids_in(&page).contains(&bread_id),
-        "q=хлеб должен находить «Buy хлеб»: {page}"
+        "q=хлеб должен находить «Купить хлеб»: {page}"
     );
 
     // «купить хле» — префикс последнего токена в фразе (остальные точно).
     let page = app.page(uid, "q=купить хле").await?;
     assert!(
         ids_in(&page).contains(&bread_id),
-        "q=купить хлеб должен находить «Buy хлеб»: {page}"
+        "q=купить хле должен находить «Купить хлеб»: {page}"
     );
 
     // Контроль: задачи без «хле» не попадают.
@@ -1419,7 +1419,7 @@ async fn prefix_search_half_typed_finds_task() -> Result<(), Box<dyn Error>> {
     let milk_id = milk["id"].as_str().unwrap_or_default().to_owned();
     assert!(
         !ids_in(&page).contains(&bread_id),
-        "q=молоко не должен находить «Buy хлеб» (у него нет «хле»): {page}"
+        "q=молоко не должен находить «Купить хлеб» (у него нет «хле»): {page}"
     );
     assert!(
         ids_in(&page).contains(&milk_id),
@@ -1500,13 +1500,21 @@ async fn empty_input_returns_all_tasks() -> Result<(), Box<dyn Error>> {
     }
     created.sort();
 
+    // Порядок выдачи — дело репозитория (статус → срок → приоритет →
+    // создание → id), поэтому сравниваем множества, а не последовательности.
+    let sorted = |page: &serde_json::Value| {
+        let mut ids = ids_in(page);
+        ids.sort();
+        ids
+    };
+
     // q совсем отсутствует — фильтр не применяется (все задачи).
     let page = app.page(uid, "").await?;
-    assert_eq!(ids_in(&page), created, "отсутствие q — все задачи: {page}");
+    assert_eq!(sorted(&page), created, "отсутствие q — все задачи: {page}");
 
     // q="", но явно передан — тоже все задачи (пустой tsvector: пропуск).
     let page = app.page(uid, "q=").await?;
-    assert_eq!(ids_in(&page), created, "q=\"\" — все задачи: {page}");
+    assert_eq!(sorted(&page), created, "q=\"\" — все задачи: {page}");
 
     Ok(())
 }
