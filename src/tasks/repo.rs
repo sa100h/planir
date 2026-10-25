@@ -301,6 +301,35 @@ pub async fn list(
     Ok(TaskSlice { tasks, has_more })
 }
 
+/// Сборка tsquery для полнотекстового поиска отдельным запросом (P2-T2b-fix-3).
+///
+/// Конвейер тот же, что был в старой инлайн-дизъюнкции [`list`]:
+/// `to_tsvector('russian', q)` → лексемы → `to_tsquery` с префиксом `:*`
+/// на последней лексеме, — поведение поиска не меняется
+/// (`tests/search_prefix.rs`). Tsquery возвращается текстом: в sqlx 0.8
+/// нет типа `tsquery`, а `::text`-представление tsquery парсируется
+/// обратно без потери семантики `@@`.
+///
+/// `Ok(None)` — запрос пустой или лексем не дал (знаки, пробелы):
+/// полнотекстовый фильтр не применяется, выдаются все задачи.
+///
+/// # Ошибки
+/// `TaskRepoError::Database` — сбой запроса к PostgreSQL.
+async fn search_tsquery(pool: &PgPool, q: &str) -> Result<Option<String>, TaskRepoError> {
+    let row = sqlx::query(
+        "SELECT (SELECT to_tsquery('russian', string_agg(quote_literal(lexeme) || \
+                 CASE WHEN rn = cnt THEN ':*' ELSE '' END, ' & ' ORDER BY rn)) \
+          FROM (SELECT lexeme, row_number() OVER () AS rn, \
+                       count(*) OVER () AS cnt \
+                FROM unnest(to_tsvector('russian', $1))) t)::text",
+    )
+    .bind(q)
+    .fetch_one(pool)
+    .await?;
+
+    Ok(row.try_get::<Option<String>, _>(0)?)
+}
+
 /// Ключ сортировки задачи-курсора; `None` — задачи нет (или она чужая).
 async fn cursor_key(
     pool: &PgPool,
