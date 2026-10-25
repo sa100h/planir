@@ -297,8 +297,11 @@ async fn generic_plan_mode_returns_same_results() -> Result<(), Box<dyn Error>> 
     let generic_slice = list(&pool, user_id, &q_filter(Some("хле"))).await?;
 
     let auto_titles: Vec<&str> = auto_slice.tasks.iter().map(|t| t.title.as_str()).collect();
-    let generic_titles: Vec<&str> =
-        generic_slice.tasks.iter().map(|t| t.title.as_str()).collect();
+    let generic_titles: Vec<&str> = generic_slice
+        .tasks
+        .iter()
+        .map(|t| t.title.as_str())
+        .collect();
 
     assert_eq!(
         auto_titles, generic_titles,
