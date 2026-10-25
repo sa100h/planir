@@ -165,6 +165,7 @@ async fn explain_list(
            AND ($5::int IS NULL OR priority = $5) \
            AND ($6::text[] IS NULL OR tags && $6) \
            AND ($7::text IS NULL
+                OR to_tsvector('russian', $7) = to_tsvector('russian', '')
                 OR search @@ (CASE WHEN $7::text IS NULL THEN NULL ELSE (
                      SELECT to_tsquery('russian', string_agg(quote_literal(lexeme) ||
                             CASE WHEN rn = cnt THEN ':*' ELSE '' END, ' & ' ORDER BY rn))

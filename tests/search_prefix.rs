@@ -1,7 +1,7 @@
 //! P2-T2b-fix-2 · префиксный поиск последнего токена (`to_tsquery` + `:*`) — приёмные испытания.
 //!
 //! Проверяет именно изменённый предикат в `tasks::repo::list`: хлеб находит
-//! «Buy хлеб», `купить хле` находит «Buy хлеб», стемминг (`позвонил` →
+//! «купи хлеб», `купить хле` находит «купи хлеб», стемминг (`позвонил` →
 //! «Позвонили маме») не сломан, регистr не важен, пустой ввод отдаёт все задачи,
 //! несовпаение даёт пустой список, спецсимволы не бьют в 500.
 //!
@@ -107,12 +107,12 @@ async fn hle_prefix_finds_bread() -> Result<(), Box<dyn Error>> {
     };
     plannir::db::run_migrations(pool).await?;
 
-    let user_id = seed_user(pool, &["Buy хлеб"]).await?;
+    let user_id = seed_user(pool, &["купи хлеб"]).await?;
 
     let slice = list(pool, user_id, &q_filter(Some("хле"))).await?;
     assert!(
-        has_task(&slice, "Buy хлеб"),
-        "\"хле\" должен находить «Buy хлеб», найдено: {:?}",
+        has_task(&slice, "купи хлеб"),
+        "\"хле\" должен находить «купи хлеб», найдено: {:?}",
         slice
             .tasks
             .iter()
@@ -131,12 +131,12 @@ async fn buy_hle_prefix_finds_bread() -> Result<(), Box<dyn Error>> {
     };
     plannir::db::run_migrations(pool).await?;
 
-    let user_id = seed_user(pool, &["Buy хлеб"]).await?;
+    let user_id = seed_user(pool, &["купи хлеб"]).await?;
 
     let slice = list(pool, user_id, &q_filter(Some("купить хле"))).await?;
     assert!(
-        has_task(&slice, "Buy хлеб"),
-        "\"купить хле\" (префикс на последнем токене) должен находить «Buy хлеб»"
+        has_task(&slice, "купи хлеб"),
+        "\"купить хле\" (префикс на последнем токене) должен находить «купи хлеб»"
     );
     Ok(())
 }
@@ -170,13 +170,13 @@ async fn case_does_not_matter() -> Result<(), Box<dyn Error>> {
     };
     plannir::db::run_migrations(pool).await?;
 
-    let user_id = seed_user(pool, &["Buy хлеб"]).await?;
+    let user_id = seed_user(pool, &["купи хлеб"]).await?;
 
     for q in ["хле", "Хле", "ХЛЕ"] {
         let slice = list(pool, user_id, &q_filter(Some(q))).await?;
         assert!(
-            has_task(&slice, "Buy хлеб"),
-            "регистр {q:?} должен находить «Buy хлеб» так же, как «хле»"
+            has_task(&slice, "купи хлеб"),
+            "регистр {q:?} должен находить «купи хлеб» так же, как «хле»"
         );
     }
     Ok(())
@@ -191,7 +191,7 @@ async fn empty_query_returns_all() -> Result<(), Box<dyn Error>> {
     };
     plannir::db::run_migrations(pool).await?;
 
-    let titles = ["Buy хлеб", "Купить молоко", "Позвонили маме"];
+    let titles = ["купи хлеб", "Купить молоко", "Позвонили маме"];
     let user_id = seed_user(pool, &titles).await?;
 
     // q = None: фильтр не применяется — отдаются все задачи.
@@ -223,7 +223,7 @@ async fn no_match_returns_empty_not_error() -> Result<(), Box<dyn Error>> {
     };
     plannir::db::run_migrations(pool).await?;
 
-    let user_id = seed_user(pool, &["Buy хлеб", "Позвонили маме"]).await?;
+    let user_id = seed_user(pool, &["купи хлеб", "Позвонили маме"]).await?;
 
     // «абракадабра».stem = «абракадабр» — лексема есть, но задач с ней нет:
     // пустой список, а не ошибка.
@@ -249,7 +249,7 @@ async fn special_characters_do_not_500() -> Result<(), Box<dyn Error>> {
     // собирает Postgres сам (quote_literal экранирует), а не строка из Rust.
     // Допустим любой исход — либо совпаение, либо пустой список, но не ошибка.
     for q in ["хлеб & !", "\"*:\"", "it's"] {
-        let user_id = seed_user(pool, &["Buy хлеб"]).await?;
+        let user_id = seed_user(pool, &["купи хлеб"]).await?;
         let result = list(pool, user_id, &q_filter(Some(q))).await;
         // Ни один из этих запросов не должен падать с ошибкой БД (500).
         assert!(
