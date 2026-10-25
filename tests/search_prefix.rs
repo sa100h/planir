@@ -259,3 +259,60 @@ async fn special_characters_do_not_500() -> Result<(), Box<dyn Error>> {
     }
     Ok(())
 }
+
+/// P2-T2b-fix-3 — под `force_generic_plan` из `list()` та же выдача, что и под
+/// авто-планом (проверка **корректности**, не скорости).
+///
+/// Изолирован: отдельный single-connection пул, свой `tg_user_id`. Сессийный
+/// `SET plan_cache_mode = force_generic_plan` на этом пуле применяется к
+/// запросу `list()` (тот же физический канал — `max_connections(1)`); при
+/// завершении теста пул закрывается, `plan_cache_mode` снимается.
+#[tokio::test]
+async fn generic_plan_mode_returns_same_results() -> Result<(), Box<dyn Error>> {
+    // Жив ли PostgreSQL (иначе — пропуск, как у остальных тестов).
+    let maybe_pool = connect().await?;
+    if maybe_pool.is_none() {
+        return Ok(());
+    }
+
+    // single-connection пул — чтобы `SET plan_cache_mode` жив на канале,
+    // который потом отдаёт `list()` (иначе пул 4 соединения не гарантирует,
+    // что SET и выборка прошли по одному каналу).
+    let pool = PgPoolOptions::new()
+        .max_connections(1)
+        .acquire_timeout(std::time::Duration::from_secs(3))
+        .connect(&database_url())
+        .await?;
+    plannir::db::run_migrations(&pool).await?;
+
+    let user_id = seed_user(&pool, &["купи хлеб", "Покупать молоко"]).await?;
+
+    // Авто-план (дефолт) — база сравнения.
+    let auto_slice = list(&pool, user_id, &q_filter(Some("хле"))).await?;
+
+    // Принудительно generic-план на том же соединении.
+    sqlx::query("SET plan_cache_mode = force_generic_plan")
+        .execute(&pool)
+        .await?;
+    let generic_slice = list(&pool, user_id, &q_filter(Some("хле"))).await?;
+
+    let auto_titles: Vec<&str> = auto_slice.tasks.iter().map(|t| t.title.as_str()).collect();
+    let generic_titles: Vec<&str> = generic_slice
+        .tasks
+        .iter()
+        .map(|t| t.title.as_str())
+        .collect();
+
+    assert_eq!(
+        auto_titles, generic_titles,
+        "под force_generic_plan выдача должна совпадать с авто-планом; авто={auto_titles:?}, generic={generic_titles:?}"
+    );
+
+    // «хле» всё равно находит «купи хлеб» (префикс на последнем токене).
+    assert!(
+        generic_slice.tasks.iter().any(|t| t.title == "купи хлеб"),
+        "под force_generic_plan «хле» должен находить «купи хлеб»"
+    );
+
+    Ok(())
+}
