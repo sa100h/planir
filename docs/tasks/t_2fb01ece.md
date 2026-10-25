@@ -1,6 +1,6 @@
 # P2-T2b-fix-3 — предикат поиска sargable под generic-планом
 
-Задача `t_2fb01CE`. Ветка `planner/t_2fb01CE-p2-t2b-fix-3-sargable-generic--where`, база — `origin/main`.
+Задача `t_2fb01ece`. Ветка `planner/t_2fb01ece-p2-t2b-fix-3-sargable-generic--where`, база — `origin/main`.
 
 ## Что было
 
@@ -30,17 +30,17 @@ AND ($7::text IS NULL
 
    (`$7` привязан через `.bind(tsquery)` — строка 249). Это sargable при любом `plan_cache_mode`.
 
-2. **tsquery собирается отдельным лёгkim запросом** — `search_tsquery()` (строки 304–…): та же конвейерная формула `to_tsvector('russian', q)` → лексемы → `to_tsquery` с префиксом `:*` на последнем токене, но **не в `WHERE`**, а в предварительном SELECT (строки 320–…). Отсюда в `WHERE` нет ни `string_agg`, ни `InitPlan` — только готовый `$7::tsquery`.
+2. **tsquery собирается отдельным лёгким запросом** — `search_tsquery()` (строки 304–…): та же конвейерная формула `to_tsvector('russian', q)` → лексемы → `to_tsquery` с префиксом `:*` на последнем токене, но **не в `WHERE`**, а в предварительном SELECT (строки 320–…). Отсюда в `WHERE` нет ни `string_agg`, ни `InitPlan` — только готовый `$7::tsquery`.
 
 3. **Поведение не изменено.** В `list()` (строки 218–221):
    - `q` пустой / `NULL` / только пробелы → `tsquery = None` → применяется второй (без поправки) SQL (строки 258–289), фильтр не накладывается;
    - иначе — `search_tsquery(pool, q)` и sargable `search @@ $7::tsquery`.
 
-   Регистр, морфология (`позвонил` → «Позвонили маме»), префикс на последнем токене (`хле` → «купи хлеб»), спецсимволы (Postgres сам собирает tsquery, `quote_literal` экранирует) и «несовпаение → пусто» работают как раньше — все 7 существующих тестов `tests/search_prefix.rs` остаются зелёными без правок.
+   Регистр, морфология (`позвонил` → «Позвонили маме»), префикс на последнем токене (`хле` → «купи хлеб»), спецсимволы (Postgres сам собирает tsquery, `quote_literal` экранирует) и «нет совпадений → пусто» работают как раньше — все 7 существующих тестов `tests/search_prefix.rs` остаются зелёными без правок.
 
 ## Дополнительно
 
-Добавлен тест `generic_plan_mode_returns_same_results` в `tests/search_prefix.rs` (пункт 4 ТЗ): под `SET plan_cache_mode = force_generic_plan` выдача из `list()` совпадает с авто-планом — проверка **корректности** в generic-режиме (ранее generic-режим ничем не был покрыт). Тест изолирован (собный `tg_user_id`, отдельный single-connection пул, `plan_cache_mode` снимается при завершении теста).
+Добавлен тест `generic_plan_mode_returns_same_results` в `tests/search_prefix.rs` (пункт 4 ТЗ): под `SET plan_cache_mode = force_generic_plan` выдача из `list()` совпадает с авто-планом — проверка **корректности** в generic-режиме (ранее generic-режим ничем не был покрыт). Тест изолирован (собственный `tg_user_id`, отдельный single-connection пул, `plan_cache_mode` снимается при завершении теста).
 
 ## Приёмка — EXPLAIN под `force_generic_plan` на ≥ 100k задач
 
@@ -73,7 +73,7 @@ Bitmap Heap Scan on tasks  (cost=41.27..2846.94 rows=2200 width=98) (actual time
    Execution Time: 2.866 ms
 ```
 
-Совпадений: 110 115 всего, 1 100 (1 %), GIN-индекс задействован — приёмка выполнена. План сохранён в `/tmp/plan_new_sargable_t_2fb01CE.txt`.
+Совпадений: 110 115 всего, 1 100 (1 %), GIN-индекс задействован — приёмка выполнена. План сохранён в `/tmp/plan_new_sargable_t_2fb01ece.txt`.
 
 ## Оговорка по селективности (измерено, не гипотеза)
 

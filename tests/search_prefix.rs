@@ -254,7 +254,7 @@ async fn special_characters_do_not_500() -> Result<(), Box<dyn Error>> {
         // Ни один из этих запросов не должен падать с ошибкой БД (500).
         assert!(
             result.is_ok(),
-            "запрос {q:?} не должен ровать SQL: {result:?}"
+            "запрос {q:?} не должен рвать SQL: {result:?}"
         );
     }
     Ok(())
@@ -308,10 +308,10 @@ async fn generic_plan_mode_returns_same_results() -> Result<(), Box<dyn Error>> 
         "под force_generic_plan выдача должна совпадать с авто-планом; авто={auto_titles:?}, generic={generic_titles:?}"
     );
 
-    // «хле» всё равно находит «купи хлеб» (префикс на последном токене).
+    // «хле» всё равно находит «купи хлеб» (префикс на последнем токене).
     assert!(
         generic_slice.tasks.iter().any(|t| t.title == "купи хлеб"),
-        " под force_generic_plan «хле» должен находить «купи хлеб»"
+        "под force_generic_plan «хле» должен находить «купи хлеб»"
     );
 
     Ok(())
