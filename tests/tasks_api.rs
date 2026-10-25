@@ -1344,8 +1344,7 @@ async fn body_rejections_use_common_error_wrapper() -> Result<(), Box<dyn Error>
 /// Заменяет `websearch_to_tsquery` (не умеет префиксы → 0 строк) на
 /// `to_tsquery(..., LAST_LEXEME || ':*')` с AND по остальным лексемам и стеммингом.
 /// Все случаи из ТЗ — отдельное `#[tokio::test]` с живой БД; при отсутствии стенда
-/// каждое проходит без падения (AGENTS.md, `#[ignore]` запрещён).
-
+/// каждого проходит без падения (AGENTS.md, `#[ignore]` запрещён).
 /// ID всех задач со страницы для сравствия найденного множества.
 fn ids_in(page: &Value) -> Vec<String> {
     page["tasks"]
@@ -1417,13 +1416,22 @@ async fn prefix_search_half_typed_finds_task() -> Result<(), Box<dyn Error>> {
 
     // Контроль: задачи без «хле» не попадают.
     let page = app.page(uid, "q=молоко").await?;
+    let milk_id = milk["id"].as_str().unwrap_or_default().to_owned();
     assert!(
         !ids_in(&page).contains(&bread_id),
-        "q=молоко не должно находить «Buy хлеб»: {page}"
+        "q=молоко не должен находить «Buy хлеб» (у него нет «хле»): {page}"
     );
     assert!(
-        ids_in(&page).contains(&milk["id"].as_str().unwrap_or_default()),
-        "q=молоко находит «Купить молоко» (по описанию не ищем, но и по заголовку да): {page}"
+        ids_in(&page).contains(&milk_id),
+        "q=молоко находит «Купить молоко» по заголовку: {page}"
+    );
+
+    // «хле» ищет и в описании: «хлебные крошки» → «хле» (rolls).
+    let rolls_id = rolls["id"].as_str().unwrap_or_default().to_owned();
+    let page = app.page(uid, "q=хле").await?;
+    assert!(
+        ids_in(&page).contains(&rolls_id),
+        "q=хле находит «хлебные» из описания: {page}"
     );
     Ok(())
 }
@@ -1514,13 +1522,9 @@ async fn no_match_returns_empty_list() -> Result<(), Box<dyn Error>> {
     app.create(uid, "Купить хлеб", json!({})).await?;
     app.create(uid, "Позвонить банку", json!({})).await?;
 
+    // page() сам по себе проверяет 200 (иначе паникнет) — значит «нет совпадений»
+    // это не 500/4xx, а обычный пустой список задач.
     let page = app.page(uid, "q=абракадабра").await?;
-    assert_eq!(
-        page.status(),
-        StatusCode::OK,
-        "нет совпадений не должно быть ошибкой: {}",
-        page.text().await?
-    );
     assert_eq!(
         ids_in(&page),
         Vec::<String>::new(),
@@ -1541,12 +1545,20 @@ async fn special_characters_do_not_500() -> Result<(), Box<dyn Error>> {
     let bread_id = bread["id"].as_str().unwrap_or_default().to_owned();
 
     for raw in ["хлеб & !", "\"*:\"", "'"] {
-        let page = app.page(uid, &qenc(raw)).await?;
+        let response = app
+            .call(
+                Method::GET,
+                &format!("/api/v1/tasks?{}", qenc(raw)),
+                uid,
+                None,
+            )
+            .await?;
         assert_eq!(
-            page.status(),
+            response.status(),
             StatusCode::OK,
-            "q={:?} обязан отдавать 200 (не 500)",
-            raw
+            "q={:?} обязан отдавать 200 (не 500): {}",
+            raw,
+            response.text().await?
         );
     }
 
