@@ -79,7 +79,24 @@ sargable-свойство — она добавляет в `WHERE` дизъюн�
 считать `to_tsvector($7)` и при нуле лексем передавать `NULL` вместо `tsquery`, тогда в
 SQL останется `AND ($7::tsquery IS NULL OR search @@ $7)` — sargable и под generic.
 
-## 4. Полнота покрытия (ТЗ `t_578c4f4e`)
+## 4. Пункт 4 приёмки: формулировка неточна (проверено)
+
+Пункт приёмки утверждает: «на 10 000 задач + `force_generic_plan` → Bitmap Index Scan».
+Гонял ровно этот сценарий на `planner_rev2` (10 095 задач, 39 юзеров, у тестового 2 505):
+
+| случай | план | время |
+|---|---|---|
+| `q=хле`, generic | `Bitmap Heap Scan on tasks` → **`Bitmap Index Scan on tasks_user_status_prior`** | 14,1 мс |
+| `q=NULL`, generic | тот же `tasks_user_status_prior` | 2,9 мс |
+
+«Bitmap Index Scan» формально выполняется, но **по индексу `tasks_user_status_prior`**, а не
+по GIN; поиск отработал обычным фильтром (`Rows Removed by Filter: 2503`). Имя
+`tasks_search_fts` в плане появляется лишь под custom-планом (на 200k: 14,6 мс против
+124,3 мс `Parallel Seq Scan` под generic). Приёмку это не отменяет — критерий про
+правильность выдачи выполнен, — но в `docs/tasks/t_578c4f4e.md` надо записать фактическое
+имя индекса, иначе следующая карта унаследует неверную посылку.
+
+## 5. Полнота покрытия (ТЗ `t_578c4f4e`)
 
 | случай | покрыт | где |
 |---|---|---|
@@ -91,7 +108,7 @@ SQL останется `AND ($7::tsquery IS NULL OR search @@ $7)` — sargable 
 | нет совпадений | ✅ | `no_match_returns_empty_not_error` |
 | спецсимволы | ✅ | `special_characters_do_not_500` |
 
-## 5. Гейт
+## 6. Гейт
 
 `scripts/gate.sh` (БД `planner_check`, перед прогоном воркеры `jobs` остановлены):
 
@@ -101,7 +118,7 @@ fmt ok | clippy ok (131s) | test ok (212s) | release ok (69s) | deny ok | audit 
 ВЕРДИКТ: ЗЕЛЁНЫЙ
 ```
 
-## 6. Что предлагаю (не блокирует приёмку)
+## 7. Что предлагаю (не блокирует приёмку)
 
 1. Завести карту техдолга: перенести ветвление нулевых лексем в Rust, убрать дизъюнкцию
    из SQL — делает предикат sargable при любом `plan_cache_mode`.
