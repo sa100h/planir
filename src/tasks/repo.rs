@@ -206,48 +206,88 @@ pub async fn list(
     };
     let tags = (!filter.tags.is_empty()).then(|| filter.tags.clone());
 
-    let rows = sqlx::query(
-        "SELECT id, user_id, title, description, due_at, remind_at, status, priority, tags, \
-         created_at, updated_at \
-         FROM tasks \
-         WHERE user_id = $1 \
-           AND ($2::text IS NULL OR status = $2) \
-           AND ($3::timestamptz IS NULL OR due_at >= $3) \
-           AND ($4::timestamptz IS NULL OR due_at <= $4) \
-           AND ($5::int IS NULL OR priority = $5) \
-           AND ($6::text[] IS NULL OR tags && $6) \
-           AND ($7::text IS NULL
-                OR to_tsvector('russian', $7) = to_tsvector('russian', '')
-                OR search @@ (CASE WHEN $7::text IS NULL THEN NULL ELSE (
-                     SELECT to_tsquery('russian', string_agg(quote_literal(lexeme) ||
-                            CASE WHEN rn = cnt THEN ':*' ELSE '' END, ' & ' ORDER BY rn))
-                     FROM (SELECT lexeme, row_number() OVER () AS rn,
-                                  count(*) OVER () AS cnt
-                           FROM unnest(to_tsvector('russian', $7))) t
-                   ) END))
-           AND ($8::int IS NULL \
-                OR (array_position(ARRAY['backlog','todo','doing','done','canceled'], status), \
-                    COALESCE(due_at, 'infinity'::timestamptz), priority, created_at, id) \
-                   > ($8::int, $9::timestamptz, $10::int, $11::timestamptz, $12::uuid)) \
-         ORDER BY array_position(ARRAY['backlog','todo','doing','done','canceled'], status), \
-                  COALESCE(due_at, 'infinity'::timestamptz), priority, created_at, id \
-         LIMIT $13",
-    )
-    .bind(user_id)
-    .bind(filter.status.map(TaskStatus::as_str))
-    .bind(filter.due_from.map(to_db))
-    .bind(filter.due_to.map(to_db))
-    .bind(filter.priority)
-    .bind(tags)
-    .bind(filter.q.as_deref())
-    .bind(rank)
-    .bind(due_key)
-    .bind(priority_key)
-    .bind(created_at_key)
-    .bind(id_key)
-    .bind(limit + 1)
-    .fetch_all(pool)
-    .await?;
+    // P2-T2b-fix-3: предикат полнотекстового поиска вынесен из дизъюнкции
+    // WHERE. Tsquery собирается отдельным запросом (та же конвейерная
+    // формула, что была раньше: `to_tsvector` → лексемы → `to_tsquery`
+    // с префиксом на последнем), а в главный запрос передаётся готовый:
+    // условие `search @@ $N` — sargable при любом `plan_cache_mode`, тогда
+    // как старая дизъюнкция `OR search @@ (CASE …)` GIN-индекс не
+    // использовала под `force_generic_plan` (docs/tasks/t_2fb01ece.md).
+    // `None` — запрос пустой или лексем не дал: фильтр не применяется,
+    // выдаются все задачи, как раньше.
+    let tsquery = match &filter.q {
+        Some(q) if !q.trim().is_empty() => search_tsquery(pool, q).await?,
+        _ => None,
+    };
+
+    let rows = match tsquery {
+        Some(tsquery) => sqlx::query(
+            "SELECT id, user_id, title, description, due_at, remind_at, status, priority, tags, \
+             created_at, updated_at \
+             FROM tasks \
+             WHERE user_id = $1 \
+               AND ($2::text IS NULL OR status = $2) \
+               AND ($3::timestamptz IS NULL OR due_at >= $3) \
+               AND ($4::timestamptz IS NULL OR due_at <= $4) \
+               AND ($5::int IS NULL OR priority = $5) \
+               AND ($6::text[] IS NULL OR tags && $6) \
+               AND search @@ $7::tsquery \
+               AND ($8::int IS NULL \
+                    OR (array_position(ARRAY['backlog','todo','doing','done','canceled'], status), \
+                        COALESCE(due_at, 'infinity'::timestamptz), priority, created_at, id) \
+                       > ($8::int, $9::timestamptz, $10::int, $11::timestamptz, $12::uuid)) \
+             ORDER BY array_position(ARRAY['backlog','todo','doing','done','canceled'], status), \
+                      COALESCE(due_at, 'infinity'::timestamptz), priority, created_at, id \
+             LIMIT $13",
+        )
+        .bind(user_id)
+        .bind(filter.status.map(TaskStatus::as_str))
+        .bind(filter.due_from.map(to_db))
+        .bind(filter.due_to.map(to_db))
+        .bind(filter.priority)
+        .bind(&tags)
+        .bind(tsquery)
+        .bind(rank)
+        .bind(due_key)
+        .bind(priority_key)
+        .bind(created_at_key)
+        .bind(id_key)
+        .bind(limit + 1)
+        .fetch_all(pool)
+        .await?,
+        None => sqlx::query(
+            "SELECT id, user_id, title, description, due_at, remind_at, status, priority, tags, \
+             created_at, updated_at \
+             FROM tasks \
+             WHERE user_id = $1 \
+               AND ($2::text IS NULL OR status = $2) \
+               AND ($3::timestamptz IS NULL OR due_at >= $3) \
+               AND ($4::timestamptz IS NULL OR due_at <= $4) \
+               AND ($5::int IS NULL OR priority = $5) \
+               AND ($6::text[] IS NULL OR tags && $6) \
+               AND ($7::int IS NULL \
+                    OR (array_position(ARRAY['backlog','todo','doing','done','canceled'], status), \
+                        COALESCE(due_at, 'infinity'::timestamptz), priority, created_at, id) \
+                       > ($7::int, $8::timestamptz, $9::int, $10::timestamptz, $11::uuid)) \
+             ORDER BY array_position(ARRAY['backlog','todo','doing','done','canceled'], status), \
+                      COALESCE(due_at, 'infinity'::timestamptz), priority, created_at, id \
+             LIMIT $12",
+        )
+        .bind(user_id)
+        .bind(filter.status.map(TaskStatus::as_str))
+        .bind(filter.due_from.map(to_db))
+        .bind(filter.due_to.map(to_db))
+        .bind(filter.priority)
+        .bind(tags)
+        .bind(rank)
+        .bind(due_key)
+        .bind(priority_key)
+        .bind(created_at_key)
+        .bind(id_key)
+        .bind(limit + 1)
+        .fetch_all(pool)
+        .await?,
+    };
 
     let mut tasks = rows
         .iter()
