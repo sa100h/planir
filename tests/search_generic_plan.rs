@@ -240,7 +240,7 @@ async fn generic_plan_special_characters_do_not_fail() -> Result<(), Box<dyn Err
         let generic_t = generic_titles(&pool, uid, Some(q)).await?;
         assert_eq!(
             title_set(&app.tasks),
-            gen,
+            generic_t,
             "q = {q:?}: расхождение между приложением и generic-планом"
         );
     }
