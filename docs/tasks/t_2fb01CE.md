@@ -95,7 +95,10 @@ Seq Scan on tasks  (cost=0.00..4467.73 rows=2200 width=122) (actual time=0.075..
 cargo fmt --check
 cargo clippy --all-targets -- -D warnings
 cargo test --test search_prefix        # 8 тестов, 0 пропусков стенда
+bash scripts/gate.sh                   # ЗЕЛЁНЫЙ (вкл. release build)
 ```
+
+Прогон `scripts/gate.sh` (полный, `--quick` не использовался): `fmt ok`, `clippy ok`, `test ok` (38 наборов, **509 passed / 0 failed / 0 ignored / 0 пропусков стенда**), `release ok` (67 с), `deny ok`, `audit ok`. Итог: **ВЕРДИКТ: ЗЕЛЁНЫЙ** (`journal: /tmp/plannir-gate.log`).
 
 ## Ограничения / незакрытые пункты
 
