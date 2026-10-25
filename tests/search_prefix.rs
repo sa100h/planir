@@ -249,7 +249,7 @@ async fn special_characters_do_not_500() -> Result<(), Box<dyn Error>> {
     // собирает Postgres сам (quote_literal экранирует), а не строка из Rust.
     // Допустим любой исход — либо совпаение, либо пустой список, но не ошибка.
     for q in ["хлеб & !", "\"*:\"", "it's"] {
-        let user_id = seed_user(pool, ["купи хлеб"]).await?;
+        let user_id = seed_user(pool, &["купи хлеб"]).await?;
         let result = list(pool, user_id, &q_filter(Some(q))).await;
         // Ни один из этих запросов не должен падать с ошибкой БД (500).
         assert!(
@@ -285,16 +285,16 @@ async fn generic_plan_mode_returns_same_results() -> Result<(), Box<dyn Error>> 
         .await?;
     plannir::db::run_migrations(&pool).await?;
 
-    let user_id = seed_user(&pool, ["купи хлеб", "Покупать молоко"]).await?;
+    let user_id = seed_user(&pool, &["купи хлеб", "Покупать молоко"]).await?;
 
     // Авто-план (дефолт) — база сравнения.
-    let auto_slice = list(pool, user_id, &q_filter(Some("хле"))).await?;
+    let auto_slice = list(&pool, user_id, &q_filter(Some("хле"))).await?;
 
     // Принудительно generic-план на том же соединении.
     sqlx::query("SET plan_cache_mode = force_generic_plan")
-        .execute(pool)
+        .execute(&pool)
         .await?;
-    let generic_slice = list(pool, user_id, &q_filter(Some("хле"))).await?;
+    let generic_slice = list(&pool, user_id, &q_filter(Some("хле"))).await?;
 
     let auto_titles: Vec<&str> = auto_slice.tasks.iter().map(|t| t.title.as_str()).collect();
     let generic_titles: Vec<&str> =
