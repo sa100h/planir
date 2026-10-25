@@ -137,10 +137,7 @@ async fn generic_titles(
     // на общем соединении.
     sqlx::query("RESET plan_cache_mode").execute(&mut *conn).await?;
 
-    Ok(rows
-        .iter()
-        .map(|r| r.try_get::<String, _>(0))
-        .collect::<Result<BTreeSet<String>, _>>()?)
+    Ok(rows.into_iter().collect::<BTreeSet<String>>())
 }
 
 /// Поднять пул к живой БД; если PostgreSQL не доступен — `None`
