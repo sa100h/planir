@@ -116,20 +116,18 @@ async fn generic_titles(
     sqlx::query("SET plan_cache_mode = force_generic_plan")
         .execute(&mut *conn)
         .await?;
-    if tsquery.is_some() {
-        sqlx::query(PREPARE_WITH_FTS).execute(&mut *conn).await?;
-    } else {
-        sqlx::query(PREPARE_NO_FTS).execute(&mut *conn).await?;
-    }
-
+    // sargable-предикат: связанный параметр $2, `search @@ $2::tsquery`.
+    // Связываем параметры, поэтому план sargable и GIN используется.
     let rows = if let Some(tsquery) = &tsquery {
-        sqlx::query("EXECUTE gsearch($1, $2)")
-            .bind(user_id)
-            .bind(tsquery)
-            .fetch_all(&mut *conn)
-            .await?
+        sqlx::query_scalar(
+            "SELECT title FROM tasks WHERE user_id = $1 AND search @@ $2::tsquery",
+        )
+        .bind(user_id)
+        .bind(tsquery)
+        .fetch_all(&mut *conn)
+        .await?
     } else {
-        sqlx::query("EXECUTE gsearch($1)")
+        sqlx::query_scalar("SELECT title FROM tasks WHERE user_id = $1")
             .bind(user_id)
             .fetch_all(&mut *conn)
             .await?
@@ -138,7 +136,6 @@ async fn generic_titles(
     // Гигиена пула: режим и подготовленный запрос не должны остаться
     // на общем соединении.
     sqlx::query("RESET plan_cache_mode").execute(&mut *conn).await?;
-    sqlx::query("DEALLOCATE gsearch").execute(&mut *conn).await?;
 
     Ok(rows
         .iter()
