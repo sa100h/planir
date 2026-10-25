@@ -15,9 +15,9 @@
 use std::collections::BTreeSet;
 use std::error::Error;
 
-use plannir::tasks::{Task, TaskFilter, TaskSlice, list, MAX_LIST_LIMIT};
-use sqlx::postgres::PgPoolOptions;
+use plannir::tasks::{MAX_LIST_LIMIT, Task, TaskFilter, TaskSlice, list};
 use sqlx::Row as _;
+use sqlx::postgres::PgPoolOptions;
 use uuid::Uuid;
 
 fn database_url() -> String {
@@ -31,7 +31,7 @@ fn unique_uid() -> i64 {
     static COUNTER: AtomicU64 = AtomicU64::new(0);
     let start = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs() as u64)
+        .map(|d| d.as_secs())
         .unwrap_or(0);
     let n = COUNTER.fetch_add(1, Ordering::Relaxed);
     (start % 1_000_000_000 + n) as i64
@@ -56,12 +56,11 @@ fn title_set(tasks: &[Task]) -> BTreeSet<String> {
 /// Пользователь + его задачи; возвращает `user_id`.
 async fn seed_user(pool: &sqlx::PgPool, titles: &[&str]) -> Result<Uuid, sqlx::Error> {
     let uid = unique_uid();
-    let user_id: Uuid = sqlx::query_scalar(
-        "INSERT INTO users (tg_user_id) VALUES ($1) RETURNING id",
-    )
-    .bind(uid)
-    .fetch_one(pool)
-    .await?;
+    let user_id: Uuid =
+        sqlx::query_scalar("INSERT INTO users (tg_user_id) VALUES ($1) RETURNING id")
+            .bind(uid)
+            .fetch_one(pool)
+            .await?;
 
     for (i, title) in titles.iter().enumerate() {
         sqlx::query("INSERT INTO tasks (user_id, title, due_at) VALUES ($1, $2, $3)")
@@ -116,13 +115,11 @@ async fn generic_titles(
     // sargable-предикат: связанный параметр $2, `search @@ $2::tsquery`.
     // Связываем параметры, поэтому план sargable и GIN используется.
     let rows = if let Some(tsquery) = &tsquery {
-        sqlx::query_scalar(
-            "SELECT title FROM tasks WHERE user_id = $1 AND search @@ $2::tsquery",
-        )
-        .bind(user_id)
-        .bind(tsquery)
-        .fetch_all(&mut *conn)
-        .await?
+        sqlx::query_scalar("SELECT title FROM tasks WHERE user_id = $1 AND search @@ $2::tsquery")
+            .bind(user_id)
+            .bind(tsquery)
+            .fetch_all(&mut *conn)
+            .await?
     } else {
         sqlx::query_scalar("SELECT title FROM tasks WHERE user_id = $1")
             .bind(user_id)
@@ -132,7 +129,9 @@ async fn generic_titles(
 
     // Гигиена пула: режим и подготовленный запрос не должны остаться
     // на общем соединении.
-    sqlx::query("RESET plan_cache_mode").execute(&mut *conn).await?;
+    sqlx::query("RESET plan_cache_mode")
+        .execute(&mut *conn)
+        .await?;
 
     Ok(rows.into_iter().collect::<BTreeSet<String>>())
 }
