@@ -1,0 +1,97 @@
+// Чистая логика экрана «Задачи» (вынесена из конструктора — карта t_5c4354b1).
+//
+// Решения без DOM и без клиента: как собрать запрос страницы, как склеить
+// страницы, что показать вместо списка. Проверяется юнит-тестами в Node.
+
+import { buildQuery, defaultFilters, hasActiveFilters } from '../../components/filters.js';
+
+/** Размер страницы списка задач. */
+export const PAGE_LIMIT = 50;
+
+/** Начальное состояние экрана. */
+export function initialState() {
+  return {
+    filters: defaultFilters(),
+    tasks: [],
+    cursor: null,
+    hasMore: false,
+    loading: false,
+    error: null,
+    selected: null,
+    busy: false,
+    cardError: null,
+  };
+}
+
+/**
+ * Параметры запроса страницы: фильтры + предел + курсор, если он есть.
+ *
+ * @param {object} filters фильтры экрана.
+ * @param {string|null} cursor курсор предыдущей страницы.
+ * @returns {object} `query` для `client.get('/tasks', { query })`.
+ */
+export function pageQuery(filters, cursor = null) {
+  const query = { ...buildQuery(filters), limit: PAGE_LIMIT };
+  if (cursor) {
+    query.cursor = cursor;
+  }
+  return query;
+}
+
+/**
+ * Применить ответ страницы к состоянию списка.
+ *
+ * @param {object} current текущее состояние.
+ * @param {object|null} page ответ `GET /tasks`.
+ * @param {boolean} reset это первая страница (заменить, а не дописать)?
+ * @returns {object} новое состояние списка.
+ */
+export function applyPage(current, page, reset) {
+  const tasks = page?.tasks ?? [];
+  const merged = reset ? tasks : [...current.tasks, ...tasks];
+  return {
+    ...current,
+    tasks: merged,
+    hasMore: Boolean(page?.hasMore),
+    cursor: page?.cursor ?? (tasks.length ? tasks[tasks.length - 1].id : null),
+  };
+}
+
+/** Состояние после отказа загрузки. */
+export function applyLoadError(current, error, reset) {
+  if (!reset) {
+    return { ...current, error };
+  }
+  return { ...current, error, tasks: [], hasMore: false };
+}
+
+/**
+ * Что показать вместо списка, пока задач нет.
+ *
+ * @param {{loading: boolean, error: object|null, tasks: Array, filters: object}} state
+ * @returns {'loading'|'error'|'empty'|null} `null` — список можно рисовать.
+ */
+export function listPlaceholder(state) {
+  if (state.loading && state.tasks.length === 0) {
+    return 'loading';
+  }
+  if (state.error && state.tasks.length === 0) {
+    return 'error';
+  }
+  if (state.tasks.length === 0) {
+    return 'empty';
+  }
+  return null;
+}
+
+/** Подсказка пустого списка: под фильтрами или вообще. */
+export function emptyHint(filters) {
+  return hasActiveFilters(filters)
+    ? 'Под фильтры ничего не подошло — сбросьте их или измените поиск.'
+    : 'Список пуст. Новые задачи появляются из бота и (следующая карта) из Mini App.';
+}
+
+/** Подпись хвоста списка: «Показано задач: N». */
+export function tailHint(count) {
+  return `Показано задач: ${count}`;
+}
