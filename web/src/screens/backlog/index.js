@@ -5,15 +5,97 @@
 //! `components/*`, карточка — `task-card.js`. Фильтры и поиск пересобирают запрос
 //! (`components/filters.js::buildQuery`), «Показать ещё» догружает страницу по
 //! курсору, удаление спрашивает подтверждение (`components/confirm.js`).
+//!
+//! Разделение (карта t_5c4354b1): решения и склейка страниц — `logic.js`, шаги
+//! потока — `flow.js`, разметка — `views.js`; здесь связывание.
 
 import { el, mount } from '../../components/dom.js';
-import { confirmAction } from '../../components/confirm.js';
-import { buildQuery, createFilterBar, defaultFilters, hasActiveFilters } from '../../components/filters.js';
+import { createFilterBar } from '../../components/filters.js';
 import { emptyBlock, errorBlock, loadingBlock } from '../../components/states.js';
 import { createTaskItem } from '../../components/task-item.js';
 import { createTaskCard } from './task-card.js';
+import { emptyHint, initialState, listPlaceholder, tailHint } from './logic.js';
+import { changeSelectedStatus, loadPage, removeSelectedTask } from './flow.js';
 
-const PAGE_LIMIT = 50;
+/**
+ * Отрисовать список задач (или заглушку вместо него).
+ *
+ * @param {object} state состояние экрана.
+ * @param {object} handlers обработчики: `onOpen`, `onMore`, `onRetry`.
+ * @returns {HTMLElement}
+ */
+export function listView(state, { onOpen, onMore, onRetry }) {
+  const placeholder = listPlaceholder(state);
+  if (placeholder === 'loading') {
+    return loadingBlock('Загружаю задачи…');
+  }
+  if (placeholder === 'error') {
+    return errorBlock(state.error, { onRetry });
+  }
+  if (placeholder === 'empty') {
+    return emptyBlock({ title: 'Задач нет', hint: emptyHint(state.filters) });
+  }
+
+  const list = el('ul', {
+    className: 'task-list',
+    children: state.tasks.map((task) => createTaskItem(task, { onOpen })),
+  });
+
+  const tail = [];
+  if (state.loading) {
+    tail.unshift(loadingBlock());
+  }
+  if (state.error) {
+    tail.unshift(errorBlock(state.error, { onRetry }));
+  }
+  if (state.hasMore) {
+    tail.push(
+      el('button', {
+        className: 'button button-ghost',
+        text: state.loading ? 'Загружаю…' : 'Показать ещё',
+        attrs: { type: 'button', disabled: state.loading ? 'disabled' : null },
+        on: { click: onMore },
+      }),
+    );
+  } else {
+    tail.push(el('p', { className: 'state-hint', text: tailHint(state.tasks.length) }));
+  }
+
+  return el('div', { children: [list, el('div', { className: 'list-tail', children: tail })] });
+}
+
+/** Шапка экрана с кнопкой обновления. */
+export function headerView(state, { onRefresh }) {
+  return el('header', {
+    className: 'screen-head',
+    children: [
+      el('h2', { className: 'screen-title', text: 'Задачи' }),
+      el('div', {
+        className: 'screen-actions',
+        children: [
+          el('button', {
+            className: 'button button-ghost',
+            text: 'Обновить',
+            attrs: { type: 'button', disabled: state.loading ? 'disabled' : null },
+            on: { click: onRefresh },
+          }),
+        ],
+      }),
+    ],
+  });
+}
+
+/** Карточка выбранной задачи. */
+export function cardView(state, { onBack, onStatus, onDelete }) {
+  return createTaskCard({
+    task: state.selected,
+    onBack,
+    onStatus,
+    onDelete,
+    busy: state.busy,
+    error: state.cardError,
+  });
+}
 
 /**
  * Создать экран задач.
@@ -25,205 +107,54 @@ const PAGE_LIMIT = 50;
  * @returns {{mount: () => Promise<void>, reload: () => Promise<void>}}
  */
 export function createBacklogScreen({ client, container }) {
-  const state = {
-    filters: defaultFilters(),
-    tasks: [],
-    cursor: null,
-    hasMore: false,
-    loading: false,
-    error: null,
-    selected: null,
-    busy: false,
-    cardError: null,
+  const state = initialState();
+  const ctx = {
+    client,
+    state,
+    render: () => render(),
   };
 
-  async function load({ reset }) {
-    state.loading = true;
-    state.error = null;
-    if (reset) {
-      state.cursor = null;
-    }
-    render();
-    try {
-      const query = { ...buildQuery(state.filters), limit: PAGE_LIMIT };
-      if (state.cursor) {
-        query.cursor = state.cursor;
-      }
-      const page = await client.get('/tasks', { query });
-      const tasks = page?.tasks ?? [];
-      state.tasks = reset ? tasks : [...state.tasks, ...tasks];
-      state.hasMore = Boolean(page?.hasMore);
-      state.cursor = page?.cursor ?? (tasks.length ? tasks[tasks.length - 1].id : null);
-    } catch (error) {
-      state.error = error;
-      if (reset) {
-        state.tasks = [];
-        state.hasMore = false;
-      }
-    } finally {
-      state.loading = false;
+  const handlers = {
+    onOpen: (opened) => {
+      state.selected = opened;
+      state.cardError = null;
       render();
-    }
-  }
-
-  async function changeStatus(status) {
-    const task = state.selected;
-    if (!task || state.busy) {
-      return;
-    }
-    state.busy = true;
-    state.cardError = null;
-    render();
-    try {
-      const updated = await client.patch(`/tasks/${task.id}/status`, { status });
-      state.selected = updated;
-      await load({ reset: true });
-    } catch (error) {
-      state.cardError = error;
-    } finally {
-      state.busy = false;
-      render();
-    }
-  }
-
-  async function removeSelected() {
-    const task = state.selected;
-    if (!task || state.busy) {
-      return;
-    }
-    const confirmed = await confirmAction({
-      title: 'Удалить задачу?',
-      text: `«${task.title ?? ''}» исчезнет из списка и из календаря. Действие необратимо.`,
-      confirmLabel: 'Удалить',
-    });
-    if (!confirmed) {
-      return;
-    }
-    state.busy = true;
-    state.cardError = null;
-    render();
-    try {
-      await client.del(`/tasks/${task.id}`);
+    },
+    onMore: () => loadPage(ctx, { reset: false }),
+    onRetry: () => loadPage(ctx, { reset: true }),
+    onRefresh: () => loadPage(ctx, { reset: true }),
+    onBack: () => {
       state.selected = null;
-      await load({ reset: true });
-    } catch (error) {
-      state.cardError = error;
-    } finally {
-      state.busy = false;
+      state.cardError = null;
       render();
-    }
-  }
-
-  function renderList() {
-    if (state.loading && state.tasks.length === 0) {
-      return loadingBlock('Загружаю задачи…');
-    }
-    if (state.error && state.tasks.length === 0) {
-      return errorBlock(state.error, { onRetry: () => load({ reset: true }) });
-    }
-    if (state.tasks.length === 0) {
-      return emptyBlock({
-        title: 'Задач нет',
-        hint: hasActiveFilters(state.filters)
-          ? 'Под фильтры ничего не подошло — сбросьте их или измените поиск.'
-          : 'Список пуст. Новые задачи появляются из бота и (следующая карта) из Mini App.',
-      });
-    }
-
-    const list = el('ul', {
-      className: 'task-list',
-      children: state.tasks.map((task) =>
-        createTaskItem(task, {
-          onOpen: (opened) => {
-            state.selected = opened;
-            state.cardError = null;
-            render();
-          },
-        }),
-      ),
-    });
-
-    const tail = [];
-    if (state.hasMore) {
-      tail.push(
-        el('button', {
-          className: 'button button-ghost',
-          text: state.loading ? 'Загружаю…' : 'Показать ещё',
-          attrs: { type: 'button', disabled: state.loading ? 'disabled' : null },
-          on: { click: () => load({ reset: false }) },
-        }),
-      );
-    } else {
-      tail.push(el('p', { className: 'state-hint', text: `Показано задач: ${state.tasks.length}` }));
-    }
-    if (state.loading) {
-      tail.unshift(loadingBlock());
-    }
-    if (state.error) {
-      tail.unshift(errorBlock(state.error, { onRetry: () => load({ reset: true }) }));
-    }
-
-    return el('div', { children: [list, el('div', { className: 'list-tail', children: tail })] });
-  }
+    },
+    onStatus: (status) => changeSelectedStatus(ctx, status),
+    onDelete: () => removeSelectedTask(ctx),
+    onFilters: (next) => {
+      state.filters = next;
+      loadPage(ctx, { reset: true });
+    },
+  };
 
   function render() {
-    const header = el('header', {
-      className: 'screen-head',
-      children: [
-        el('h2', { className: 'screen-title', text: 'Задачи' }),
-        el('div', {
-          className: 'screen-actions',
-          children: [
-            el('button', {
-              className: 'button button-ghost',
-              text: 'Обновить',
-              attrs: { type: 'button', disabled: state.loading ? 'disabled' : null },
-              on: { click: () => load({ reset: true }) },
-            }),
-          ],
-        }),
-      ],
-    });
-
     if (state.selected) {
       mount(
         container,
         el('div', {
           className: 'screen',
-          children: [
-            header,
-            createTaskCard({
-              task: state.selected,
-              onBack: () => {
-                state.selected = null;
-                state.cardError = null;
-                render();
-              },
-              onStatus: changeStatus,
-              onDelete: removeSelected,
-              busy: state.busy,
-              error: state.cardError,
-            }),
-          ],
+          children: [headerView(state, handlers), cardView(state, handlers)],
         }),
       );
       return;
     }
-
     mount(
       container,
       el('div', {
         className: 'screen',
         children: [
-          header,
-          createFilterBar({
-            value: state.filters,
-            onChange: (next) => {
-              state.filters = next;
-              load({ reset: true });
-            },
-          }),
-          renderList(),
+          headerView(state, handlers),
+          createFilterBar({ value: state.filters, onChange: handlers.onFilters }),
+          listView(state, handlers),
         ],
       }),
     );
@@ -233,11 +164,11 @@ export function createBacklogScreen({ client, container }) {
     /** Показать экран и загрузить первую страницу. */
     async mount() {
       render();
-      await load({ reset: true });
+      await loadPage(ctx, { reset: true });
     },
     /** Перезагрузить список с теми же фильтрами. */
     async reload() {
-      await load({ reset: true });
+      await loadPage(ctx, { reset: true });
     },
   };
 }
