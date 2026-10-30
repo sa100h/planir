@@ -1,0 +1,232 @@
+// Чистая логика экрана «Голос» (вынесена из конструктора — карта t_5c4354b1).
+//
+// Здесь нет DOM и нет клиента API: только решения. Каждая функция — чистая,
+// поэтому её можно покрыть юнит-тестом в Node без поддельного `document`.
+// Отрисовка — `views.js`, связывание с API — `index.js`.
+
+/** Как часто спрашиваем состояние разбора. */
+export const POLL_INTERVAL_MS = 2_000;
+
+/** Сколько раз спрашиваем, прежде чем сдаться (≈2 минуты). */
+export const POLL_ATTEMPTS = 60;
+
+/** Сколько подряд ответов `unknown` считаем «задачи разбора нет». */
+export const UNKNOWN_ATTEMPTS = 5;
+
+/**
+ * Перевести причину отказа разбора на понятный язык.
+ *
+ * Сервер отдаёт служебную цепочку («постоянный отказ обработчика: перманентная
+ * ошибка STT: провайдер вернул пустой транскрипт») — человеку она ничего не
+ * объясняет и не подсказывает, что делать дальше. Известные случаи переводим, а
+ * исходный текст остаётся на экране отдельной строкой «техническая причина».
+ *
+ * @param {string|null|undefined} reason причина из `GET /api/v1/voice/jobs/{id}`.
+ * @returns {string} фраза для человека.
+ */
+export function sttFailureText(reason) {
+  const raw = String(reason ?? '').trim();
+  if (/пуст(ой|ая|ую)\s+(транскрипт|запись)/i.test(raw)) {
+    return 'В записи не распознана речь. Проверьте микрофон и запишите задачу ещё раз — ближе к микрофону и без лишнего шума.';
+  }
+  if (/коротк|too short/i.test(raw)) {
+    return 'Запись слишком короткая. Скажите фразу целиком: «напомни позвонить маме завтра в шесть».';
+  }
+  if (/недоступ|таймаут|timeout|соединени|unavailable/i.test(raw)) {
+    return 'Сервис распознавания не ответил. Попробуйте ещё раз через минуту или отправьте голосовое боту.';
+  }
+  return 'Запись не удалось разобрать. Попробуйте ещё раз или отправьте голосовое боту.';
+}
+
+/** Расширение файла по MIME: серверу важен MIME, но имя читаемо. */
+export function extensionFor(mimeType) {
+  const map = {
+    'audio/webm': 'webm',
+    'audio/ogg': 'ogg',
+    'audio/mp4': 'm4a',
+    'audio/x-m4a': 'm4a',
+    'audio/mpeg': 'mp3',
+    'audio/wav': 'wav',
+  };
+  return map[mimeType] ?? 'webm';
+}
+
+/** Секунды в «1:05» — для секундомера записи. */
+export function clock(seconds) {
+  const safe = Math.max(0, Math.floor(Number(seconds) || 0));
+  const minutes = Math.floor(safe / 60);
+  return `${minutes}:${String(safe % 60).padStart(2, '0')}`;
+}
+
+/** Проценты уверенности распознавания: 0.91 → «91 %». */
+export function confidenceText(value) {
+  const number = Number(value);
+  if (!Number.isFinite(number)) {
+    return null;
+  }
+  const percent = number <= 1 ? number * 100 : number;
+  return `${Math.round(percent)} %`;
+}
+
+/**
+ * Строки экрана подтверждения: подпись → значение.
+ *
+ * @param {object|null} fields поля, извлечённые из записи.
+ * @param {{formatFull: Function, priorityLabel: Function}} format зависимости
+ *   форматирования (передаются снаружи, чтобы функция осталась проверяемой).
+ * @returns {Array<{label: string, value: string}>}
+ */
+export function confirmRows(fields, { formatFull, priorityLabel }) {
+  const source = fields ?? {};
+  const tags = Array.isArray(source.tags) ? source.tags : [];
+  const rows = [
+    { label: 'Заголовок', value: String(source.title ?? '—') },
+    { label: 'Срок', value: source.due_at ? formatFull(source.due_at) : 'без срока' },
+    {
+      label: 'Напомнить',
+      value: source.remind_at ? formatFull(source.remind_at) : 'по настройкам профиля',
+    },
+    { label: 'Приоритет', value: priorityLabel(source.priority ?? 1) },
+    { label: 'Теги', value: tags.length > 0 ? tags.map((tag) => `#${tag}`).join(' ') : 'нет' },
+  ];
+  const confidence = confidenceText(source.confidence);
+  if (confidence) {
+    rows.push({ label: 'Уверенность разбора', value: confidence });
+  }
+  if (source.transcript) {
+    rows.push({ label: 'Распознано', value: String(source.transcript) });
+  }
+  return rows;
+}
+
+/** Сколько попыток правки осталось по ответу `POST /confirmations/{id}/fields`. */
+export function editAttemptsLeft(result, current = null) {
+  const limit = result?.limit;
+  const attempt = result?.attempt;
+  if (!Number.isFinite(limit) || !Number.isFinite(attempt)) {
+    return current;
+  }
+  return Math.max(0, limit - attempt);
+}
+
+/** Ошибки экрана — собираются здесь, чтобы тексты не разъезжались. */
+export const voiceErrors = {
+  noJob: () => ({
+    status: 0,
+    code: 'no_job',
+    message: 'Сервер не вернул идентификатор загрузки.',
+  }),
+  notFound: () => ({
+    status: 0,
+    code: 'not_found',
+    message: 'Разбор с таким идентификатором не найден. Запишите задачу заново.',
+  }),
+  expired: () => ({
+    status: 0,
+    code: 'expired',
+    message: 'Разбор закончился, но подтверждение уже не активно (оно живёт 30 минут). Запишите задачу заново.',
+  }),
+  timeout: () => ({
+    status: 0,
+    code: 'timeout',
+    message: 'Разбор идёт дольше двух минут. Попробуйте позже или отправьте голосовое боту.',
+  }),
+  editLimit: () => ({
+    status: 409,
+    code: 'edit_limit',
+    message: 'Попытки правки исчерпаны — подтвердите задачу или отмените её.',
+  }),
+  microphone: (error) => ({
+    status: 0,
+    code: 'microphone',
+    message: 'Не удалось получить доступ к микрофону. Проверьте разрешение в настройках клиента.',
+    cause: error ?? null,
+  }),
+  stt: (reason) => ({
+    status: 0,
+    code: 'stt_failed',
+    // Человеку — понятная фраза с подсказкой, что делать; служебную цепочку
+    // сервера показываем отдельной строкой (см. `failedView`).
+    userMessage: sttFailureText(reason),
+    message: reason ? `Распознавание не удалось: ${reason}` : 'Распознавание не удалось.',
+  }),
+};
+
+/**
+ * Что делать с ответом опроса `GET /voice/jobs/{id}`.
+ *
+ * Чистое решение вместо ветвлений внутри цикла: цикл в `index.js` только
+ * применяет результат. `unknown` — задачи ещё нет (или её идентификатор не
+ * наш); ждать её две минуты бессмысленно, поэтому сдаёмся после
+ * `UNKNOWN_ATTEMPTS` подряд.
+ *
+ * @param {{status?: string|null, pendingId?: string|null, error?: string|null,
+ *   unknownStreak: number}} payload состояние разбора и текущая серия `unknown`.
+ * @returns {{kind: 'wait'|'confirm'|'failed', streak?: number, error?: object}}
+ */
+export function pollOutcome({ status = 'unknown', pendingId = null, error = null, unknownStreak = 0 }) {
+  if (status === 'done') {
+    return pendingId ? { kind: 'confirm' } : { kind: 'failed', error: voiceErrors.expired() };
+  }
+  if (status === 'failed') {
+    return { kind: 'failed', error: voiceErrors.stt(error) };
+  }
+  if (status === 'unknown') {
+    const streak = unknownStreak + 1;
+    if (streak >= UNKNOWN_ATTEMPTS) {
+      return { kind: 'failed', error: voiceErrors.notFound() };
+    }
+    return { kind: 'wait', streak };
+  }
+  return { kind: 'wait', streak: 0 };
+}
+
+/** Начальное состояние экрана (и то, к чему возвращает `reset`). */
+export function initialState() {
+  return {
+    phase: 'idle',
+    seconds: 0,
+    size: 0,
+    jobId: null,
+    jobStatus: null,
+    pendingId: null,
+    fields: null,
+    attemptsLeft: null,
+    editText: '',
+    error: null,
+    hint: null,
+    created: null,
+    busy: false,
+  };
+}
+
+/** Текст большой подсказки на экране простоя. */
+export function idleHint(maxSecs, seconds = 0) {
+  return `Нажмите «Начать запись» и назовите задачу. До ${Math.round(maxSecs / 60)} минут.`;
+}
+
+/** Пора предупреждать о приближении к пределу записи? */
+export function isNearLimit(seconds, warningAtSecs) {
+  return seconds >= warningAtSecs;
+}
+
+/** Текст хода разбора: «Загружаю запись (…)…» / «Распознаю запись…». */
+export function progressText(phase, { size = 0, jobStatus = null } = {}) {
+  if (phase === 'uploading') {
+    return `Загружаю запись (${Math.round(size / 1024)} КБ)…`;
+  }
+  if (phase === 'processing') {
+    return jobStatus === 'running' ? 'Распознаю запись…' : 'Разбор в очереди…';
+  }
+  return 'Обрабатываю…';
+}
+
+/** Подпись счётчика оставшихся попыток правки. */
+export function attemptsHint(attemptsLeft) {
+  if (attemptsLeft === null || attemptsLeft === undefined) {
+    return null;
+  }
+  return attemptsLeft > 0
+    ? `Попыток правки осталось: ${attemptsLeft}.`
+    : 'Попытки правки исчерпаны — подтвердите или отмените.';
+}
