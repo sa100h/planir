@@ -15,6 +15,10 @@
 - **Секреты в коде не логируются.** Ни `DATABASE_URL`, ни токены, ни `initData`, ни транскрипты.
 - **Один исполнитель — одна ветка.** Работа ведётся в ветке задачи; в `main` не пушить, слияние делает координатор.
 
+## Явные автоматы состояний
+
+When writing code for user, find all of the implicit state machines in the code. Make the best decision that will elevate all three: the user experience (UX), developer experience (DX), and agent experience (AX) always, without breaking anything.
+
 ## Канбан-карты и рабочие площадки
 
 - **Карты проекта заводятся только в worktree.** Борд `planner` привязан к проекту `planner` (`hermes project show planner`, primary `/home/dev/projects/planner`): карта, созданная без `--workspace`, автоматически получает worktree `<repo>/.worktrees/<ID>` и детерминированную ветку `planner/<ID>-<слаг-заголовка>` (проверено 2026-10-08: `workspace_kind=worktree`, `workspace_path=/home/dev/projects/planner/.worktrees/t_31076697`, `branch_name=planner/t_31076697-…`). Явный `--workspace scratch` выключает привязку — так не делать.
