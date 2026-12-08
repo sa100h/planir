@@ -132,7 +132,12 @@ pub async fn run_voice_job(
     let transcript = match transcribe_with_retry(&provider, &audio, &upload.mime_type).await {
         Ok(transcript) => transcript,
         Err(err) if err.is_transient() => return Err(JobError::transient(err.to_string())),
-        Err(err) => return Err(JobError::permanent(err.to_string())),
+        // Permanent STT-отказ: несёт номер HTTP-кода (например 415 — битый webm),
+        // чтобы queue::fail записал его в jobs.response_code, а не дефолтные 500.
+        Err(err) => match err.code() {
+            Some(code) => return Err(JobError::with_status(err.to_string(), code)),
+            None => return Err(JobError::permanent(err.to_string())),
+        },
     };
     if transcript.text.trim().is_empty() {
         return Err(JobError::permanent("STT вернул пустой транскрипт"));
