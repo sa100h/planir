@@ -115,3 +115,10 @@ pub fn record_calendar_sync_failure(connection_id: &str) {
     )
     .increment(1);
 }
+
+// voice: счётчик неудачных STT-обращений по HTTP-коду провайдера (для `SttFailures`-алерта).
+// `code` — числовой код ответа (415, 500, 429, …). 200/2xx не пишутся.
+pub fn record_voice_stt_failure(code: u16) {
+    let code = code.to_string();
+    metrics::counter!("planner_voice_stt_failures_total", "code" => code).increment(1);
+}
