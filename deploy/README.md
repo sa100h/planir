@@ -142,6 +142,13 @@ podman-compose up -d whisper
 just stt-live          # настоящий SttProvider (P4-T3) против сервиса стенда
 ```
 
+## CA-сертификаты в образе
+
+https-S3 и https-STT требуют CA-бандл — он ставится внутри runtime-образа
+(`apt-get install ca-certificates` в `Dockerfile`, стадия runtime), а не
+хост-монтажом. Хост-монтаж `/etc/ssl/certs/ca-certificates.crt` в юнитах
+больше не нужен и убран (P10-T2).
+
 ## Экология секретов
 
 Секреты в `compose.yaml` **не** дублируются (см. `..` `.gitignore`).
