@@ -72,23 +72,37 @@ impl SttError {
                 .unwrap_or(true),
         }
     }
+}
 
-    /// Извлечь 3-значный код ответа из строки ошибки STT. Првайдер форматирует
+/// Извлечь 3-значный код ответа из строки ошибки STT. Првайдер форматирует
     /// ошибку как «проайдер вернул {code}» — код стоит последним, 3 цифры.
     /// Возвращает `None`, если кода нет в тексте.
-    fn parse_http_code(msg: &str) -> Option<u16> {
-        let trimmed = msg.trim();
-        if trimmed.len() < 3 {
-            return None;
+    ///
+    /// Определение вынесено в свободную функцию модуля, чтобы из него не делать
+    /// приватный метод `impl SttError`.
+    pub(crate) fn parse_http_code(msg: &str) -> Option<u16> {
+        // Ищем первый 3-значный ряд цифр в строке (код из «проайдер вернул {code}»).
+        // Идём по `char_indices`, а не по byte-индексам: строка UTF-8 (кириллица),
+        // поэтому подстрока по byte-индексу может упасть из-за границы символа.
+        for (idx, ch) in msg.char_indices() {
+            if !ch.is_ascii_digit() {
+                continue;
+            }
+            // ch — цифра; проверяем 3 последовательные цифры, начиная с этого символа.
+            let mut num = String::with_capacity(3);
+            let mut scan = msg.chars().skip(idx);
+            for _ in 0..3 {
+                match scan.next() {
+                    Some(c) if c.is_ascii_digit() => num.push(c),
+                    _ => break,
+                }
+            }
+            if num.len() == 3 {
+                return num.parse().ok();
+            }
         }
-        let tail = &trimmed[trimmed.len() - 3..];
-        if tail.len() == 3 && tail.chars().all(|c| c.is_ascii_digit()) {
-            tail.parse().ok()
-        } else {
-            None
-        }
+        None
     }
-}
 
 /// Максимум попыток на одно распознавание: 1 первичная + 2 ретрая.
 pub const MAX_ATTEMPTS: u8 = 3;
