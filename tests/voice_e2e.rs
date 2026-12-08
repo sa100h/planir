@@ -1150,6 +1150,44 @@ fn confirm_callback_data_fits_telegram_limit() {
     }
 }
 
+//// Битый webm — STT отвечает `415 Unsupported Media Type`: задача становится
+/// `failed` с `response_code=415` и одной попыткой (Permanent, без ретрая).
+#[tokio::test]
+async fn voice_broken_file_returns_415_and_stops_after_one_attempt() -> Result<(), Box<dyn Error>> {
+    // Хранилище в памяти, БД живая: стенд поднимается не всегда.
+    let Some(mut stand) = Stand::start(USER_A).await else {
+        return Ok(());
+    };
+    let user_id = stand.consented_user().await;
+
+    // STT-заглушка: 415 «битый файл» (не 200).
+    let bad = stand.server.mock(|when, then| {
+        when.method(POST).path("/v1/audio/transcriptions");
+        then.status(415).json_body(
+            serde_json::json!({"error": {"message": "битый файл"}}),
+        );
+    });
+
+    let (job_id, _) = stand.accept_voice().await;
+    // `run_pipeline` разобёт задачу воркером — STT 415 → Permanent, задача
+    // не подтверждается, но строка `jobs` остаётся с кодом ответа.
+    stand.run_pipeline(stand.queued_payload(&job_id).await).await;
+
+    // jobs.response_code = 415, attempts = 1 (одна попытка, Permanent).
+    let row: (String, Option<i32>, Option<i32>) = sqlx::query_scalar(
+        "SELECT status, attempts, response_code FROM jobs WHERE id = $1"
+    )
+    .bind(job_id)
+    .fetch_one(&stand.pool)
+    .await
+    .expect("строка jobs после отказа");
+    assert_eq!(row.0, "failed", "битый файл -> failed, получено {}", row.0);
+    assert_eq!(row.1, Some(1), "одна попытка (Permanent), получено {:?}", row.1);
+    assert_eq!(row.2, Some(415), "415 записан в response_code, получено {:?}", row.2);
+    assert_eq!(bad.calls(), 1, "битый файл не ретраем: STT один раз");
+    Ok(())
+}
+
 #[test]
 fn pending_ttl_matches_requirement() {
     assert_eq!(

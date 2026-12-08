@@ -89,24 +89,21 @@ impl SttError {
 /// Определение вынесено в свободную функцию модуля, чтобы из него не делать
 /// приватный метод `impl SttError`.
 pub(crate) fn parse_http_code(msg: &str) -> Option<u16> {
-    // Ищем первый 3-значный ряд цифр в строке (код из «проайдер вернул {code}»).
-    // Идём по `char_indices`, а не по byte-индексам: строка UTF-8 (кириллица),
-    // поэтому подстрока по byte-индексу может упасть из-за границы символа.
-    for (idx, ch) in msg.char_indices() {
-        if !ch.is_ascii_digit() {
-            continue;
-        }
-        // ch — цифра; проверяем 3 последовательные цифры, начиная с этого символа.
-        let mut num = String::with_capacity(3);
-        let mut scan = msg.chars().skip(idx);
-        for _ in 0..3 {
-            match scan.next() {
-                Some(c) if c.is_ascii_digit() => num.push(c),
-                _ => break,
+    // Ищем первые 3 последовательные ASCII-цифры в строке (код из
+    // «проайдер вернул {code}»). Собираем цифры по ходу инициализации `msg.chars()`:
+    // на любой не-цифре сбрасываем текущий ряд. `msg.chars()` итерирует по `char`,
+    // поэтому кириллица (многобайтовые UTF-8-символы) не ломает сдвиг, как это делал
+    // `skip(byte_offset)` по `char_indices`.
+    let mut run: Vec<char> = Vec::with_capacity(3);
+    for ch in msg.chars() {
+        if ch.is_ascii_digit() {
+            run.push(ch);
+            if run.len() == 3 {
+                let s: String = run.iter().collect();
+                return s.parse().ok();
             }
-        }
-        if num.len() == 3 {
-            return num.parse().ok();
+        } else {
+            run.clear();
         }
     }
     None
@@ -209,11 +206,11 @@ impl VoiceTranscriber for SttProvider {
     }
 }
 
-/// Классификация HTTP-статуса провайдера: 401/403/4xx<404 — перманентные
-/// (неверный ключ, маршрут), 408/429/5xx — временные.
+/// Классификация HTTP-статуса провайдера: 401/403/4xx (415 «битый файл»,
+/// неверный MIME), 408/429/5xx — временные. 4xx, кроме 429, перманентные:
 pub(crate) fn classify_status(status: axum::http::StatusCode) -> SttError {
     let code = status.as_u16();
-    if code == 401 || code == 403 || (400..404).contains(&code) {
+    if code == 401 || code == 403 || (400..428).contains(&code) {
         SttError::Permanent(format!("провайдер вернул {code}"))
     } else {
         SttError::Transient(format!("провайдер вернул {code}"))

@@ -148,6 +148,38 @@ async fn stt_rate_limited_is_transient_three_attempts() {
     mock.assert_calls(3);
 }
 
+/// 415: битый файл, неверный MIME → Permanent, одна попытка. Код 415 должен
+/// попасть в `errors.code()` (проходит до `jobs.response_code`), а `is_success_code()`
+/// false — значит `record_stt_failure` отработает по классу client, а не 5xx.
+#[tokio::test]
+async fn stt_unsupported_media_is_permanent_single_attempt() {
+    let server = MockServer::start();
+    let mock = server.mock(|when, then| {
+        when.method(POST).path("/audio/transcriptions");
+        then.status(415).body("провайдер вернул 415");
+    });
+
+    let provider = local_provider(&server.base_url(), 60);
+    let err = transcribe_with_retry(&provider, &audio_fixture(), "audio/webm")
+        .await
+        .expect_err("415 — это ошибка");
+
+    assert!(
+        err_is(&err, "Permanent"),
+        "415 обязан быть Permanent, получено: {err:?}"
+    );
+    assert_eq!(
+        err.code(),
+        Some(415),
+        "номер HTTP-кода 415 должен извлечься из текстовой ошибки"
+    );
+    assert!(
+        !err.is_success_code(),
+        "415 — клиентская ошибка: is_success_code() обязан быть false"
+    );
+    mock.assert_calls(1);
+}
+
 /// Таймаут клиента > задержки мока: все 3 попытки — Transient.
 #[tokio::test]
 async fn stt_slow_provider_times_out_all_attempts() {
