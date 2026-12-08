@@ -15,6 +15,7 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
 
+use axum::http::StatusCode;
 use serde_json::Value;
 use sqlx::postgres::PgPool;
 
@@ -24,33 +25,64 @@ use crate::shutdown::{DRAIN_TIMEOUT, Shutdown};
 
 /// Отказ обработчика.
 ///
-/// Деление важно для очереди: [`JobError::Permanent`] не зависит от попытки,
-/// поэтому задача уходит в `failed` сразу, а [`JobError::Transient`] даёт
-/// `max_attempts` попыток с экспоненциальной задержкой.
+/// Деление важно для очереди: `Permanent` не зависит от attempts, поэтому задача
+/// уходит в `failed` сразу, а `Transient` даёт `max_attempts` attempts с
+/// экспоненциальной задержкой.
+///
+/// Поле `status` — HTTP-код,который вызвал отказ: `Some(415)` — STT вернула 415
+/// (код имеет отношение), `None` —код не имеет отношения (нет обработчика, сбой
+/// БД, истчение аренды): такой код лишь пометка в `jobs.response_code`, не факт о
+/// внешнем ответе (наружные ответы формируются роутером, не очередью).
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum JobError {
     /// Временный сбой (сеть, недоступная зависимость) — задачу повторить.
-    #[error("временный сбой обработчика: {0}")]
-    Transient(String),
-    /// Невосстановимый отказ (битые данные, нет смысла повторять) — сразу `failed`.
-    #[error("постоянный отказ обработчика: {0}")]
-    Permanent(String),
+    #[error("временный сбой обработчика: {reason}")]
+    Transient { reason: String, status: Option<u16> },
+    /// Невосставимый отказ (битые данные, нет смысла повторять) — сразу `failed`.
+    #[error("постоянный отказ обработчика: {reason}")]
+    Permanent { reason: String, status: Option<u16> },
 }
 
 impl JobError {
-    /// Временный сбой: задача получит ещё попытку.
+    /// Временный сбой: задачи получит ещё попытку.
     pub fn transient(reason: impl Into<String>) -> Self {
-        Self::Transient(reason.into())
+        Self::Transient { reason: reason.into(), status: None }
     }
 
-    /// Невосстановимый отказ: повторять не нужно.
+    /// Невосставимый отказ: повторять не нужно.
     pub fn permanent(reason: impl Into<String>) -> Self {
-        Self::Permanent(reason.into())
+        Self::Permanent { reason: reason.into(), status: None }
     }
 
-    /// Нужно ли прекращать повторы.
-    pub fn is_permanent(&self) -> bool {
-        matches!(self, Self::Permanent(_))
+    /// Отказ с HTTP-кодом,который вызвал (4xx/5xx).
+    ///
+    /// ставится, когдакод имеет отношение к отказу: например, STT вернула 415 —
+    /// задачи уходит в `failed` именно с кодом 415, а не с «внутренним». Без码 —
+    /// [`JobError::status_code`] возвращает `500 Internal Error`.
+    pub fn with_status(reason: impl Into<String>, status: StatusCode) -> Self {
+        Self::with_status_code(reason, status.as_u16())
+    }
+
+    /// Отказ с кодом как `u16` (либо `None`, если码 не имеет отношения).
+    pub fn with_status_code(reason: impl Into<String>, status_code: Option<u16>) -> Self {
+        Self::Permanent { reason: reason.into(), status: status_code }
+    }
+
+    /// Код ответа,который вызвал отказ (либо `500`, если码 не имеет отношения).
+    ///
+    /// если码 задали — он и возвращается; иначе — дефолт `500 Internal Error`
+    /// (отказ не про внешний HTTP-ответ).
+    pub fn status_code(&self) -> StatusCode {
+        match self.status {
+            Some(code) => StatusCode::from_u16(code).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR),
+            None => StatusCode::INTERNAL_SERVER_ERROR,
+        }
+    }
+
+    /// Код ответа как `u16` (`None`, если码 не задавался). Читается
+    /// [`JobError::status_code`]: безкод — дефолт `500`.
+    pub fn status_code_u16(&self) -> Option<u16> {
+        self.status
     }
 }
 
