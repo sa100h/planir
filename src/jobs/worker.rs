@@ -15,7 +15,6 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
 
-use axum::http::StatusCode;
 use serde_json::Value;
 use sqlx::postgres::PgPool;
 
@@ -36,42 +35,79 @@ use crate::shutdown::{DRAIN_TIMEOUT, Shutdown};
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum JobError {
     /// Временный сбой (сеть, недоступная зависимость) — задачу повторить.
-    #[error("временный сбой обработчика: {0}")]
-    Transient(String),
+    ///
+    /// `status` — HTTP-код отказа (для `Transient` обычно `None`): задачу
+    /// повторяют, код в `jobs.response_code` лишь помечает строку.
+    Transient { reason: String, status: u16 },
     /// Невосставимый отказ (битые данные, нет смысла повторять) — сразу `failed`.
-    #[error("постоянный отказ обработчика: {0}")]
-    Permanent(String),
+    ///
+    /// `status` — тот самый код: например, STT вернула `415` → задача уходит
+    /// `failed` именно с `response_code = 415`.
+    Permanent { reason: String, status: u16 },
+}
+
+impl std::fmt::Display for JobError {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        match self {
+            Self::Transient { reason, .. } | Self::Permanent { reason, .. } => {
+                write!(f, "{reason}")
+            }
+        }
+    }
 }
 
 impl JobError {
     /// Отказ, который не зависит от attempts — задача уходит в `failed` сразу,
     /// а `Transient` даёт `max_attempts` attempts с экспоненциальной задержкой.
     pub fn is_permanent(&self) -> bool {
-        matches!(self, Self::Permanent(..))
+        matches!(self, Self::Permanent { .. })
     }
 
     /// Временный сбой: задачу получает ещё попытку.
     pub fn transient(reason: impl Into<String>) -> Self {
-        Self::Transient(reason.into())
+        Self::Transient {
+            reason: reason.into(),
+            status: 500,
+        }
     }
 
     /// Невосставимый отказ: повторять не нужно.
     pub fn permanent(reason: impl Into<String>) -> Self {
-        Self::Permanent(reason.into())
+        Self::Permanent {
+            reason: reason.into(),
+            status: 500,
+        }
     }
 
-    /// Код ответа, который вызвал отказ (либо `500`, если код не имеет отношения).
-    ///
-    /// если код задали — он и возвращается; иначе — дефолт `500 Internal Error`
-    /// (отказ не про внешний HTTP-ответ).
-    pub fn status_code(&self) -> StatusCode {
-        StatusCode::INTERNAL_SERVER_ERROR
+    /// Отказ с HTTP-кодом, который вызвал (4xx/5xx) — например `415` для битого webm:
+    /// задача уходит `failed` именно с этим кодом, а не с «внутренним» (500).
+    pub fn with_status(reason: impl Into<String>, status: u16) -> Self {
+        Self::Permanent {
+            reason: reason.into(),
+            status,
+        }
     }
 
-    /// Код ответа как `u16` (`None`, если код не задавался). Читается
-    /// [`JobError::status_code`]: без кода — дефолт `500`.
-    pub fn status_code_u16(&self) -> Option<u16> {
-        None
+    /// Код ответа (внутренний `500`, если код не задали).
+    pub fn status_code(&self) -> axum::http::StatusCode {
+        axum::http::StatusCode::from_u16(self.code_u16())
+            .unwrap_or(axum::http::StatusCode::INTERNAL_SERVER_ERROR)
+    }
+
+    /// Код ответа как `u16` (`None`, если не задали — дефолт `500`). Читается
+    /// [`JobError::status_code`].
+    pub fn status_code_u16(&self) -> Option<i32> {
+        // Дефолт — 500 (внутренний сбой, не внешний HTTP-ответ): в jobs.response_code
+        // он не пишется, поэтому None. Реальный код STT (4xx/5xx) — записывается.
+        let code = self.code_u16();
+        if code == 500 { None } else { Some(code as i32) }
+    }
+
+    /// Внутренний код (`500` по умолчанию).
+    fn code_u16(&self) -> u16 {
+        match self {
+            Self::Transient { status, .. } | Self::Permanent { status, .. } => *status,
+        }
     }
 }
 /// Будущее работы обработчика.
@@ -267,7 +303,7 @@ async fn process(
     let Some(handler) = handlers.get(&job.kind) else {
         let reason = ["нет обработчика для kind=", job.kind.as_str()].concat();
         tracing::warn!(job_id = job.id, kind = %job.kind, "jobs: обработчик не зарегистрирован");
-        queue::fail(pool, job.id, &reason, true).await?;
+        queue::fail(pool, job.id, &reason, true, None).await?;
         return Ok(());
     };
 
@@ -295,8 +331,14 @@ async fn process(
                 error = %err,
                 "jobs: задача не выполнена"
             );
-            queue::fail(pool, job.id, &err.to_string(), permanent, err.status_code_u16())
-                .await?;
+            queue::fail(
+                pool,
+                job.id,
+                &err.to_string(),
+                permanent,
+                err.status_code_u16(),
+            )
+            .await?;
         }
     }
 

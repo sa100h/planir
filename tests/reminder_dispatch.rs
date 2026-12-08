@@ -490,7 +490,7 @@ async fn отказ_bot_api_уходит_в_ретраи() -> Result<(), Box<dyn
         .await
         .expect_err("отказ отправки должен быть ошибкой обработчика");
     assert!(
-        matches!(err, JobError::Transient(_)),
+        matches!(err, JobError::Transient { .. }),
         "отказ Bot API должен быть временным (ретрай), получено {err:?}"
     );
     assert_eq!(bot.hits(), 1, "попытка отправки была");

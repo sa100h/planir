@@ -115,3 +115,12 @@ pub fn record_calendar_sync_failure(connection_id: &str) {
     )
     .increment(1);
 }
+
+// STT: счётчик неудач распознавания (для `SttFailures`). Ошибка STT — это либо 4xx
+// (битый файл, неверный MIME → Permanent, одна попытка), либо 429/5xx (Transient,
+// истертое число попыток). Метка `code` ограничена: 4xx/5xx — 2 класса, кардинальность не рвёт.
+pub fn record_stt_failure(is_server_error: bool) {
+    let bucket = if is_server_error { "server" } else { "client" };
+    metrics::counter!("planner_stt_failures_total", "code" => bucket.to_string())
+        .increment(1);
+}

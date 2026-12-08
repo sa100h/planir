@@ -488,7 +488,7 @@ async fn fail_under_max_attempts_schedules_retry_with_backoff() -> Result<(), Bo
     .await?;
 
     let before = Utc::now();
-    let status = queue::fail(&pool, id, "сеть недоступна", false)
+    let status = queue::fail(&pool, id, "сеть недоступна", false, None)
         .await?
         .expect("строка есть");
     assert_eq!(
@@ -533,7 +533,7 @@ async fn fail_at_max_attempts_marks_failed() -> Result<(), Box<dyn Error>> {
         .execute(&pool)
         .await?;
 
-    let status = queue::fail(&pool, id, "исчерпано", false)
+    let status = queue::fail(&pool, id, "исчерпано", false, None)
         .await?
         .expect("строка есть");
     assert_eq!(status, JobStatus::Failed);

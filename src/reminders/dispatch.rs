@@ -155,7 +155,12 @@ impl ReminderDispatchHandler {
         let task = match tasks_repo::get(&self.pool, user_id, task_id).await {
             Ok(Some(task)) => task,
             Ok(None) => return Ok(self.skip(task_id, SkipReason::Deleted)),
-            Err(err) => return Err(JobError::Transient(err.to_string())),
+            Err(err) => {
+                return Err(JobError::Transient {
+                    reason: err.to_string(),
+                    status: 500,
+                });
+            }
         };
 
         // (2) Завершённая/отменённая задача не напоминает.
@@ -168,19 +173,29 @@ impl ReminderDispatchHandler {
             .bind(user_id)
             .fetch_optional(&self.pool)
             .await
-            .map_err(|err| JobError::Transient(err.to_string()))?;
+            .map_err(|err| JobError::Transient {
+                reason: err.to_string(),
+                status: 500,
+            })?;
         let Some(profile) = profile else {
             return Ok(self.skip(task_id, SkipReason::Deleted));
         };
-        let notify_enabled: bool = profile
-            .try_get("notify_enabled")
-            .map_err(|err| JobError::Permanent(err.to_string()))?;
+        let notify_enabled: bool =
+            profile
+                .try_get("notify_enabled")
+                .map_err(|err| JobError::Permanent {
+                    reason: err.to_string(),
+                    status: 500,
+                })?;
         if !notify_enabled {
             return Ok(self.skip(task_id, SkipReason::NotificationsOff));
         }
         let tg_user_id: i64 = profile
             .try_get("tg_user_id")
-            .map_err(|err| JobError::Permanent(err.to_string()))?;
+            .map_err(|err| JobError::Permanent {
+                reason: err.to_string(),
+                status: 500,
+            })?;
 
         // (4) Разброс отправки: пачка одного срока не бьёт залпом.
         if !self.jitter.is_zero() {
@@ -208,8 +223,14 @@ impl ReminderDispatchHandler {
             }
             // Остановка: строку не теряем — она вернётся в очередь и уйдёт после
             // перезапуска (попытка спишется, но `max_attempts` рассчитан на это).
-            Ok(crate::bot::send::SendOutcome::Stopped) => Err(JobError::Transient("остановка: отправка не взята".to_owned())),
-            Err(err) => Err(JobError::Transient(err.to_string())),
+            Ok(crate::bot::send::SendOutcome::Stopped) => Err(JobError::Transient {
+                reason: "остановка: отправка не взята".to_owned(),
+                status: 429,
+            }),
+            Err(err) => Err(JobError::Transient {
+                reason: err.to_string(),
+                status: 500,
+            }),
         }
     }
 
@@ -244,8 +265,14 @@ fn field_uuid(payload: &Value, field: &str) -> Result<Uuid, JobError> {
     let raw = payload
         .get(field)
         .and_then(Value::as_str)
-        .ok_or_else(|| JobError::Permanent(format!("в нагрузке нет поля {field}")))?;
-    Uuid::parse_str(raw).map_err(|err| JobError::Permanent(format!("{field}: {err}")))
+        .ok_or_else(|| JobError::Permanent {
+            reason: format!("в нагрузке нет поля {field}"),
+            status: 422,
+        })?;
+    Uuid::parse_str(raw).map_err(|err| JobError::Permanent {
+        reason: format!("{field}: {err}"),
+        status: 422,
+    })
 }
 
 /// Сколько напоминаний ждёт отправки прямо сейчас.

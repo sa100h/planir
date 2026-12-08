@@ -54,6 +54,40 @@ impl SttError {
     pub fn is_transient(&self) -> bool {
         matches!(self, Self::Transient(_))
     }
+
+    /// `true`, если STT-ошибка — серверная (5xx): для метрики `stt_failures{code="server"}`.
+    /// Клиентская (4xx, например 415 «битый файл») — `false` (`code="client"`).
+    ///
+    /// Код ответа уже записан провайдером в текст ошибки
+    /// («провайдер вернул {code}»), поэтому извлекаем его оттуда; если кода нет
+    /// («нет попыток» / «без ключа») — считаем серверной (дефолт 5xx).
+    pub fn is_success_code(&self) -> bool {
+        // Код ответа выносится из строки «провайдер вернул {code}» — это единственный
+        // случай, где в тексте есть реальный HTTP-код (3 цифры в конце). Все остальные
+        // сообщения («таймаут > 30 с», «без ключа», «нет попыток») кода не несут —
+        // считаем серверными (дефолт 5xx).
+        match self {
+            Self::Transient(msg) | Self::Permanent(msg) => parse_http_code(msg)
+                .map(|code| code >= 500)
+                .unwrap_or(true),
+        }
+    }
+
+    /// Извлечь 3-значный код ответа из строки ошибки STT. Првайдер форматирует
+    /// ошибку как «проайдер вернул {code}» — код стоит последним, 3 цифры.
+    /// Возвращает `None`, если кода нет в тексте.
+    fn parse_http_code(msg: &str) -> Option<u16> {
+        let trimmed = msg.trim();
+        if trimmed.len() < 3 {
+            return None;
+        }
+        let tail = &trimmed[trimmed.len() - 3..];
+        if tail.len() == 3 && tail.chars().all(|c| c.is_ascii_digit()) {
+            tail.parse().ok()
+        } else {
+            None
+        }
+    }
 }
 
 /// Максимум попыток на одно распознавание: 1 первичная + 2 ретрая.
@@ -231,5 +265,10 @@ pub async fn transcribe_with_retry<T: VoiceTranscriber>(
         }
     }
 
-    Err(last_err.unwrap_or_else(|| SttError::Transient("нет попыток".to_owned())))
+    let err = last_err.unwrap_or_else(|| SttError::Transient("нет попыток".to_owned()));
+    // Ошибка STT долетела: один инкремент `stt_failures` на задачу (не на попытку —
+    // кардинальность метки `code` ограничена классами, а не попытками). Permanent (4xx,
+    // например 415) и Transient-истощение (429/5xx) учитываются одинаково.
+    crate::metrics::record_stt_failure(err.is_success_code());
+    Err(err)
 }
