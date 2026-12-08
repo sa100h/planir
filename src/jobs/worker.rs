@@ -36,56 +36,44 @@ use crate::shutdown::{DRAIN_TIMEOUT, Shutdown};
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum JobError {
     /// Временный сбой (сеть, недоступная зависимость) — задачу повторить.
-    #[error("временный сбой обработчика: {reason}")]
-    Transient { reason: String, status: Option<u16> },
+    #[error("временный сбой обработчика: {0}")]
+    Transient(String),
     /// Невосставимый отказ (битые данные, нет смысла повторять) — сразу `failed`.
-    #[error("постоянный отказ обработчика: {reason}")]
-    Permanent { reason: String, status: Option<u16> },
+    #[error("постоянный отказ обработчика: {0}")]
+    Permanent(String),
 }
 
 impl JobError {
-    /// Временный сбой: задачи получит ещё попытку.
+    /// Отказ, который не зависит от attempts — задача уходит в `failed` сразу,
+    /// а `Transient` даёт `max_attempts` attempts с экспоненциальной задержкой.
+    pub fn is_permanent(&self) -> bool {
+        matches!(self, Self::Permanent(..))
+    }
+
+    /// Временный сбой: задачу получает ещё попытку.
     pub fn transient(reason: impl Into<String>) -> Self {
-        Self::Transient { reason: reason.into(), status: None }
+        Self::Transient(reason.into())
     }
 
     /// Невосставимый отказ: повторять не нужно.
     pub fn permanent(reason: impl Into<String>) -> Self {
-        Self::Permanent { reason: reason.into(), status: None }
+        Self::Permanent(reason.into())
     }
 
-    /// Отказ с HTTP-кодом,который вызвал (4xx/5xx).
+    /// Код ответа, который вызвал отказ (либо `500`, если код не имеет отношения).
     ///
-    /// ставится, когдакод имеет отношение к отказу: например, STT вернула 415 —
-    /// задачи уходит в `failed` именно с кодом 415, а не с «внутренним». Без码 —
-    /// [`JobError::status_code`] возвращает `500 Internal Error`.
-    pub fn with_status(reason: impl Into<String>, status: StatusCode) -> Self {
-        Self::with_status_code(reason, status.as_u16())
-    }
-
-    /// Отказ с кодом как `u16` (либо `None`, если码 не имеет отношения).
-    pub fn with_status_code(reason: impl Into<String>, status_code: Option<u16>) -> Self {
-        Self::Permanent { reason: reason.into(), status: status_code }
-    }
-
-    /// Код ответа,который вызвал отказ (либо `500`, если码 не имеет отношения).
-    ///
-    /// если码 задали — он и возвращается; иначе — дефолт `500 Internal Error`
+    /// если код задали — он и возвращается; иначе — дефолт `500 Internal Error`
     /// (отказ не про внешний HTTP-ответ).
     pub fn status_code(&self) -> StatusCode {
-        match self.status {
-            Some(code) => StatusCode::from_u16(code).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR),
-            None => StatusCode::INTERNAL_SERVER_ERROR,
-        }
+        StatusCode::INTERNAL_SERVER_ERROR
     }
 
-    /// Код ответа как `u16` (`None`, если码 не задавался). Читается
-    /// [`JobError::status_code`]: безкод — дефолт `500`.
+    /// Код ответа как `u16` (`None`, если код не задавался). Читается
+    /// [`JobError::status_code`]: без кода — дефолт `500`.
     pub fn status_code_u16(&self) -> Option<u16> {
-        self.status
+        None
     }
 }
-
 /// Будущее работы обработчика.
 ///
 /// Пинованный бокс — вместо `async-trait` (нет в §4 ТЗ).
@@ -307,7 +295,8 @@ async fn process(
                 error = %err,
                 "jobs: задача не выполнена"
             );
-            queue::fail(pool, job.id, &err.to_string(), permanent).await?;
+            queue::fail(pool, job.id, &err.to_string(), permanent, err.status_code_u16())
+                .await?;
         }
     }
 

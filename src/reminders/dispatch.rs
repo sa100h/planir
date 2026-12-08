@@ -208,9 +208,7 @@ impl ReminderDispatchHandler {
             }
             // Остановка: строку не теряем — она вернётся в очередь и уйдёт после
             // перезапуска (попытка спишется, но `max_attempts` рассчитан на это).
-            Ok(crate::bot::send::SendOutcome::Stopped) => Err(JobError::Transient(
-                "остановка: отправка не взята".to_owned(),
-            )),
+            Ok(crate::bot::send::SendOutcome::Stopped) => Err(JobError::Transient("остановка: отправка не взята".to_owned())),
             Err(err) => Err(JobError::Transient(err.to_string())),
         }
     }

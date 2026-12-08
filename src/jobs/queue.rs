@@ -231,6 +231,7 @@ pub async fn fail(
     id: i64,
     error: &str,
     permanent: bool,
+    response_code: Option<i32>,
 ) -> Result<Option<JobStatus>, AppError> {
     // Задержку считаем в Rust (единственный источник правила), поэтому сначала
     // читаем `attempts`. Гонки нет: `fail` зовёт только владелец аренды строки.
@@ -249,7 +250,8 @@ pub async fn fail(
                                      THEN scheduled_at \
                                      ELSE now() + make_interval(secs => $3::double precision) END, \
                  lease_until = NULL, \
-                 last_error = $4 \
+                 last_error = $4, \
+                 response_code = $5 \
                WHERE id = $1 \
                RETURNING status";
     let raw = sqlx::query_scalar::<_, String>(sql)
@@ -257,6 +259,7 @@ pub async fn fail(
         .bind(permanent)
         .bind(backoff_seconds(attempts))
         .bind(error)
+        .bind(response_code)
         .fetch_optional(pool)
         .await?;
 
