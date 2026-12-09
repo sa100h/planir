@@ -153,11 +153,12 @@ impl VoiceTranscriber for SttProvider {
     }
 }
 
-/// Классификация HTTP-статуса провайдера: 401/403/4xx<404 — перманентные
-/// (неверный ключ, маршрут), 408/429/5xx — временные.
+/// Классификация HTTP-статуса провайдера: все 4xx кроме 408 и 429 — перманентные
+/// (неверный ключ, маршрут, недопустимый MIME, и прочее — повтор не поможет);
+/// 5xx/408/429 — временные (сервер перегружен, rate-limit, таймаут — повтор может помочь).
 pub(crate) fn classify_status(status: axum::http::StatusCode) -> SttError {
     let code = status.as_u16();
-    if code == 401 || code == 403 || (400..404).contains(&code) {
+    if (400..500).contains(&code) && code != 408 && code != 429 {
         SttError::Permanent(format!("провайдер вернул {code}"))
     } else {
         SttError::Transient(format!("провайдер вернул {code}"))
@@ -212,6 +213,8 @@ pub async fn transcribe_with_retry<T: VoiceTranscriber>(
                 let transient = err.is_transient();
                 tracing::warn!(
                     audio_bytes = audio.len(),
+                    mime_type = mime,
+                    size_bytes = audio.len(),
                     provider = provider_name,
                     attempts = attempt + 1,
                     kind = if transient { "transient" } else { "permanent" },

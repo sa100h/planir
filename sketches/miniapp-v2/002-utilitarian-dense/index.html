@@ -1,0 +1,304 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Планир TMA — Вариант 2: Utilitarian Dense</title>
+<style>
+  :root {
+    --bg: #0f1318;
+    --surface: #171d24;
+    --surface-2: #1f2730;
+    --text: #e6edf3;
+    --hint: #7d8590;
+    --border: rgba(255,255,255,0.1);
+    --p0-bg: #3d181c; --p0-bd: #f85149; --p0-tx: #ffa198;
+    --p1-bg: #382610; --p1-bd: #d29922; --p1-tx: #f2cc60;
+    --p2-bg: #132842; --p2-bd: #388bfd; --p2-tx: #79c0ff;
+    --p3-bg: #1f262e; --p3-bd: #6e7681; --p3-tx: #b1bac4;
+  }
+  body.theme-light {
+    --bg: #f6f8fa;
+    --surface: #ffffff;
+    --surface-2: #eaeef2;
+    --text: #1f2328;
+    --hint: #656d76;
+    --border: rgba(31,35,40,0.12);
+    --p0-bg: #ffebe9; --p0-bd: #cf222e; --p0-tx: #82071e;
+    --p1-bg: #fff8c5; --p1-bd: #bf8700; --p1-tx: #6e4500;
+    --p2-bg: #ddf4ff; --p2-bd: #0969da; --p2-tx: #0550ae;
+    --p3-bg: #eaeef2; --p3-bd: #6e7781; --p3-tx: #424a53;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    background: #090c10;
+    color: var(--text);
+    display: flex;
+    justify-content: center;
+    padding: 16px 8px;
+    min-height: 100vh;
+  }
+  .phone {
+    width: 390px;
+    height: 844px;
+    background: var(--bg);
+    border-radius: 36px;
+    border: 6px solid #262c36;
+    overflow: hidden;
+    display: flex;
+    flex-direction: column;
+    position: relative;
+    box-shadow: 0 24px 60px rgba(0,0,0,0.55);
+  }
+  .topbar {
+    padding: 12px 14px 10px;
+    background: var(--surface);
+    border-bottom: 1px solid var(--border);
+    flex-shrink: 0;
+  }
+  .topbar-head {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    margin-bottom: 10px;
+  }
+  .topbar-head h1 { font-size: 16px; font-weight: 700; letter-spacing: -0.01em; }
+  .topbar-head span { font-size: 12px; color: var(--hint); font-family: ui-monospace, monospace; }
+
+  .urgency-grid {
+    display: grid;
+    grid-template-columns: repeat(5, 1fr);
+    gap: 5px;
+  }
+  .u-tab {
+    border: 1px solid var(--border);
+    background: var(--surface-2);
+    color: var(--text);
+    border-radius: 8px;
+    padding: 6px 4px;
+    font-size: 11px;
+    font-weight: 600;
+    cursor: pointer;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 2px;
+  }
+  .u-tab .cnt { font-size: 10px; opacity: 0.75; font-family: ui-monospace, monospace; }
+  .u-tab.active[data-p="all"] { background: #388bfd; color: #fff; border-color: transparent; }
+  .u-tab.active[data-p="0"] { background: var(--p0-bg); border-color: var(--p0-bd); color: var(--p0-tx); }
+  .u-tab.active[data-p="1"] { background: var(--p1-bg); border-color: var(--p1-bd); color: var(--p1-tx); }
+  .u-tab.active[data-p="2"] { background: var(--p2-bg); border-color: var(--p2-bd); color: var(--p2-tx); }
+  .u-tab.active[data-p="3"] { background: var(--p3-bg); border-color: var(--p3-bd); color: var(--p3-tx); }
+
+  .task-list {
+    flex: 1;
+    overflow-y: auto;
+    padding: 10px 12px 84px;
+    display: flex;
+    flex-direction: column;
+    gap: 7px;
+  }
+  .task-btn {
+    width: 100%;
+    text-align: left;
+    border-radius: 10px;
+    padding: 10px 12px;
+    border: 1px solid transparent;
+    cursor: pointer;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    transition: opacity .15s, transform .1s;
+  }
+  .task-btn:active { transform: scale(0.99); }
+  .task-btn[data-p="0"] { background: var(--p0-bg); border-color: var(--p0-bd); color: var(--p0-tx); }
+  .task-btn[data-p="1"] { background: var(--p1-bg); border-color: var(--p1-bd); color: var(--p1-tx); }
+  .task-btn[data-p="2"] { background: var(--p2-bg); border-color: var(--p2-bd); color: var(--p2-tx); }
+  .task-btn[data-p="3"] { background: var(--p3-bg); border-color: var(--p3-bd); color: var(--p3-tx); }
+  .task-btn.done { opacity: 0.45; }
+  .task-btn.done .t-name { text-decoration: line-through; }
+
+  .t-left { min-width: 0; flex: 1; }
+  .t-name { font-size: 14px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .t-sub { font-size: 11px; opacity: 0.85; margin-top: 2px; font-family: ui-monospace, monospace; }
+  .t-code {
+    font-size: 11px;
+    font-weight: 700;
+    padding: 3px 7px;
+    border-radius: 6px;
+    background: rgba(0,0,0,0.22);
+    flex-shrink: 0;
+  }
+  body.theme-light .t-code { background: rgba(255,255,255,0.65); }
+
+  /* Bottom dock bar */
+  .bottom-dock {
+    position: absolute;
+    left: 0; right: 0; bottom: 0;
+    height: 68px;
+    padding: 10px 14px 14px;
+    background: var(--surface);
+    border-top: 1px solid var(--border);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    z-index: 20;
+  }
+  .dock-menu {
+    height: 42px;
+    padding: 0 14px;
+    border-radius: 10px;
+    border: 1px solid var(--border);
+    background: var(--surface-2);
+    color: var(--text);
+    font-size: 13px;
+    font-weight: 600;
+    cursor: pointer;
+    display: flex;
+    align-items: center;
+    gap: 7px;
+  }
+  .dock-rec {
+    height: 42px;
+    padding: 0 16px;
+    border-radius: 10px;
+    border: none;
+    background: #238636;
+    color: #fff;
+    font-size: 13px;
+    font-weight: 600;
+    cursor: pointer;
+    display: flex;
+    align-items: center;
+    gap: 7px;
+  }
+  .dock-rec.recording { background: #da3633; }
+
+  /* Left-anchored popover menu */
+  .popover {
+    position: absolute;
+    left: 14px;
+    bottom: 76px;
+    width: 280px;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 14px;
+    padding: 10px;
+    box-shadow: 0 16px 40px rgba(0,0,0,0.5);
+    display: none;
+    flex-direction: column;
+    gap: 6px;
+    z-index: 30;
+  }
+  .popover.open { display: flex; }
+  .pop-row {
+    padding: 10px 12px;
+    border-radius: 9px;
+    background: var(--surface-2);
+    border: 1px solid var(--border);
+    color: var(--text);
+    font-size: 13px;
+    font-weight: 600;
+    cursor: pointer;
+    text-align: left;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+  }
+  .pop-sub { font-size: 11px; color: var(--hint); font-weight: 400; }
+</style>
+</head>
+<body>
+<div class="phone">
+  <div class="topbar">
+    <div class="topbar-head">
+      <h1>Планир · Backlog</h1>
+      <span>Вариант 2 · Dense</span>
+    </div>
+    <div class="urgency-grid" id="filterGrid">
+      <button class="u-tab active" data-p="all"><span>Все</span><span class="cnt">6</span></button>
+      <button class="u-tab" data-p="0"><span>P0 🔥</span><span class="cnt">2</span></button>
+      <button class="u-tab" data-p="1"><span>P1 ⚡</span><span class="cnt">2</span></button>
+      <button class="u-tab" data-p="2"><span>P2 🔵</span><span class="cnt">1</span></button>
+      <button class="u-tab" data-p="3"><span>P3 ⚪</span><span class="cnt">1</span></button>
+    </div>
+  </div>
+
+  <div class="task-list" id="taskList"></div>
+
+  <div class="popover" id="menuPopover">
+    <button class="pop-row" onclick="toggleTheme()">
+      <div>а) Вид и тема<div class="pop-sub" id="themeSub">Сейчас: Тёмная</div></div>
+      <span>◐</span>
+    </button>
+    <button class="pop-row" onclick="alert('Открыто: б) Настройки профиля')">
+      <div>б) Настройки профиля<div class="pop-sub">Уведомления, сдвиг, 152-ФЗ</div></div>
+      <span>→</span>
+    </button>
+    <button class="pop-row" onclick="alert('Открыто: в) Настройки почты')">
+      <div>в) Настройки почты<div class="pop-sub">iCloud CalDAV · SMTP</div></div>
+      <span>→</span>
+    </button>
+  </div>
+
+  <div class="bottom-dock">
+    <button class="dock-menu" onclick="toggleMenu()">☰ Меню</button>
+    <button class="dock-rec" id="recBtn" onclick="toggleRec()">🎙 Аудио-задача</button>
+  </div>
+</div>
+
+<script>
+const TASKS = [
+  { id: 1, p: 0, title: 'Согласовать релиз Mini App с командой', due: '14:00 сегодня · #работа', done: false },
+  { id: 2, p: 0, title: 'Оплатить хостинг и продлить домен', due: '18:00 сегодня · #инфра', done: false },
+  { id: 3, p: 1, title: 'Подготовить ТЗ по голосовому вводу', due: '11:00 завтра · #продукт', done: false },
+  { id: 4, p: 1, title: 'Проверить синхронизацию почты', due: '16:00 Чт · #почта', done: false },
+  { id: 5, p: 2, title: 'Разобрать старые заметки в бэклоге', due: 'На неделе · #бэклог', done: false },
+  { id: 6, p: 3, title: 'Подобрать иконки для тёмной темы', due: 'Без срока · #дизайн', done: true },
+];
+let activeP = 'all';
+let recording = false;
+
+function render() {
+  const list = document.getElementById('taskList');
+  const items = TASKS.filter(t => activeP === 'all' || String(t.p) === activeP);
+  list.innerHTML = items.map(t => `
+    <button class="task-btn ${t.done ? 'done' : ''}" data-p="${t.p}" onclick="toggleDone(${t.id})">
+      <div class="t-left">
+        <div class="t-name">${t.done ? '✓ ' : ''}${t.title}</div>
+        <div class="t-sub">${t.due}</div>
+      </div>
+      <span class="t-code">P${t.p}</span>
+    </button>
+  `).join('');
+}
+function toggleDone(id) {
+  const t = TASKS.find(x => x.id === id);
+  if (t) t.done = !t.done;
+  render();
+}
+document.getElementById('filterGrid').addEventListener('click', e => {
+  const btn = e.target.closest('.u-tab');
+  if (!btn) return;
+  activeP = btn.dataset.p;
+  document.querySelectorAll('.u-tab').forEach(b => b.classList.toggle('active', b === btn));
+  render();
+});
+function toggleMenu() { document.getElementById('menuPopover').classList.toggle('open'); }
+function toggleTheme() {
+  const light = document.body.classList.toggle('theme-light');
+  document.getElementById('themeSub').textContent = 'Сейчас: ' + (light ? 'Светлая' : 'Тёмная');
+}
+function toggleRec() {
+  recording = !recording;
+  const btn = document.getElementById('recBtn');
+  btn.classList.toggle('recording', recording);
+  btn.textContent = recording ? '⏹ Стоп (0:03)' : '🎙 Аудио-задача';
+}
+render();
+</script>
+</body>
+</html>
