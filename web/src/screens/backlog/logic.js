@@ -3,7 +3,7 @@
 // Решения без DOM и без клиента: как собрать запрос страницы, как склеить
 // страницы, что показать вместо списка. Проверяется юнит-тестами в Node.
 
-import { buildQuery, defaultFilters, hasActiveFilters } from '../../components/filters.js';
+import { buildQuery, defaultFilters, hasActiveFilters, filterTasks } from '../../components/filters.js';
 
 /** Размер страницы списка задач. */
 export const PAGE_LIMIT = 50;
@@ -12,6 +12,7 @@ export const PAGE_LIMIT = 50;
 export function initialState() {
   return {
     filters: defaultFilters(),
+    searchOpen: false,
     tasks: [],
     cursor: null,
     hasMore: false,
@@ -72,26 +73,74 @@ export function applyLoadError(current, error, reset) {
  * @returns {'loading'|'error'|'empty'|null} `null` — список можно рисовать.
  */
 export function listPlaceholder(state) {
-  if (state.loading && state.tasks.length === 0) {
+  const visible = visibleTasks(state);
+  if (state.loading && visible.length === 0 && state.tasks.length === 0) {
     return 'loading';
   }
-  if (state.error && state.tasks.length === 0) {
+  if (state.error && visible.length === 0 && state.tasks.length === 0) {
     return 'error';
   }
-  if (state.tasks.length === 0) {
+  if (visible.length === 0) {
     return 'empty';
   }
   return null;
 }
 
-/** Подсказка пустого списка: под фильтрами или вообще. */
-export function emptyHint(filters) {
-  return hasActiveFilters(filters)
-    ? 'Под фильтры ничего не подошло — сбросьте их или измените поиск.'
-    : 'Список пуст. Новые задачи появляются из бота и (следующая карта) из Mini App.';
+/** Подсказка пустого списка: под фильтрами, все выполнено или совсем пусто. */
+export function emptyHint(filters, tasks = []) {
+  if (hasActiveFilters(filters)) {
+    return 'Под фильтры ничего не подошло — сбросьте их или измените поиск.';
+  }
+  if (tasks.length > 0) {
+    return 'Нет невыполненных задач — всё выполнено.';
+  }
+  return 'Список пуст. Новые задачи появляются из бота и (следующая карта) из Mini App.';
 }
 
 /** Подпись хвоста списка: «Показано задач: N». */
 export function tailHint(count) {
   return `Показано задач: ${count}`;
+}
+
+/**
+ * Задачи для показа: фильтр + поиск применяются на клиенте поверх сырых задач.
+ *
+ * @param {object} state
+ * @returns {Array}
+ */
+export function visibleTasks(state) {
+  return filterTasks(state.tasks, state.filters);
+}
+
+/**
+ * Квадранты матрицы Эйзенхауэра (R4, ТЗ §3.3): раскладка строится по
+ * приоритетам P0..P3. Порядок и подписи — эталон `007-final-hybrid`.
+ */
+export const MATRIX_QUADRANTS = [
+  { id: '0', icon: '🔥', title: 'Срочно + Важно' },
+  { id: '1', icon: '⚡', title: 'Важно, не срочно' },
+  { id: '2', icon: '↑', title: 'Срочно, менее' },
+  { id: '3', icon: '⏳', title: 'Позже / Делег.' },
+];
+
+/**
+ * Собрать задачи в квадранты матрицы по приоритету (P0..P3).
+ *
+ * Задачи с приоритетом вне 0..3 (или без приоритета) попадают в `other` —
+ * рендер матрицы их не показывает (список при этом их покажет).
+ *
+ * @param {Array} tasks задачи (обычно `visibleTasks(state)`).
+ * @returns {{'0': Array, '1': Array, '2': Array, '3': Array, other: Array}}
+ */
+export function groupMatrix(tasks) {
+  const groups = { '0': [], '1': [], '2': [], '3': [], other: [] };
+  for (const task of tasks ?? []) {
+    const priority = String(task?.priority ?? '');
+    if (MATRIX_QUADRANTS.some((quad) => quad.id === priority)) {
+      groups[priority].push(task);
+    } else {
+      groups.other.push(task);
+    }
+  }
+  return groups;
 }
