@@ -1,0 +1,62 @@
+name: Release
+
+# Публикация релиза по тегу: собирает бинари, пакует и создаёт GitHub Release
+# с заметками. Раньше релиз делался только тегом вручную (страница не создавалась).
+#
+# Токен: встроенный `GITHUB_TOKEN` раннера с `permissions: contents: write` —
+# персональный токен не нужен (и read-only PAT сюда не подходит).
+#
+# Важно: workflow берётся из коммита, на который указывает тег. Поэтому тег
+# обязан стоять на коммите, где этот файл уже есть, иначе прогон не появится.
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    name: Сборка и публикация релиза
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Тулчейн (по rust-toolchain.toml)
+        uses: actions-rust-lang/setup-rust-toolchain@v1
+      - name: Кэш сборки
+        uses: Swatinem/rust-cache@v2
+      # LTO — по умолчанию (решение D5), отключать нельзя: артефакт релиза
+      # должен собираться тем же профилем, что и образ.
+      - name: Собрать бинари (server, jobs, seed)
+        run: cargo build --release --locked --bins
+      - name: Пакет и контрольные суммы
+        run: |
+          set -euo pipefail
+          VERSION="${GITHUB_REF_NAME#v}"
+          test -n "${VERSION}" || { echo "не удалось вывести версию из ${GITHUB_REF_NAME}"; exit 1; }
+          mkdir -p dist
+          for bin in server jobs seed; do
+            test -x "target/release/${bin}" || { echo "нет бинаря ${bin}"; exit 1; }
+          done
+          tar -czf "dist/plannir-${VERSION}-linux-x86_64.tar.gz" \
+            -C target/release server jobs seed
+          ( cd dist && sha256sum ./*.tar.gz > SHA256SUMS )
+          echo "--- SHA256SUMS ---"
+          cat dist/SHA256SUMS
+          ls -lh dist/
+      - name: Опубликовать релиз
+        uses: softprops/action-gh-release@v2
+        with:
+          # Заметки генерирует GitHub из коммитов/PR между тегами; тело
+          # аннотированного тега остаётся в истории git (`git tag -n99 v0.1.0`).
+          generate_release_notes: true
+          fail_on_unmatched_files: true
+          files: |
+            dist/*.tar.gz
+            dist/SHA256SUMS
