@@ -55,16 +55,21 @@ export function mount(container, ...nodes) {
 }
 
 const dateFormatter = new Intl.DateTimeFormat('ru-RU', { day: 'numeric', month: 'short' });
-const timeFormatter = new Intl.DateTimeFormat('ru-RU', { hour: '2-digit', minute: '2-digit' });
+const timeFormatter = new Intl.DateTimeFormat('ru-RU', { hour: '2-digit', minute: '2-digit', hour12: false });
+const weekdayFormatter = new Intl.DateTimeFormat('ru-RU', { weekday: 'short' });
 const fullFormatter = new Intl.DateTimeFormat('ru-RU', { day: '2-digit', month: '2-digit', year: 'numeric' });
 
 /**
- * Срок задачи человеческим языком: «12 окт» и «, 18:00», если время не полночь.
+ * Срок задачи человеческим языком (R3, ТЗ §3.2):
+ *   сегодня  → «14:30 сегодня»
+ *   не сегодня, с временем → «10 дек., 11:00»
+ *   не сегодня, полночь → «10 дек., чт» (без времени — только день недели)
  *
  * @param {string|null} iso метка ISO-8601 из API.
+ * @param {Date} [now] текущая дата (для испытаний).
  * @returns {string} пустая строка, если срока нет или он не разобран.
  */
-export function formatDue(iso) {
+export function formatDue(iso, now = new Date()) {
   if (!iso) {
     return '';
   }
@@ -72,9 +77,18 @@ export function formatDue(iso) {
   if (Number.isNaN(date.getTime())) {
     return '';
   }
+  const sameDay =
+    date.getFullYear() === now.getFullYear() &&
+    date.getMonth() === now.getMonth() &&
+    date.getDate() === now.getDate();
+  if (sameDay) {
+    return `${timeFormatter.format(date)} сегодня`;
+  }
   const day = dateFormatter.format(date);
   const sameMidnight = date.getHours() === 0 && date.getMinutes() === 0;
-  return sameMidnight ? day : `${day}, ${timeFormatter.format(date)}`;
+  return sameMidnight
+    ? `${day}, ${weekdayFormatter.format(date)}`
+    : `${day}, ${timeFormatter.format(date)}`;
 }
 
 /** Полная дата (для карточки задачи). */
