@@ -103,7 +103,7 @@ jobs:
           esac
           test "${size}" -gt 5000000 || { echo "бинарник подозрительно мал"; exit 1; }
       - name: trivy (установка)
-        uses: aquasecurity/setup-trivy@v0.2.2
+        uses: aquasecurity/setup-trivy@v0.3.1
       - name: trivy по критичным уязвимостям
         run: |
           # Без сокета контейнерного движка trivy читает образ из архива.
