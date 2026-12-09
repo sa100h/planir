@@ -6,27 +6,34 @@ name: Audit
 #   - schedule — авто-режим;
 #   - workflow_dispatch — ручной запуск в веб-интерфейсе.
 #
+# Периодичность СОЗНАТЕЛЬНО раз в неделю, а не ежедневно: advisory-база меняется
+# медленнее, чем копится расход минут приватного репозитория (указание владельца —
+# «срабатывал реже»). Гейт на конкретной ветке по-прежнему в ci.yml (джоба `audit`).
+#
 # Секреты: в этом файле их нет — только `${{ secrets.* }}`, если понадобится.
 
 on:
   schedule:
-    - cron: '0 0 * * *'  # раз в сутки (по UTC)
+    - cron: '0 6 * * 1'  # понедельник, 06:00 UTC
   workflow_dispatch:
 
 jobs:
   audit:
     name: audit
-    # Локальный раннер хоста стенда: GitHub-hosted джобы не стартуют после
-    # исчерпания минут (см. комментарий в ci.yml).
-    runs-on: [self-hosted, linux]
+    # GitHub-hosted раннер: лимиты минут обновлены; self-hosted на хосте
+    # зарегистрирован на другой репозиторий (см. комментарий в ci.yml).
+    runs-on: ubuntu-latest
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+      - name: Тулчейн (по rust-toolchain.toml)
+        uses: actions-rust-lang/setup-rust-toolchain@v1
       # cargo-audit читает ignore-список из .cargo/audit.toml (D12/D13).
       # Известные unmaintained-крейты (async-std, proc-macro-error2) — не
       # уязвимости; глушить уязвимости запрещено, только unmaintained.
-      # На хосте раннера cargo-audit установлен (0.22.2), отдельное действие не
-      # нужно: находки видны как падение джобы (issue автоматически не создаётся —
-      # осознанный размен при переезде с GitHub-hosted).
+      - name: cargo-audit
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-audit
       - name: cargo audit
         run: cargo audit
