@@ -1,0 +1,408 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Планир TMA — Вариант 1: Tactile Cards</title>
+<style>
+  :root {
+    --bg: #121820;
+    --surface: #1b2430;
+    --surface-2: #243040;
+    --text: #f3f6fa;
+    --hint: #8f9eb0;
+    --accent: #4aa3ff;
+    --p0: #e5484d;
+    --p1: #f59e0b;
+    --p2: #3b82f6;
+    --p3: #64748b;
+    --border: rgba(255,255,255,0.08);
+    --radius: 16px;
+  }
+  body.theme-light {
+    --bg: #f1f4f9;
+    --surface: #ffffff;
+    --surface-2: #e6ecf4;
+    --text: #111827;
+    --hint: #6b7280;
+    --accent: #2563eb;
+    --border: rgba(17,24,39,0.08);
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    background: #0b0e14;
+    color: var(--text);
+    display: flex;
+    justify-content: center;
+    padding: 16px 8px;
+    min-height: 100vh;
+  }
+  .phone {
+    width: 390px;
+    height: 844px;
+    background: var(--bg);
+    border-radius: 36px;
+    border: 6px solid #262c36;
+    overflow: hidden;
+    display: flex;
+    flex-direction: column;
+    position: relative;
+    box-shadow: 0 24px 60px rgba(0,0,0,0.55);
+  }
+  .tg-header {
+    height: 52px;
+    padding: 0 16px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    background: var(--surface);
+    border-bottom: 1px solid var(--border);
+    flex-shrink: 0;
+  }
+  .tg-header .title { font-weight: 600; font-size: 16px; }
+  .tg-header .sub { font-size: 12px; color: var(--hint); }
+  .tg-pill { font-size: 12px; color: var(--accent); background: rgba(74,163,255,0.12); padding: 4px 10px; border-radius: 999px; }
+
+  .filter-bar {
+    padding: 12px 14px 8px;
+    display: flex;
+    gap: 5px;
+    flex-wrap: wrap;
+    flex-shrink: 0;
+  }
+  .cat-btn {
+    border: 1px solid var(--border);
+    background: var(--surface);
+    color: var(--text);
+    padding: 6px 9px;
+    border-radius: 999px;
+    font-size: 12px;
+    font-weight: 600;
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    cursor: pointer;
+    white-space: nowrap;
+    transition: transform .12s, background .15s, border-color .15s;
+  }
+  .cat-btn:active { transform: scale(0.96); }
+  .cat-btn .dot { width: 9px; height: 9px; border-radius: 50%; }
+  .cat-btn.active[data-p="all"] { background: var(--accent); color: #fff; border-color: transparent; }
+  .cat-btn.active[data-p="0"] { background: rgba(229,72,77,0.22); border-color: var(--p0); color: #ff8084; }
+  .cat-btn.active[data-p="1"] { background: rgba(245,158,11,0.22); border-color: var(--p1); color: #fbbf24; }
+  .cat-btn.active[data-p="2"] { background: rgba(59,130,246,0.22); border-color: var(--p2); color: #60a5fa; }
+  .cat-btn.active[data-p="3"] { background: rgba(100,116,139,0.25); border-color: var(--p3); color: #cbd5e1; }
+  body.theme-light .cat-btn.active[data-p="0"] { color: #b91c1c; }
+  body.theme-light .cat-btn.active[data-p="1"] { color: #b45309; }
+  body.theme-light .cat-btn.active[data-p="2"] { color: #1d4ed8; }
+  body.theme-light .cat-btn.active[data-p="3"] { color: #334155; }
+
+  .search-row {
+    padding: 4px 14px 10px;
+    flex-shrink: 0;
+  }
+  .search-input {
+    width: 100%;
+    padding: 10px 14px;
+    border-radius: 12px;
+    border: 1px solid var(--border);
+    background: var(--surface);
+    color: var(--text);
+    font-size: 14px;
+    outline: none;
+  }
+
+  .task-scroll {
+    flex: 1;
+    overflow-y: auto;
+    padding: 4px 14px 96px;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+  .task-scroll.compact { gap: 6px; }
+
+  .task-card {
+    background: var(--surface);
+    border-radius: var(--radius);
+    padding: 14px 14px 14px 18px;
+    border: 1px solid var(--border);
+    position: relative;
+    overflow: hidden;
+    cursor: pointer;
+    transition: transform .12s;
+  }
+  .task-scroll.compact .task-card { padding: 10px 12px 10px 16px; border-radius: 12px; }
+  .task-card:active { transform: scale(0.985); }
+  .task-card::before {
+    content: "";
+    position: absolute;
+    left: 0; top: 0; bottom: 0;
+    width: 6px;
+  }
+  .task-card[data-p="0"] { background: linear-gradient(90deg, rgba(229,72,77,0.14) 0%, var(--surface) 45%); }
+  .task-card[data-p="0"]::before { background: var(--p0); }
+  .task-card[data-p="1"] { background: linear-gradient(90deg, rgba(245,158,11,0.13) 0%, var(--surface) 45%); }
+  .task-card[data-p="1"]::before { background: var(--p1); }
+  .task-card[data-p="2"] { background: linear-gradient(90deg, rgba(59,130,246,0.13) 0%, var(--surface) 45%); }
+  .task-card[data-p="2"]::before { background: var(--p2); }
+  .task-card[data-p="3"] { background: linear-gradient(90deg, rgba(100,116,139,0.13) 0%, var(--surface) 45%); }
+  .task-card[data-p="3"]::before { background: var(--p3); }
+
+  .task-top { display: flex; justify-content: space-between; align-items: flex-start; gap: 10px; }
+  .task-title { font-size: 15px; font-weight: 600; line-height: 1.35; }
+  .task-card.done .task-title { text-decoration: line-through; opacity: 0.55; }
+  .badge {
+    font-size: 11px;
+    font-weight: 600;
+    padding: 3px 8px;
+    border-radius: 999px;
+    white-space: nowrap;
+  }
+  .badge-0 { background: rgba(229,72,77,0.2); color: #ff8084; }
+  .badge-1 { background: rgba(245,158,11,0.2); color: #fbbf24; }
+  .badge-2 { background: rgba(59,130,246,0.2); color: #60a5fa; }
+  .badge-3 { background: rgba(100,116,139,0.22); color: #cbd5e1; }
+  body.theme-light .badge-0 { color: #b91c1c; }
+  body.theme-light .badge-1 { color: #b45309; }
+  body.theme-light .badge-2 { color: #1d4ed8; }
+  body.theme-light .badge-3 { color: #334155; }
+
+  .task-meta {
+    margin-top: 8px;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 12px;
+    color: var(--hint);
+  }
+  .tag { background: var(--surface-2); padding: 2px 8px; border-radius: 6px; font-size: 11px; color: var(--text); opacity: 0.85; }
+
+  /* Floating corner buttons */
+  .fab-left {
+    position: absolute;
+    left: 16px;
+    bottom: 20px;
+    height: 52px;
+    padding: 0 18px;
+    border-radius: 26px;
+    border: 1px solid var(--border);
+    background: var(--surface-2);
+    color: var(--text);
+    font-size: 14px;
+    font-weight: 600;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    cursor: pointer;
+    box-shadow: 0 10px 24px rgba(0,0,0,0.35);
+    z-index: 20;
+  }
+  .fab-right {
+    position: absolute;
+    right: 16px;
+    bottom: 18px;
+    width: 60px;
+    height: 60px;
+    border-radius: 30px;
+    border: none;
+    background: linear-gradient(135deg, #4aa3ff, #2563eb);
+    color: #fff;
+    font-size: 24px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    box-shadow: 0 10px 28px rgba(37,99,235,0.45);
+    z-index: 20;
+  }
+  .fab-right.recording {
+    background: linear-gradient(135deg, #ef4444, #dc2626);
+    box-shadow: 0 0 0 8px rgba(239,68,68,0.22);
+  }
+
+  /* Bottom Sheet Menu */
+  .backdrop {
+    position: absolute;
+    inset: 0;
+    background: rgba(0,0,0,0.55);
+    display: none;
+    align-items: flex-end;
+    z-index: 30;
+  }
+  .backdrop.open { display: flex; }
+  .sheet {
+    width: 100%;
+    background: var(--surface);
+    border-top-left-radius: 24px;
+    border-top-right-radius: 24px;
+    padding: 14px 18px 28px;
+    border-top: 1px solid var(--border);
+  }
+  .sheet-handle { width: 40px; height: 4px; background: var(--hint); opacity: 0.35; border-radius: 2px; margin: 0 auto 14px; }
+  .sheet-title { font-size: 16px; font-weight: 700; margin-bottom: 12px; }
+  .menu-group { display: flex; flex-direction: column; gap: 8px; }
+  .menu-item {
+    background: var(--surface-2);
+    border: 1px solid var(--border);
+    border-radius: 14px;
+    padding: 12px 14px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    color: var(--text);
+    cursor: pointer;
+    font-size: 14px;
+    font-weight: 500;
+  }
+  .menu-sub { font-size: 12px; color: var(--hint); margin-top: 2px; }
+  .seg { display: flex; gap: 6px; margin-top: 8px; }
+  .seg button {
+    flex: 1; padding: 8px; border-radius: 10px; border: 1px solid var(--border);
+    background: var(--bg); color: var(--text); font-size: 13px; cursor: pointer;
+  }
+  .seg button.active { background: var(--accent); color: #fff; border-color: transparent; }
+
+  .rec-toast {
+    position: absolute;
+    left: 16px; right: 16px; bottom: 88px;
+    background: var(--surface-2);
+    border: 1px solid rgba(239,68,68,0.4);
+    border-radius: 14px;
+    padding: 12px 14px;
+    display: none;
+    justify-content: space-between;
+    align-items: center;
+    font-size: 13px;
+    z-index: 25;
+  }
+  .rec-toast.show { display: flex; }
+</style>
+</head>
+<body>
+<div class="phone">
+  <div class="tg-header">
+    <div>
+      <div class="title">Планир</div>
+      <div class="sub">Вариант 1 · Tactile Cards</div>
+    </div>
+    <span class="tg-pill" id="countPill">6 задач</span>
+  </div>
+
+  <div class="filter-bar" id="filterBar">
+    <button class="cat-btn active" data-p="all"><span class="dot" style="background:var(--accent)"></span>Все</button>
+    <button class="cat-btn" data-p="0"><span class="dot" style="background:var(--p0)"></span>Срочно</button>
+    <button class="cat-btn" data-p="1"><span class="dot" style="background:var(--p1)"></span>Обычно</button>
+    <button class="cat-btn" data-p="2"><span class="dot" style="background:var(--p2)"></span>Позже</button>
+    <button class="cat-btn" data-p="3"><span class="dot" style="background:var(--p3)"></span>Низкий</button>
+  </div>
+
+  <div class="search-row">
+    <input class="search-input" id="searchInput" type="search" placeholder="Поиск по задачам и тегам..." />
+  </div>
+
+  <div class="task-scroll" id="taskList"></div>
+
+  <div class="rec-toast" id="recToast">
+    <span>🔴 Запись аудио-задачи… 00:04</span>
+    <button onclick="toggleRec()" style="background:none;border:none;color:var(--accent);font-weight:600;cursor:pointer">Стоп</button>
+  </div>
+
+  <button class="fab-left" onclick="openMenu()">☰ Меню</button>
+  <button class="fab-right" id="micBtn" onclick="toggleRec()" title="Записать аудио-задачу">🎙</button>
+
+  <div class="backdrop" id="menuBackdrop" onclick="if(event.target===this)closeMenu()">
+    <div class="sheet">
+      <div class="sheet-handle"></div>
+      <div class="sheet-title">Меню и настройки</div>
+      <div class="menu-group">
+        <div class="menu-item" style="flex-direction:column;align-items:stretch;">
+          <div><strong>а) Вид и тема</strong><div class="menu-sub">Оформление и плотность списка</div></div>
+          <div class="seg">
+            <button id="themeDark" class="active" onclick="setTheme('dark')">Тёмная</button>
+            <button id="themeLight" onclick="setTheme('light')">Светлая</button>
+            <button id="densityBtn" onclick="toggleDensity()">Компактно</button>
+          </div>
+        </div>
+        <button class="menu-item" onclick="alert('Открыт экран: б) Настройки профиля (уведомления, сдвиг напоминаний, политика)')">
+          <div style="text-align:left"><strong>б) Настройки профиля</strong><div class="menu-sub">Напоминания за 15 мин · @ildar</div></div>
+          <span>›</span>
+        </button>
+        <button class="menu-item" onclick="alert('Открыт экран: в) Настройки почты (CalDAV / IMAP / дайджест)')">
+          <div style="text-align:left"><strong>в) Настройки почты</strong><div class="menu-sub">Подключено: iCloud · дайджест вкл.</div></div>
+          <span>›</span>
+        </button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<script>
+const TASKS = [
+  { id: 1, p: 0, title: 'Согласовать релиз Mini App с командой', due: 'Сегодня, 14:00', tags: ['работа', 'релиз'], done: false },
+  { id: 2, p: 0, title: 'Оплатить хостинг и продлить домен', due: 'Сегодня, 18:00', tags: ['инфра'], done: false },
+  { id: 3, p: 1, title: 'Подготовить ТЗ по голосовому вводу', due: 'Завтра, 11:00', tags: ['продукт'], done: false },
+  { id: 4, p: 1, title: 'Проверить синхронизацию почты и календаря', due: 'Чт, 16:00', tags: ['почта'], done: false },
+  { id: 5, p: 2, title: 'Разобрать старые заметки в бэклоге', due: 'На неделе', tags: ['бэклог'], done: false },
+  { id: 6, p: 3, title: 'Подобрать иконки для тёмной темы', due: 'Без срока', tags: ['дизайн'], done: true },
+];
+const LABELS = { 0: 'Срочно', 1: 'Обычно', 2: 'Позже', 3: 'Низкий' };
+let activeP = 'all';
+let query = '';
+let recording = false;
+
+function render() {
+  const list = document.getElementById('taskList');
+  const filtered = TASKS.filter(t => (activeP === 'all' || String(t.p) === activeP) && t.title.toLowerCase().includes(query));
+  document.getElementById('countPill').textContent = `${filtered.length} задач`;
+  list.innerHTML = filtered.map(t => `
+    <div class="task-card ${t.done ? 'done' : ''}" data-p="${t.p}" onclick="toggleDone(${t.id})">
+      <div class="task-top">
+        <div class="task-title">${t.title}</div>
+        <span class="badge badge-${t.p}">${LABELS[t.p]}</span>
+      </div>
+      <div class="task-meta">
+        <span>🕒 ${t.due}</span>
+        ${t.tags.map(tag => `<span class="tag">#${tag}</span>`).join('')}
+      </div>
+    </div>
+  `).join('');
+}
+function toggleDone(id) {
+  const t = TASKS.find(x => x.id === id);
+  if (t) t.done = !t.done;
+  render();
+}
+document.getElementById('filterBar').addEventListener('click', e => {
+  const btn = e.target.closest('.cat-btn');
+  if (!btn) return;
+  activeP = btn.dataset.p;
+  document.querySelectorAll('.cat-btn').forEach(b => b.classList.toggle('active', b === btn));
+  render();
+});
+document.getElementById('searchInput').addEventListener('input', e => {
+  query = e.target.value.trim().toLowerCase();
+  render();
+});
+function openMenu() { document.getElementById('menuBackdrop').classList.add('open'); }
+function closeMenu() { document.getElementById('menuBackdrop').classList.remove('open'); }
+function setTheme(mode) {
+  document.body.classList.toggle('theme-light', mode === 'light');
+  document.getElementById('themeDark').classList.toggle('active', mode === 'dark');
+  document.getElementById('themeLight').classList.toggle('active', mode === 'light');
+}
+function toggleDensity() {
+  const l = document.getElementById('taskList');
+  l.classList.toggle('compact');
+  document.getElementById('densityBtn').classList.toggle('active', l.classList.contains('compact'));
+}
+function toggleRec() {
+  recording = !recording;
+  document.getElementById('micBtn').classList.toggle('recording', recording);
+  document.getElementById('recToast').classList.toggle('show', recording);
+}
+render();
+</script>
+</body>
+</html>

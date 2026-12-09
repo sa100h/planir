@@ -1,0 +1,282 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Планир TMA — Вариант 5: Dense Icon Dock</title>
+<style>
+  :root {
+    --bg: #0e1116;
+    --surface: #161b22;
+    --surface-2: #21262d;
+    --text: #f0f6fc;
+    --hint: #8b949e;
+    --border: rgba(255,255,255,0.1);
+    --accent: #388bfd;
+    --p0-bg: #3d181c; --p0-bd: #f85149; --p0-tx: #ffa198;
+    --p1-bg: #382610; --p1-bd: #d29922; --p1-tx: #f2cc60;
+    --p2-bg: #132842; --p2-bd: #388bfd; --p2-tx: #79c0ff;
+    --p3-bg: #1f262e; --p3-bd: #6e7681; --p3-tx: #c9d1d9;
+    --ok-bg: #132e21; --ok-bd: #3fb950; --ok-tx: #7ee787;
+  }
+  body.theme-light {
+    --bg: #f6f8fa; --surface: #ffffff; --surface-2: #eaeef2; --text: #1f2328; --hint: #656d76; --border: rgba(31,35,40,0.12);
+    --p0-bg: #ffebe9; --p0-bd: #cf222e; --p0-tx: #82071e;
+    --p1-bg: #fff8c5; --p1-bd: #bf8700; --p1-tx: #6e4500;
+    --p2-bg: #ddf4ff; --p2-bd: #0969da; --p2-tx: #0550ae;
+    --p3-bg: #eaeef2; --p3-bd: #6e7781; --p3-tx: #424a53;
+    --ok-bg: #dafbe1; --ok-bd: #1a7f37; --ok-tx: #116329;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; background: #090c10; color: var(--text); display: flex; justify-content: center; padding: 16px 8px; min-height: 100vh; }
+  .phone { width: 390px; height: 844px; background: var(--bg); border-radius: 36px; border: 6px solid #262c36; overflow: hidden; display: flex; flex-direction: column; position: relative; box-shadow: 0 24px 60px rgba(0,0,0,0.55); }
+
+  .header {
+    padding: 12px 14px 10px;
+    background: var(--surface);
+    border-bottom: 1px solid var(--border);
+    flex-shrink: 0;
+  }
+  .head-row { display: flex; align-items: center; justify-content: space-between; margin-bottom: 10px; }
+  .head-title { font-size: 17px; font-weight: 700; }
+  .icon-search-btn {
+    width: 34px; height: 34px; border-radius: 9px; border: 1px solid var(--border);
+    background: var(--surface-2); color: var(--text); display: flex; align-items: center; justify-content: center; cursor: pointer;
+  }
+  .search-drawer { display: none; margin-bottom: 10px; }
+  .search-drawer.open { display: block; }
+  .search-drawer input {
+    width: 100%; height: 34px; padding: 0 10px; border-radius: 9px; border: 1px solid var(--accent);
+    background: var(--surface-2); color: var(--text); font-size: 13px; outline: none;
+  }
+
+  /* Icon chips with corner counter badge */
+  .chip-bar { display: flex; justify-content: space-between; gap: 6px; }
+  .chip-ico {
+    position: relative;
+    flex: 1;
+    height: 40px;
+    border-radius: 10px;
+    border: 1px solid var(--border);
+    background: var(--surface-2);
+    color: var(--text);
+    font-size: 16px;
+    display: flex; align-items: center; justify-content: center;
+    cursor: pointer;
+  }
+  .chip-ico .b {
+    position: absolute; top: 2px; right: 4px;
+    font-size: 9px; font-weight: 700; color: var(--hint); font-family: ui-monospace, monospace;
+  }
+  .chip-ico.active[data-f="all"] { background: var(--accent); border-color: transparent; color: #fff; }
+  .chip-ico.active[data-f="all"] .b { color: #fff; }
+  .chip-ico.active[data-f="0"] { background: var(--p0-bg); border-color: var(--p0-bd); color: var(--p0-tx); }
+  .chip-ico.active[data-f="1"] { background: var(--p1-bg); border-color: var(--p1-bd); color: var(--p1-tx); }
+  .chip-ico.active[data-f="2"] { background: var(--p2-bg); border-color: var(--p2-bd); color: var(--p2-tx); }
+  .chip-ico.active[data-f="3"] { background: var(--p3-bg); border-color: var(--p3-bd); color: var(--p3-tx); }
+  .chip-ico.active[data-f="done"] { background: var(--ok-bg); border-color: var(--ok-bd); color: var(--ok-tx); }
+
+  .content { flex: 1; overflow-y: auto; padding: 10px 12px 84px; }
+  .task-list { display: flex; flex-direction: column; gap: 7px; }
+  .task-btn {
+    width: 100%; text-align: left; border-radius: 10px; padding: 10px 12px;
+    border: 1px solid transparent; cursor: pointer; display: flex; align-items: center; justify-content: space-between; gap: 12px;
+  }
+  .task-btn[data-p="0"] { background: var(--p0-bg); border-color: var(--p0-bd); color: var(--p0-tx); }
+  .task-btn[data-p="1"] { background: var(--p1-bg); border-color: var(--p1-bd); color: var(--p1-tx); }
+  .task-btn[data-p="2"] { background: var(--p2-bg); border-color: var(--p2-bd); color: var(--p2-tx); }
+  .task-btn[data-p="3"] { background: var(--p3-bg); border-color: var(--p3-bd); color: var(--p3-tx); }
+  .task-btn.done { background: var(--ok-bg); border-color: var(--ok-bd); color: var(--ok-tx); opacity: 0.78; }
+  .task-btn.done .t-name { text-decoration: line-through; }
+  .t-left { min-width: 0; flex: 1; }
+  .t-name { font-size: 14px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .t-sub { font-size: 11px; opacity: 0.85; margin-top: 2px; font-family: ui-monospace, monospace; }
+  .t-code { font-size: 12px; font-weight: 700; padding: 4px 8px; border-radius: 7px; background: rgba(0,0,0,0.22); flex-shrink: 0; }
+
+  .matrix { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+  .quad { background: var(--surface); border: 1px solid var(--border); border-radius: 10px; padding: 8px; min-height: 150px; }
+  .quad-h { font-size: 11px; font-weight: 700; margin-bottom: 6px; color: var(--hint); }
+  .q-item { font-size: 12px; padding: 6px 8px; border-radius: 7px; margin-bottom: 5px; font-weight: 600; }
+
+  .gantt { display: flex; flex-direction: column; gap: 8px; }
+  .g-head { display: grid; grid-template-columns: 110px repeat(4, 1fr); font-size: 10px; color: var(--hint); padding-bottom: 4px; border-bottom: 1px solid var(--border); }
+  .g-row { display: grid; grid-template-columns: 110px repeat(4, 1fr); align-items: center; gap: 4px; font-size: 12px; }
+  .g-name { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-weight: 600; }
+  .g-bar { height: 20px; border-radius: 5px; font-size: 10px; display: flex; align-items: center; padding: 0 6px; font-weight: 700; }
+
+  .cal-grid { display: grid; grid-template-columns: repeat(7, 1fr); gap: 4px; }
+  .cal-dow { text-align: center; font-size: 10px; color: var(--hint); padding-bottom: 4px; }
+  .cal-day { background: var(--surface); border: 1px solid var(--border); border-radius: 8px; min-height: 54px; padding: 4px; font-size: 11px; display: flex; flex-direction: column; gap: 3px; }
+  .cal-dots { display: flex; gap: 2px; flex-wrap: wrap; }
+  .cal-dot { width: 7px; height: 7px; border-radius: 50%; }
+
+  /* 6-square icon dock */
+  .icon-dock {
+    position: absolute; left: 0; right: 0; bottom: 0;
+    height: 68px; padding: 10px 12px 14px;
+    background: var(--surface); border-top: 1px solid var(--border);
+    display: flex; align-items: center; justify-content: space-between; gap: 6px; z-index: 20;
+  }
+  .sq-btn {
+    width: 44px; height: 44px; border-radius: 11px;
+    border: 1px solid var(--border); background: var(--surface-2); color: var(--text);
+    display: flex; align-items: center; justify-content: center; cursor: pointer;
+  }
+  .view-icons { display: flex; gap: 6px; }
+  .vi-btn {
+    width: 44px; height: 44px; border-radius: 11px;
+    border: 1px solid transparent; background: transparent; color: var(--hint);
+    display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 3px; cursor: pointer;
+  }
+  .vi-btn.active { background: var(--surface-2); border-color: var(--accent); color: var(--accent); }
+  .vi-btn .dot { width: 4px; height: 4px; border-radius: 50%; background: currentColor; opacity: 0; }
+  .vi-btn.active .dot { opacity: 1; }
+  .sq-mic { background: #238636; border-color: transparent; color: #fff; }
+  .sq-mic.recording { background: #da3633; }
+
+  .popover {
+    position: absolute; left: 12px; bottom: 76px; width: 270px;
+    background: var(--surface); border: 1px solid var(--border); border-radius: 14px;
+    padding: 10px; box-shadow: 0 16px 40px rgba(0,0,0,0.5);
+    display: none; flex-direction: column; gap: 6px; z-index: 30;
+  }
+  .popover.open { display: flex; }
+  .pop-row {
+    padding: 10px 12px; border-radius: 9px; background: var(--surface-2);
+    border: 1px solid var(--border); color: var(--text); font-size: 13px; font-weight: 600;
+    cursor: pointer; text-align: left; display: flex; justify-content: space-between; align-items: center;
+  }
+  .pop-sub { font-size: 11px; color: var(--hint); font-weight: 400; }
+</style>
+</head>
+<body>
+<div class="phone">
+  <div class="header">
+    <div class="head-row">
+      <div class="head-title">Планир · B5</div>
+      <button class="icon-search-btn" onclick="toggleSearch()" title="Поиск">
+        <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg>
+      </button>
+    </div>
+    <div class="search-drawer" id="searchDrawer">
+      <input id="searchInput" type="search" placeholder="Найти задачу или #тег..." />
+    </div>
+    <div class="chip-bar" id="catBar">
+      <button class="chip-ico active" data-f="all" title="Все">⊞<span class="b">6</span></button>
+      <button class="chip-ico" data-f="0" title="Срочно">🔥<span class="b">2</span></button>
+      <button class="chip-ico" data-f="1" title="Обычно">⚡<span class="b">2</span></button>
+      <button class="chip-ico" data-f="2" title="Позже">🔵<span class="b">1</span></button>
+      <button class="chip-ico" data-f="3" title="Низкий">⚪<span class="b">0</span></button>
+      <button class="chip-ico" data-f="done" title="Завершённые" style="color:#3fb950">✓<span class="b">1</span></button>
+    </div>
+  </div>
+
+  <div class="content" id="content"></div>
+
+  <div class="popover" id="menuPopover">
+    <button class="pop-row" onclick="toggleTheme()">
+      <div>а) Вид и тема<div class="pop-sub" id="themeSub">Сейчас: Тёмная</div></div>
+      <span>◐</span>
+    </button>
+    <button class="pop-row" onclick="alert('б) Настройки профиля')">
+      <div>б) Настройки профиля<div class="pop-sub">Уведомления, сдвиг, 152-ФЗ</div></div>
+      <span>→</span>
+    </button>
+    <button class="pop-row" onclick="alert('в) Настройки почты')">
+      <div>в) Настройки почты<div class="pop-sub">iCloud CalDAV · дайджест</div></div>
+      <span>→</span>
+    </button>
+  </div>
+
+  <div class="icon-dock">
+    <button class="sq-btn" onclick="toggleMenu()" title="Меню">
+      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M4 7h16M4 12h16M4 17h16"/></svg>
+    </button>
+    <div class="view-icons" id="viewIcons">
+      <button class="vi-btn active" data-v="list" title="Список">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01"/></svg>
+        <span class="dot"></span>
+      </button>
+      <button class="vi-btn" data-v="matrix" title="Матрица Эйзенхауэра">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="8" height="8" rx="1"/><rect x="13" y="3" width="8" height="8" rx="1"/><rect x="3" y="13" width="8" height="8" rx="1"/><rect x="13" y="13" width="8" height="8" rx="1"/></svg>
+        <span class="dot"></span>
+      </button>
+      <button class="vi-btn" data-v="gantt" title="Таблица Ганта">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 6h10M7 12h13M4 18h8"/></svg>
+        <span class="dot"></span>
+      </button>
+      <button class="vi-btn" data-v="cal" title="Календарь">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="4" width="18" height="17" rx="2"/><path d="M8 2v4M16 2v4M3 10h18"/></svg>
+        <span class="dot"></span>
+      </button>
+    </div>
+    <button class="sq-btn sq-mic" id="micBtn" onclick="toggleRec()" title="Аудио-задача">
+      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="2" width="6" height="11" rx="3"/><path d="M5 10v2a7 7 0 0 0 14 0v-2M12 19v3M8 22h8"/></svg>
+    </button>
+  </div>
+</div>
+
+<script>
+const TASKS = [
+  { id: 1, p: 0, ico: '🔥', title: 'Согласовать релиз Mini App', due: '14:00 сегодня · #работа', day: 9, span: [1,2], done: false },
+  { id: 2, p: 0, ico: '🔥', title: 'Оплатить хостинг и домен', due: '18:00 сегодня · #инфра', day: 9, span: [1,1], done: false },
+  { id: 3, p: 1, ico: '⚡', title: 'Подготовить ТЗ по голосу', due: '11:00 завтра · #продукт', day: 10, span: [2,2], done: false },
+  { id: 4, p: 1, ico: '⚡', title: 'Синхронизация почты', due: '16:00 Чт · #почта', day: 11, span: [2,3], done: false },
+  { id: 5, p: 2, ico: '🔵', title: 'Разобрать заметки бэклога', due: 'На неделе · #бэклог', day: 13, span: [3,2], done: false },
+  { id: 6, p: 3, ico: '✓', title: 'Подобрать иконки для темы', due: 'Готово · #дизайн', day: 8, span: [1,1], done: true },
+];
+let filter = 'all', view = 'list', query = '', rec = false;
+
+function filtered() {
+  return TASKS.filter(t => {
+    const fOk = filter === 'all' ? true : filter === 'done' ? t.done : (!t.done && String(t.p) === filter);
+    const qOk = !query || t.title.toLowerCase().includes(query) || t.due.toLowerCase().includes(query);
+    return fOk && qOk;
+  });
+}
+function render() {
+  const el = document.getElementById('content');
+  const items = filtered();
+  if (view === 'list') {
+    el.innerHTML = `<div class="task-list">${items.map(t => `
+      <button class="task-btn ${t.done ? 'done' : ''}" data-p="${t.p}" onclick="toggleDone(${t.id})">
+        <div class="t-left"><div class="t-name">${t.title}</div><div class="t-sub">${t.due}</div></div>
+        <span class="t-code">${t.done ? '✓' : t.ico}</span>
+      </button>`).join('')}</div>`;
+  } else if (view === 'matrix') {
+    const q = (p, title) => `<div class="quad"><div class="quad-h">${title}</div>${items.filter(t => t.p === p).map(t => `<div class="q-item task-btn" data-p="${t.p}" style="padding:6px 8px">${t.title}</div>`).join('')}</div>`;
+    el.innerHTML = `<div class="matrix">${q(0,'🔥 Срочно + Важно')}${q(1,'⚡ Не срочно + Важно')}${q(2,'🔵 Срочно + Менее')}${q(3,'⚪ Позже / Делег.')}</div>`;
+  } else if (view === 'gantt') {
+    el.innerHTML = `<div class="gantt"><div class="g-head"><span>Задача</span><span>Вт</span><span>Ср</span><span>Чт</span><span>Пт</span></div>${items.map(t => `
+      <div class="g-row"><span class="g-name">${t.title}</span><div class="g-bar task-btn" data-p="${t.p}" style="grid-column:${t.span[0]+1}/span ${t.span[1]};padding:0 6px">${t.ico}</div></div>`).join('')}</div>`;
+  } else {
+    const dows = ['Пн','Вт','Ср','Чт','Пт','Сб','Вс'].map(d => `<div class="cal-dow">${d}</div>`).join('');
+    const days = Array.from({length:14}, (_,i) => i+7).map(d => {
+      const ds = items.filter(t => t.day === d);
+      return `<div class="cal-day"><span>${d}</span><div class="cal-dots">${ds.map(t => `<span class="cal-dot" style="background:var(--p${t.p}-bd)"></span>`).join('')}</div></div>`;
+    }).join('');
+    el.innerHTML = `<div class="cal-grid">${dows}${days}</div>`;
+  }
+}
+function toggleDone(id) { const t = TASKS.find(x => x.id === id); if (t) t.done = !t.done; render(); }
+function toggleSearch() { const d = document.getElementById('searchDrawer'); d.classList.toggle('open'); if (d.classList.contains('open')) document.getElementById('searchInput').focus(); }
+document.getElementById('catBar').addEventListener('click', e => {
+  const b = e.target.closest('.chip-ico'); if (!b) return;
+  filter = b.dataset.f;
+  document.querySelectorAll('.chip-ico').forEach(x => x.classList.toggle('active', x === b));
+  render();
+});
+document.getElementById('viewIcons').addEventListener('click', e => {
+  const b = e.target.closest('.vi-btn'); if (!b) return;
+  view = b.dataset.v;
+  document.querySelectorAll('.vi-btn').forEach(x => x.classList.toggle('active', x === b));
+  render();
+});
+document.getElementById('searchInput').addEventListener('input', e => { query = e.target.value.trim().toLowerCase(); render(); });
+function toggleMenu() { document.getElementById('menuPopover').classList.toggle('open'); }
+function toggleTheme() { const l = document.body.classList.toggle('theme-light'); document.getElementById('themeSub').textContent = 'Сейчас: ' + (l ? 'Светлая' : 'Тёмная'); }
+function toggleRec() { rec = !rec; document.getElementById('micBtn').classList.toggle('recording', rec); }
+render();
+</script>
+</body>
+</html>

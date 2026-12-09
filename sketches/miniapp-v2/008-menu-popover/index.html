@@ -1,0 +1,451 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Планир TMA — Меню 1: Popover</title>
+<style>
+  :root {
+    --bg: #0e1116;
+    --surface: #161b22;
+    --surface-2: #21262d;
+    --text: #f0f6fc;
+    --hint: #8b949e;
+    --border: rgba(255,255,255,0.1);
+    --accent: #2f81f7;
+    --p0-bg: #3d181c; --p0-bd: #f85149; --p0-tx: #ffa198;
+    --p1-bg: #382610; --p1-bd: #d29922; --p1-tx: #f2cc60;
+    --p2-bg: #132842; --p2-bd: #388bfd; --p2-tx: #79c0ff;
+    --p3-bg: #1f262e; --p3-bd: #6e7681; --p3-tx: #c9d1d9;
+    --done-bg: #1c2026; --done-bd: #484f58; --done-tx: #8b949e;
+  }
+  body.theme-light {
+    --bg: #f6f8fa; --surface: #ffffff; --surface-2: #eaeef2; --text: #1f2328; --hint: #656d76; --border: rgba(31,35,40,0.12);
+    --p0-bg: #ffebe9; --p0-bd: #cf222e; --p0-tx: #82071e;
+    --p1-bg: #fff8c5; --p1-bd: #bf8700; --p1-tx: #6e4500;
+    --p2-bg: #ddf4ff; --p2-bd: #0969da; --p2-tx: #0550ae;
+    --p3-bg: #eaeef2; --p3-bd: #6e7781; --p3-tx: #424a53;
+    --done-bg: #eaeef2; --done-bd: #8c959f; --done-tx: #6e7781;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; background: #090c10; color: var(--text); display: flex; justify-content: center; padding: 16px 8px; min-height: 100vh; }
+  .phone { width: 390px; height: 844px; background: var(--bg); border-radius: 36px; border: 6px solid #262c36; overflow: hidden; display: flex; flex-direction: column; position: relative; box-shadow: 0 24px 60px rgba(0,0,0,0.55); }
+
+  .header {
+    padding: 12px 14px 10px;
+    background: var(--surface);
+    border-bottom: 1px solid var(--border);
+    flex-shrink: 0;
+  }
+  .head-row { display: flex; align-items: center; justify-content: space-between; margin-bottom: 10px; }
+  .head-title { font-size: 17px; font-weight: 700; }
+  .icon-search-btn {
+    width: 34px; height: 34px; border-radius: 9px; border: 1px solid var(--border);
+    background: var(--surface-2); color: var(--text); display: flex; align-items: center; justify-content: center; cursor: pointer;
+  }
+  .search-drawer { display: none; margin-bottom: 10px; }
+  .search-drawer.open { display: block; }
+  .search-drawer input {
+    width: 100%; height: 34px; padding: 0 10px; border-radius: 9px; border: 1px solid var(--accent);
+    background: var(--surface-2); color: var(--text); font-size: 13px; outline: none;
+  }
+
+  .chip-bar { display: flex; justify-content: space-between; gap: 6px; }
+  .chip-ico {
+    position: relative;
+    flex: 1;
+    height: 44px;
+    border-radius: 10px;
+    border: 1px solid var(--border);
+    background: var(--surface-2);
+    color: var(--text);
+    font-size: 17px;
+    display: flex; align-items: center; justify-content: center;
+    padding-top: 2px;
+    cursor: pointer;
+  }
+  .chip-ico .b {
+    position: absolute; top: 2px; right: 5px;
+    font-size: 11px; font-weight: 700; color: var(--hint); font-family: ui-monospace, monospace; line-height: 1;
+  }
+  .chip-ico.active[data-f="all"] { background: var(--accent); border-color: transparent; color: #fff; }
+  .chip-ico.active[data-f="all"] .b { color: #fff; }
+  .chip-ico.active[data-f="0"] { background: var(--p0-bg); border-color: var(--p0-bd); color: var(--p0-tx); }
+  .chip-ico.active[data-f="0"] .b { color: var(--p0-tx); }
+  .chip-ico.active[data-f="1"] { background: var(--p1-bg); border-color: var(--p1-bd); color: var(--p1-tx); }
+  .chip-ico.active[data-f="1"] .b { color: var(--p1-tx); }
+  .chip-ico.active[data-f="2"] { background: var(--p2-bg); border-color: var(--p2-bd); color: var(--p2-tx); }
+  .chip-ico.active[data-f="2"] .b { color: var(--p2-tx); }
+  .chip-ico.active[data-f="3"] { background: var(--p3-bg); border-color: var(--p3-bd); color: var(--p3-tx); }
+  .chip-ico.active[data-f="3"] .b { color: var(--p3-tx); }
+  .chip-ico.active[data-f="done"] { background: var(--done-bg); border-color: var(--done-bd); color: var(--text); }
+  .chip-ico.active[data-f="done"] .b { color: var(--text); }
+
+  .content { flex: 1; overflow-y: auto; padding: 10px 12px 84px; }
+
+  /* 1. List View */
+  .task-list { display: flex; flex-direction: column; gap: 7px; }
+  .task-btn {
+    width: 100%; text-align: left; border-radius: 10px; padding: 10px 12px;
+    border: 1px solid transparent; cursor: pointer; display: flex; align-items: center; justify-content: space-between; gap: 12px;
+  }
+  .task-btn[data-p="0"] { background: var(--p0-bg); border-color: var(--p0-bd); color: var(--p0-tx); }
+  .task-btn[data-p="1"] { background: var(--p1-bg); border-color: var(--p1-bd); color: var(--p1-tx); }
+  .task-btn[data-p="2"] { background: var(--p2-bg); border-color: var(--p2-bd); color: var(--p2-tx); }
+  .task-btn[data-p="3"] { background: var(--p3-bg); border-color: var(--p3-bd); color: var(--p3-tx); }
+  .task-btn.done { background: var(--done-bg); border-color: var(--done-bd); color: var(--done-tx); }
+  .task-btn.done .t-name { text-decoration: line-through; }
+  .t-left { min-width: 0; flex: 1; }
+  .t-name { font-size: 14px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .t-sub { font-size: 11px; opacity: 0.85; margin-top: 2px; font-family: ui-monospace, monospace; }
+  .t-code {
+    width: 30px; height: 28px; display: inline-flex; align-items: center; justify-content: center;
+    font-size: 14px; font-weight: 700; border-radius: 7px; background: rgba(0,0,0,0.22); flex-shrink: 0;
+  }
+  body.theme-light .t-code { background: rgba(255,255,255,0.65); }
+
+  /* 2. Eisenhower Matrix View */
+  .matrix {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    grid-template-rows: 1fr 1fr;
+    gap: 8px;
+    height: 100%;
+    min-height: 540px;
+  }
+  .quad {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    padding: 9px;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    overflow: hidden;
+  }
+  .quad-h {
+    display: flex; align-items: center; justify-content: space-between;
+    font-size: 11px; font-weight: 700; padding-bottom: 5px; border-bottom: 1px solid var(--border);
+  }
+  .quad-cnt { font-family: ui-monospace, monospace; color: var(--hint); font-size: 11px; }
+  .q-list { display: flex; flex-direction: column; gap: 6px; overflow-y: auto; flex: 1; }
+  .q-item {
+    border-radius: 8px; padding: 8px; border: 1px solid transparent;
+    cursor: pointer; text-align: left; display: flex; flex-direction: column; gap: 3px;
+  }
+  .q-item[data-p="0"] { background: var(--p0-bg); border-color: var(--p0-bd); color: var(--p0-tx); }
+  .q-item[data-p="1"] { background: var(--p1-bg); border-color: var(--p1-bd); color: var(--p1-tx); }
+  .q-item[data-p="2"] { background: var(--p2-bg); border-color: var(--p2-bd); color: var(--p2-tx); }
+  .q-item[data-p="3"] { background: var(--p3-bg); border-color: var(--p3-bd); color: var(--p3-tx); }
+  .q-item.done { background: var(--done-bg); border-color: var(--done-bd); color: var(--done-tx); text-decoration: line-through; }
+  .q-title { font-size: 12px; font-weight: 600; line-height: 1.25; }
+  .q-due { font-size: 10px; opacity: 0.8; font-family: ui-monospace, monospace; }
+  .q-empty { font-size: 11px; color: var(--hint); margin: auto; text-align: center; opacity: 0.7; }
+
+  /* 3. Gantt Chart View */
+  .gantt-wrap {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    padding: 10px;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+  .g-title-row { display: flex; justify-content: space-between; align-items: center; font-size: 12px; color: var(--hint); }
+  .g-grid { display: flex; flex-direction: column; gap: 8px; }
+  .g-head {
+    display: grid;
+    grid-template-columns: 112px repeat(5, 1fr);
+    font-size: 10px;
+    font-weight: 700;
+    color: var(--hint);
+    padding-bottom: 6px;
+    border-bottom: 1px solid var(--border);
+    text-align: center;
+  }
+  .g-head span:first-child { text-align: left; }
+  .g-head .today { color: var(--accent); }
+  .g-row {
+    display: grid;
+    grid-template-columns: 112px repeat(5, 1fr);
+    align-items: center;
+    gap: 3px;
+    padding: 4px 0;
+    border-bottom: 1px dashed rgba(255,255,255,0.05);
+  }
+  .g-name {
+    font-size: 12px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; padding-right: 6px;
+  }
+  .g-bar {
+    height: 24px;
+    border-radius: 6px;
+    border: 1px solid transparent;
+    font-size: 10px;
+    font-weight: 700;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 4px;
+    padding: 0 4px;
+    cursor: pointer;
+    overflow: hidden;
+    white-space: nowrap;
+  }
+  .g-bar[data-p="0"] { background: var(--p0-bg); border-color: var(--p0-bd); color: var(--p0-tx); }
+  .g-bar[data-p="1"] { background: var(--p1-bg); border-color: var(--p1-bd); color: var(--p1-tx); }
+  .g-bar[data-p="2"] { background: var(--p2-bg); border-color: var(--p2-bd); color: var(--p2-tx); }
+  .g-bar[data-p="3"] { background: var(--p3-bg); border-color: var(--p3-bd); color: var(--p3-tx); }
+  .g-bar.done { background: var(--done-bg); border-color: var(--done-bd); color: var(--done-tx); }
+
+  /* 4. Calendar View */
+  .cal-wrap { display: flex; flex-direction: column; gap: 10px; }
+  .cal-head {
+    display: flex; justify-content: space-between; align-items: center;
+    background: var(--surface); border: 1px solid var(--border); border-radius: 10px; padding: 8px 12px;
+  }
+  .cal-month { font-size: 14px; font-weight: 700; }
+  .cal-sub { font-size: 11px; color: var(--hint); }
+  .cal-grid { display: grid; grid-template-columns: repeat(7, 1fr); gap: 4px; }
+  .cal-dow { text-align: center; font-size: 10px; font-weight: 700; color: var(--hint); padding-bottom: 2px; }
+  .cal-day {
+    background: var(--surface); border: 1px solid var(--border); border-radius: 8px;
+    min-height: 48px; padding: 5px 4px; font-size: 12px; font-weight: 600;
+    display: flex; flex-direction: column; justify-content: space-between; cursor: pointer;
+  }
+  .cal-day.today { border-color: var(--accent); }
+  .cal-day.selected { background: var(--surface-2); border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); }
+  .cal-dots { display: flex; gap: 3px; flex-wrap: wrap; }
+  .cal-dot { width: 7px; height: 7px; border-radius: 50%; }
+  .cal-agenda-h { font-size: 12px; font-weight: 700; color: var(--hint); margin-top: 2px; }
+
+  /* Bottom dock */
+  .bottom-dock {
+    position: absolute; left: 0; right: 0; bottom: 0;
+    height: 66px; padding: 10px 12px 12px;
+    background: var(--surface); border-top: 1px solid var(--border);
+    display: flex; align-items: center; gap: 8px; z-index: 20;
+  }
+  .sq-btn {
+    width: 44px; height: 44px; border-radius: 10px;
+    border: 1px solid var(--border); background: var(--surface-2); color: var(--text);
+    display: flex; align-items: center; justify-content: center; cursor: pointer; flex-shrink: 0;
+  }
+  .sq-mic { background: #238636; border-color: transparent; color: #fff; }
+  .sq-mic.recording { background: #da3633; }
+
+  .view-seg {
+    flex: 1; height: 44px; background: var(--surface-2); border: 1px solid var(--border);
+    border-radius: 10px; padding: 3px; display: grid; grid-template-columns: repeat(4, 1fr); gap: 3px;
+  }
+  .v-btn {
+    border: none; background: transparent; color: var(--hint); border-radius: 7px;
+    font-size: 10px; font-weight: 600; cursor: pointer;
+    display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 1px;
+  }
+  .v-btn.active { background: var(--accent); color: #fff; }
+  .v-btn svg { width: 15px; height: 15px; }
+
+  .popover {
+    position: absolute; left: 12px; bottom: 74px; width: 270px;
+    background: var(--surface); border: 1px solid var(--border); border-radius: 14px;
+    padding: 10px; box-shadow: 0 16px 40px rgba(0,0,0,0.5);
+    display: none; flex-direction: column; gap: 6px; z-index: 30;
+  }
+  .popover.open { display: flex; }
+  .pop-row {
+    padding: 10px 12px; border-radius: 9px; background: var(--surface-2);
+    border: 1px solid var(--border); color: var(--text); font-size: 13px; font-weight: 600;
+    cursor: pointer; text-align: left; display: flex; justify-content: space-between; align-items: center;
+  }
+  .pop-sub { font-size: 11px; color: var(--hint); font-weight: 400; }
+</style>
+</head>
+<body>
+<div class="phone">
+  <div class="header">
+    <div class="head-row">
+      <div class="head-title">Планир</div>
+      <button class="icon-search-btn" onclick="toggleSearch()" title="Поиск">
+        <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg>
+      </button>
+    </div>
+    <div class="search-drawer" id="searchDrawer">
+      <input id="searchInput" type="search" placeholder="Найти задачу или #тег..." />
+    </div>
+    <div class="chip-bar" id="catBar">
+      <button class="chip-ico active" data-f="all" title="Невыполненные задачи">📋<span class="b" id="cnt-all">6</span></button>
+      <button class="chip-ico" data-f="0" title="Срочно">🔥<span class="b" id="cnt-0">2</span></button>
+      <button class="chip-ico" data-f="1" title="Обычно">⚡<span class="b" id="cnt-1">2</span></button>
+      <button class="chip-ico" data-f="2" title="Позже">
+        <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="#3fb950" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5M5 12l7-7 7 7"/></svg>
+        <span class="b" id="cnt-2">1</span>
+      </button>
+      <button class="chip-ico" data-f="3" title="Низкий">⏳<span class="b" id="cnt-3">1</span></button>
+      <button class="chip-ico" data-f="done" title="Завершённые" style="color:var(--hint)">✓<span class="b" id="cnt-done">1</span></button>
+    </div>
+  </div>
+
+  <div class="content" id="content"></div>
+
+  <div class="popover open" id="menuPopover">
+    <div class="pop-row" style="flex-direction:column;align-items:stretch;gap:8px;cursor:default">
+      <div style="display:flex;justify-content:space-between"><span>а) Вид и тема</span><span class="pop-sub" id="themeSub">Тёмная</span></div>
+      <div style="display:flex;gap:5px">
+        <button onclick="setTheme('dark')" style="flex:1;padding:6px;border-radius:7px;border:1px solid var(--border);background:var(--accent);color:#fff;font-size:11px;font-weight:600;cursor:pointer">Тёмная</button>
+        <button onclick="setTheme('light')" style="flex:1;padding:6px;border-radius:7px;border:1px solid var(--border);background:var(--bg);color:var(--text);font-size:11px;font-weight:600;cursor:pointer">Светлая</button>
+        <button onclick="alert('Как в Telegram')" style="flex:1;padding:6px;border-radius:7px;border:1px solid var(--border);background:var(--bg);color:var(--text);font-size:11px;font-weight:600;cursor:pointer">TG</button>
+      </div>
+    </div>
+    <button class="pop-row" onclick="alert('б) Настройки профиля')">
+      <div>б) Настройки профиля<div class="pop-sub">Уведомления, сдвиг, 152-ФЗ</div></div>
+      <span>→</span>
+    </button>
+    <button class="pop-row" onclick="alert('в) Настройки почты')">
+      <div>в) Настройки почты<div class="pop-sub">iCloud CalDAV · дайджест</div></div>
+      <span>→</span>
+    </button>
+  </div>
+
+  <div class="bottom-dock">
+    <button class="sq-btn" onclick="toggleMenu()" title="Меню">
+      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M4 7h16M4 12h16M4 17h16"/></svg>
+    </button>
+    <div class="view-seg" id="viewSeg">
+      <button class="v-btn active" data-v="list"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01"/></svg>Список</button>
+      <button class="v-btn" data-v="matrix"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="8" height="8" rx="1"/><rect x="13" y="3" width="8" height="8" rx="1"/><rect x="3" y="13" width="8" height="8" rx="1"/><rect x="13" y="13" width="8" height="8" rx="1"/></svg>Матрица</button>
+      <button class="v-btn" data-v="gantt"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 6h10M7 12h13M4 18h8"/></svg>Гант</button>
+      <button class="v-btn" data-v="cal"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="4" width="18" height="17" rx="2"/><path d="M8 2v4M16 2v4M3 10h18"/></svg>Календ.</button>
+    </div>
+    <button class="sq-btn sq-mic" id="micBtn" onclick="toggleRec()" title="Аудио-задача">
+      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="2" width="6" height="11" rx="3"/><path d="M5 10v2a7 7 0 0 0 14 0v-2M12 19v3M8 22h8"/></svg>
+    </button>
+  </div>
+</div>
+
+<script>
+const GREEN_ARROW = `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="#3fb950" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5M5 12l7-7 7 7"/></svg>`;
+const TASKS = [
+  { id: 1, p: 0, title: 'Согласовать релиз Mini App', due: '14:00 сегодня · #работа', shortDue: '14:00', day: 9, span: [1,2], done: false },
+  { id: 2, p: 0, title: 'Оплатить хостинг и домен', due: '18:00 сегодня · #инфра', shortDue: '18:00', day: 9, span: [1,1], done: false },
+  { id: 3, p: 1, title: 'Подготовить ТЗ по голосу', due: '10 дек, 11:00 · #продукт', shortDue: '10 дек', day: 10, span: [2,2], done: false },
+  { id: 4, p: 1, title: 'Синхронизация почты', due: '11 дек, 16:00 · #почта', shortDue: '11 дек', day: 11, span: [2,3], done: false },
+  { id: 5, p: 2, title: 'Разобрать заметки бэклога', due: '12 дек, Пт · #бэклог', shortDue: '12 дек', day: 12, span: [3,2], done: false },
+  { id: 6, p: 3, title: 'Обновить архив проектов', due: '13 дек, Сб · #архив', shortDue: '13 дек', day: 13, span: [4,2], done: false },
+  { id: 7, p: 3, title: 'Подобрать иконки для темы', due: '8 дек · готово · #дизайн', shortDue: '8 дек', day: 8, span: [1,1], done: true },
+];
+function catIcon(p, done) {
+  if (done) return '✓';
+  return { 0: '🔥', 1: '⚡', 2: GREEN_ARROW, 3: '⏳' }[p] ?? '⏳';
+}
+let filter = 'all', view = 'list', query = '', rec = false, selectedDay = 9;
+
+function updateCounts() {
+  const active = TASKS.filter(t => !t.done);
+  document.getElementById('cnt-all').textContent = active.length;
+  document.getElementById('cnt-0').textContent = active.filter(t => t.p === 0).length;
+  document.getElementById('cnt-1').textContent = active.filter(t => t.p === 1).length;
+  document.getElementById('cnt-2').textContent = active.filter(t => t.p === 2).length;
+  document.getElementById('cnt-3').textContent = active.filter(t => t.p === 3).length;
+  document.getElementById('cnt-done').textContent = TASKS.filter(t => t.done).length;
+}
+
+function filtered() {
+  return TASKS.filter(t => {
+    const fOk = filter === 'all' ? !t.done : filter === 'done' ? t.done : (!t.done && String(t.p) === filter);
+    const qOk = !query || t.title.toLowerCase().includes(query) || t.due.toLowerCase().includes(query);
+    return fOk && qOk;
+  });
+}
+
+function renderTaskButton(t) {
+  return `<button class="task-btn ${t.done ? 'done' : ''}" data-p="${t.p}" onclick="toggleDone(${t.id})">
+    <div class="t-left"><div class="t-name">${t.title}</div><div class="t-sub">${t.due}</div></div>
+    <span class="t-code">${catIcon(t.p, t.done)}</span>
+  </button>`;
+}
+
+function render() {
+  updateCounts();
+  const el = document.getElementById('content');
+  const items = filtered();
+
+  if (view === 'list') {
+    el.innerHTML = `<div class="task-list">${items.map(renderTaskButton).join('')}</div>`;
+  } else if (view === 'matrix') {
+    const q = (p, title) => {
+      const qItems = items.filter(t => t.p === p);
+      return `<div class="quad">
+        <div class="quad-h"><span>${title}</span><span class="quad-cnt">${qItems.length}</span></div>
+        <div class="q-list">${qItems.length ? qItems.map(t => `
+          <button class="q-item ${t.done ? 'done' : ''}" data-p="${t.p}" onclick="toggleDone(${t.id})">
+            <span class="q-title">${t.title}</span>
+            <span class="q-due">${t.shortDue}</span>
+          </button>`).join('') : `<div class="q-empty">Пусто</div>`}
+        </div>
+      </div>`;
+    };
+    el.innerHTML = `<div class="matrix">
+      ${q(0,'🔥 Срочно + Важно')}
+      ${q(1,'⚡ Важно, не срочно')}
+      ${q(2,'↑ Срочно, менее')}
+      ${q(3,'⏳ Позже / Делег.')}
+    </div>`;
+  } else if (view === 'gantt') {
+    el.innerHTML = `<div class="gantt-wrap">
+      <div class="g-title-row"><span>Неделя · 9–13 декабря</span><span>Линия плана</span></div>
+      <div class="g-grid">
+        <div class="g-head"><span>Задача</span><span class="today">Вт 9</span><span>Ср 10</span><span>Чт 11</span><span>Пт 12</span><span>Сб 13</span></div>
+        ${items.map(t => `
+          <div class="g-row">
+            <span class="g-name">${t.title}</span>
+            <button class="g-bar ${t.done ? 'done' : ''}" data-p="${t.p}" style="grid-column:${t.span[0]+1}/span ${t.span[1]}" onclick="toggleDone(${t.id})">
+              <span>${catIcon(t.p, t.done)}</span>${t.span[1] > 1 ? `<span>${t.shortDue}</span>` : ''}
+            </button>
+          </div>`).join('')}
+      </div>
+    </div>`;
+  } else {
+    const dows = ['Пн','Вт','Ср','Чт','Пт','Сб','Вс'].map(d => `<div class="cal-dow">${d}</div>`).join('');
+    const days = Array.from({length:14}, (_,i) => i+7).map(d => {
+      const ds = items.filter(t => t.day === d);
+      const cls = ['cal-day', d===9 ? 'today' : '', d===selectedDay ? 'selected' : ''].filter(Boolean).join(' ');
+      return `<div class="${cls}" onclick="selectDay(${d})">
+        <span>${d}</span>
+        <div class="cal-dots">${ds.map(t => `<span class="cal-dot" style="background:${t.done ? 'var(--done-bd)' : `var(--p${t.p}-bd)`}"></span>`).join('')}</div>
+      </div>`;
+    }).join('');
+    const dayTasks = items.filter(t => t.day === selectedDay);
+    el.innerHTML = `<div class="cal-wrap">
+      <div class="cal-head"><span class="cal-month">Декабрь 2026</span><span class="cal-sub">Выбрано: ${selectedDay} дек</span></div>
+      <div class="cal-grid">${dows}${days}</div>
+      <div class="cal-agenda-h">Задачи на ${selectedDay} декабря (${dayTasks.length})</div>
+      <div class="task-list">${dayTasks.length ? dayTasks.map(renderTaskButton).join('') : '<div class="q-empty" style="padding:16px">На этот день задач нет</div>'}</div>
+    </div>`;
+  }
+}
+
+function selectDay(d) { selectedDay = d; render(); }
+function toggleDone(id) { const t = TASKS.find(x => x.id === id); if (t) t.done = !t.done; render(); }
+function toggleSearch() { const d = document.getElementById('searchDrawer'); d.classList.toggle('open'); if (d.classList.contains('open')) document.getElementById('searchInput').focus(); }
+document.getElementById('catBar').addEventListener('click', e => {
+  const b = e.target.closest('.chip-ico'); if (!b) return;
+  filter = b.dataset.f;
+  document.querySelectorAll('.chip-ico').forEach(x => x.classList.toggle('active', x === b));
+  render();
+});
+document.getElementById('viewSeg').addEventListener('click', e => {
+  const b = e.target.closest('.v-btn'); if (!b) return;
+  view = b.dataset.v;
+  document.querySelectorAll('.v-btn').forEach(x => x.classList.toggle('active', x === b));
+  render();
+});
+document.getElementById('searchInput').addEventListener('input', e => { query = e.target.value.trim().toLowerCase(); render(); });
+function toggleMenu() { document.getElementById('menuPopover').classList.toggle('open'); }
+function setTheme(m){ document.body.classList.toggle('theme-light', m==='light'); document.getElementById('themeSub').textContent = m==='light'?'Светлая':'Тёмная'; }
+function toggleTheme() { const l = document.body.classList.toggle('theme-light'); document.getElementById('themeSub').textContent = 'Сейчас: ' + (l ? 'Светлая' : 'Тёмная'); }
+function toggleRec() { rec = !rec; document.getElementById('micBtn').classList.toggle('recording', rec); }
+render();
+</script>
+</body>
+</html>
