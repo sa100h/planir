@@ -27,6 +27,10 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          # Полная история: тело релиза берётся из аннотированного тега
+          # (`%(contents)`), а для этого нужен сам объект тега в репозитории.
+          fetch-depth: 0
       - name: Тулчейн (по rust-toolchain.toml)
         uses: actions-rust-lang/setup-rust-toolchain@v1
       - name: Кэш сборки
@@ -35,6 +39,14 @@ jobs:
       # должен собираться тем же профилем, что и образ.
       - name: Собрать бинари (server, jobs, seed)
         run: cargo build --release --locked --bins
+      - name: Заметки релиза из аннотированного тега
+        run: |
+          set -euo pipefail
+          git for-each-ref "refs/tags/${GITHUB_REF_NAME}" --format='%(contents)' > release-notes.md
+          if [ ! -s release-notes.md ]; then
+            echo "Релиз ${GITHUB_REF_NAME}" > release-notes.md
+          fi
+          echo "заметок: $(wc -c < release-notes.md) байт"
       - name: Пакет и контрольные суммы
         run: |
           set -euo pipefail
@@ -53,9 +65,9 @@ jobs:
       - name: Опубликовать релиз
         uses: softprops/action-gh-release@v2
         with:
-          # Заметки генерирует GitHub из коммитов/PR между тегами; тело
-          # аннотированного тега остаётся в истории git (`git tag -n99 v0.1.0`).
-          generate_release_notes: true
+          # Тело — аннотация тега (см. шаг выше). `generate_release_notes`
+          # не используем: без PR он даёт только ссылку «Full Changelog».
+          body_path: release-notes.md
           fail_on_unmatched_files: true
           files: |
             dist/*.tar.gz
