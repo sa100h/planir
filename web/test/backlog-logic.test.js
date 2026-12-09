@@ -10,12 +10,23 @@ import assert from 'node:assert/strict';
 import {
   applyLoadError,
   applyPage,
+  calendarCells,
+  dayLabelRu,
+  daysInMonth,
   emptyHint,
+  ganttBar,
+  ganttDays,
+  groupByDay,
   initialState,
   listPlaceholder,
+  monthLabel,
   PAGE_LIMIT,
   pageQuery,
+  shiftMonth,
+  splitByDue,
   tailHint,
+  toLocalDay,
+  visibleTasks,
 } from '../src/screens/backlog/logic.js';
 import { defaultFilters } from '../src/components/filters.js';
 
@@ -239,16 +250,3 @@ test('dayLabelRu: читаемая подпись дня', () => {
   assert.equal(dayLabelRu('не-дата'), '');
   assert.equal(dayLabelRu(null), '');
 });
-
-import {
-  calendarCells,
-  dayLabelRu,
-  daysInMonth,
-  ganttBar,
-  ganttDays,
-  groupByDay,
-  monthLabel,
-  shiftMonth,
-  splitByDue,
-  toLocalDay,
-} from '../src/screens/backlog/logic.js';
