@@ -3,7 +3,7 @@
 // Решения без DOM и без клиента: как собрать запрос страницы, как склеить
 // страницы, что показать вместо списка. Проверяется юнит-тестами в Node.
 
-import { buildQuery, defaultFilters, hasActiveFilters } from '../../components/filters.js';
+import { buildQuery, defaultFilters, hasActiveFilters, filterTasks } from '../../components/filters.js';
 
 /** Размер страницы списка задач. */
 export const PAGE_LIMIT = 50;
@@ -12,6 +12,7 @@ export const PAGE_LIMIT = 50;
 export function initialState() {
   return {
     filters: defaultFilters(),
+    searchOpen: false,
     tasks: [],
     cursor: null,
     hasMore: false,
@@ -72,26 +73,41 @@ export function applyLoadError(current, error, reset) {
  * @returns {'loading'|'error'|'empty'|null} `null` — список можно рисовать.
  */
 export function listPlaceholder(state) {
-  if (state.loading && state.tasks.length === 0) {
+  const visible = visibleTasks(state);
+  if (state.loading && visible.length === 0 && state.tasks.length === 0) {
     return 'loading';
   }
-  if (state.error && state.tasks.length === 0) {
+  if (state.error && visible.length === 0 && state.tasks.length === 0) {
     return 'error';
   }
-  if (state.tasks.length === 0) {
+  if (visible.length === 0) {
     return 'empty';
   }
   return null;
 }
 
-/** Подсказка пустого списка: под фильтрами или вообще. */
-export function emptyHint(filters) {
-  return hasActiveFilters(filters)
-    ? 'Под фильтры ничего не подошло — сбросьте их или измените поиск.'
-    : 'Список пуст. Новые задачи появляются из бота и (следующая карта) из Mini App.';
+/** Подсказка пустого списка: под фильтрами, все выполнено или совсем пусто. */
+export function emptyHint(filters, tasks = []) {
+  if (hasActiveFilters(filters)) {
+    return 'Под фильтры ничего не подошло — сбросьте их или измените поиск.';
+  }
+  if (tasks.length > 0) {
+    return 'Нет невыполненных задач — всё выполнено.';
+  }
+  return 'Список пуст. Новые задачи появляются из бота и (следующая карта) из Mini App.';
 }
 
 /** Подпись хвоста списка: «Показано задач: N». */
 export function tailHint(count) {
   return `Показано задач: ${count}`;
+}
+
+/**
+ * Задачи для показа: фильтр + поиск применяются на клиенте поверх сырых задач.
+ *
+ * @param {object} state
+ * @returns {Array}
+ */
+export function visibleTasks(state) {
+  return filterTasks(state.tasks, state.filters);
 }
