@@ -25,7 +25,8 @@ import {
 } from '@tma.js/sdk';
 import { createApiClient, DEFAULT_BASE_URL } from './api.js';
 import { el, mount } from './components/dom.js';
-import { createTabBar } from './components/nav.js';
+import { createDock, VIEWS } from './components/nav.js';
+import { createMenuSheet } from './components/menu-sheet.js';
 import { createBacklogScreen } from './screens/backlog/index.js';
 import { createCreateScreen } from './screens/create/index.js';
 import { createVoiceScreen } from './screens/voice/index.js';
@@ -191,13 +192,54 @@ export function theme() {
 // ── Запуск страницы ────────────────────────────────────────────────────────
 //
 // Запуск страницы: показать состояние (Telegram/initData/профиль) и собрать
-// оболочку из трёх экранов (P7-T2 «Задачи», P7-T3 «Создать» и «Голос») с нижней
-// навигацией в узле `#app`. Разметка берётся из `index.html`, текст ставится
-// через `textContent` (никакого `innerHTML` с внешними данными — требование по
-// XSS из ТЗ).
+// оболочку с нижним док (R2) в узле `#app`. Разметка берётся из `index.html`,
+// текст ставится через `textContent` (никакого `innerHTML` с внешними данными —
+// требование по XSS из ТЗ).
+//
+// Внизу док: ☰ (меню-лист) слева, переключатель 4 видов (Список / Матрица / Гант /
+// Календ.) по центру, `+` справа (короткий тап → «Создать»; жест удержания — R6).
+// Вид и тема сохраняются в localStorage (`plannir.view` / `plannir.theme`) и
+// применяются к `body` классами `theme-light` и `compact`. Жест удержания `+` —
+// R6 (сейчас короткий тап открывает «Создать»).
 //
 // Оболочка (какой экран показан) живёт здесь, а не в экранах: экраны не знают
 // друг о друге, переходы делаются через `show()`.
+
+const THEME_KEY = 'plannir.theme';
+const VIEW_KEY = 'plannir.view';
+
+/** Прочитать сохранённую тему/вид. Вне localStorage (SSR, старые вкладки) — дефолты. */
+function loadPrefs() {
+  try {
+    return {
+      theme: globalThis.localStorage?.getItem(THEME_KEY) ?? 'dark',
+      view: globalThis.localStorage?.getItem(VIEW_KEY) ?? 'list',
+    };
+  } catch {
+    return { theme: 'dark', view: 'list' };
+  }
+}
+
+function savePref(key, value) {
+  try {
+    globalThis.localStorage?.setItem(key, value);
+  } catch {
+    // Хранилище недоступно (приватный режим) — тема/вид просто не сохраняются.
+  }
+}
+
+/** Применить тему к body (класс `theme-light`) и сохранить её. */
+function applyTheme(mode) {
+  if (typeof document === 'undefined' || !document.body) return;
+  document.body.classList.remove('theme-light', 'compact');
+  if (mode === 'light') document.body.classList.add('theme-light');
+  if (mode === 'compact') document.body.classList.add('compact');
+  savePref(THEME_KEY, mode);
+}
+
+function isValidView(id) {
+  return VIEWS.some((v) => v.id === id);
+}
 
 /** Показать состояние запуска на странице каркаса. */
 async function bootstrapPage() {
@@ -237,6 +279,11 @@ async function bootstrapPage() {
     if (app) {
       // Согласие проверяет сервер: без него список ответит 403 со ссылкой на
       // политику, и экран покажет это человеку (см. `components/states.js`).
+      const { theme: savedTheme, view: savedView } = loadPrefs();
+      let currentTheme = savedTheme;
+      applyTheme(currentTheme);
+      let view = isValidView(savedView) ? savedView : 'list';
+
       const body = el('div', { className: 'shell-body' });
       const screens = {
         backlog: createBacklogScreen({ client, container: body }),
@@ -248,13 +295,59 @@ async function bootstrapPage() {
         settings: createSettingsScreen({ client, container: body }),
       };
 
+      // Листь — по одному на сессию: onClose и переходы в экраны закрывают его.
+      let sheet = null;
+      function closeSheet() {
+        if (sheet) {
+          sheet.close();
+          sheet = null;
+        }
+      }
+
+      function openMenuSheet() {
+        closeSheet();
+        const created = createMenuSheet({
+          theme: currentTheme,
+          onTheme: (mode) => {
+            currentTheme = mode;
+            applyTheme(mode);
+          },
+          onProfile: () => {
+            closeSheet();
+            show('settings');
+          },
+          onEmail: () => {
+            closeSheet();
+            show('calendar');
+          },
+          onClose: () => {
+            sheet = null;
+          },
+        });
+        sheet = created;
+        document.body.append(created.root);
+      }
+
+      const dock = createDock({
+        view,
+        onMenu: () => openMenuSheet(),
+        onSelectView: (id) => {
+          view = id;
+          savePref(VIEW_KEY, id);
+          dock.refresh(id);
+        },
+        onAdd: () => show('create'),
+      });
+
+      const shell = el('div', { className: 'shell', children: [body, dock.root] });
+      mount(app, shell);
+
       async function show(id) {
         const active = screens[id] ?? screens.backlog;
-        mount(app, el('div', { className: 'shell', children: [body, createTabBar({ active: id, onSelect: show })] }));
         await active.mount();
       }
 
-      globalThis.plannir = { client, screens, show, get screen() { return screens.backlog; } };
+      globalThis.plannir = { client, screens, show, get screen() { return screens.backlog; }, get view() { return view; } };
       screen = screens.backlog;
       await show('backlog');
     }
