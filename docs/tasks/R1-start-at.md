@@ -51,7 +51,9 @@ test result: ok. 222 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; fi
   отсутствует в удалённом репозитории (проверено `git branch -r`, `git branch -a | grep -i redesign`,
   `git log --all --grep='redesign'`). Следствие: карточка должна быть слита в `redesign` после её
   создания координатором. Не пушится в `main` и `redesign` напрямую (см. указания владельца).
-- **Старт снимается через `startAt: null`** (после обновления задачи) — явно работало в тесте
-  `update_start_at_and_reject_start_after_due` (старт == срок разрешён).
+- **Старт снимается через `startAt: null`** — проверено в
+  `update_start_at_and_reject_start_after_due` (вместе с тестом `null`-снятия и старт == срок).
+  При этом навеяно правкой: `TaskClear::is_empty()` не учитывал `start_at` — без этой правки
+  тело `{"startAt": null}` считалось пустым no-op и снятие не применялось. Тест поймал ошибку.
 - `planner_check` сейчас содержит применённую миграцию 20261209000000_tasks_start_at.sql (
   тесты прогонялись против живой БД).
