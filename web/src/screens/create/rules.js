@@ -45,7 +45,8 @@ export function parseTags(raw) {
 /**
  * Проверить форму и собрать тело `POST /api/v1/tasks`.
  *
- * @param {object} value поля формы (`title`, `description`, `dueAt`, `priority`, `tags`).
+ * @param {object} value поля формы (`title`, `description`, `dueAt`, `startAt`,
+ *   `priority`, `tags`).
  * @param {Date} [now] момент проверки (для окна срока).
  * @returns {{errors: Record<string, string>, payload: object|null, valid: boolean}}
  */
@@ -89,6 +90,34 @@ export function validateForm(value, now = new Date()) {
     }
   }
 
+  let startAt = null;
+  if (value.startAt) {
+    if (value.startAt instanceof Date) {
+      startAt = value.startAt;
+    } else {
+      // Сырая строка из <input type="date"> (YYYY-MM-DD) → локальная ночь.
+      const parts = String(value.startAt)
+        .split('-')
+        .map((part) => Number.parseInt(part, 10));
+      if (parts.length !== 3 || parts.some((part) => Number.isNaN(part))) {
+        errors.startAt = 'Дата начала не разобрана: укажите дату.';
+      } else {
+        startAt = new Date(parts[0], parts[1] - 1, parts[2], 0, 0, 0, 0);
+        if (Number.isNaN(startAt.getTime())) {
+          errors.startAt = 'Дата начала не разобрана: укажите дату.';
+          startAt = null;
+        }
+      }
+    }
+    if (startAt && Number.isNaN(startAt.getTime())) {
+      errors.startAt = 'Дата начала не разобрана: укажите дату.';
+      startAt = null;
+    }
+    if (startAt && dueAt && startAt.getTime() > dueAt.getTime()) {
+      errors.startAt = 'Дата начала позже срока.';
+    }
+  }
+
   if (Object.keys(errors).length > 0) {
     return { errors, payload: null, valid: false };
   }
@@ -101,6 +130,9 @@ export function validateForm(value, now = new Date()) {
   }
   if (dueAt) {
     payload.dueAt = dueAt.toISOString();
+  }
+  if (startAt) {
+    payload.startAt = startAt.toISOString();
   }
   payload.priority = priority;
   if (tags.length > 0) {

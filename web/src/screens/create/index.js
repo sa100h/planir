@@ -27,12 +27,21 @@ import { formView, successBlock } from './views.js';
 export function createCreateScreen({ client, container, onCreated = null, now = () => new Date() }) {
   const state = initialState();
 
-  /** Записать значение поля и снять прежнюю причину отказа с него. */
+  /**
+   * Записать значение поля и снять прежнюю причину отказа с него.
+   * Ключи ошибок логические (`startAt`), а поля — русские имена ввода;
+   * маппинг один на один.
+   */
+  const ERROR_KEY_BY_FIELD = { startDate: 'startAt', dueDate: 'dueAt', dueTime: 'dueAt' };
   function setField(event) {
     const name = event.target.name;
     state[name] = event.target.value;
     if (state.errors[name]) {
       delete state.errors[name];
+    }
+    const logical = ERROR_KEY_BY_FIELD[name];
+    if (logical && state.errors[logical]) {
+      delete state.errors[logical];
     }
   }
 

@@ -896,6 +896,180 @@ a {
   color: var(--text);
 }
 
+/* ---------------------------------------------------------------------------
+ * R5 — представления «Гант» и «Календарь»: шкала Ганта, сетка месяца,
+ * секция «Без даты». Токены взяты из R2: палитра P0/P1/P2/P3, светлая тема,
+ * компактный режим.
+ * ------------------------------------------------------------------------- */
+
+/* Точки и полосы — насыщенные цвета категорий (в ячейках сетки насыщенная
+ * заливка неуместна, но контур и текст критичны). */
+:root {
+  --gantt-h: 26px;
+}
+
+.gantt-scale,
+.gantt-track {
+  display: grid;
+  gap: 2px;
+}
+
+.gantt-head {
+  display: grid;
+  grid-template-columns: 180px 1fr;
+  gap: 8px;
+  align-items: end;
+  position: sticky;
+  top: 0;
+  background: var(--bg);
+  z-index: 2;
+  padding: 4px 0;
+  border-bottom: 1px solid var(--border);
+}
+
+.gantt-label {
+  min-width: 0;
+  font-size: 13px;
+  color: var(--muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.gantt-scale {
+  gap: 2px;
+}
+
+.gantt-day {
+  text-align: center;
+  font-size: 10px;
+  color: var(--muted);
+  padding: 2px 0;
+  border-radius: var(--radius-sm);
+}
+
+.gantt-day-today {
+  background: var(--accent);
+  color: #fff;
+  font-weight: 700;
+}
+
+.gantt-body {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 6px 0;
+}
+
+.gantt-row {
+  display: grid;
+  grid-template-columns: 180px 1fr;
+  gap: 8px;
+  align-items: center;
+}
+
+.gantt-row .gantt-label {
+  font-size: 13px;
+  color: var(--text);
+  font-weight: 600;
+}
+
+.gantt-track {
+  position: relative;
+  min-height: var(--gantt-h);
+  background: var(--elevated);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  overflow: hidden;
+}
+
+.gantt-bar {
+  align-self: center;
+  height: calc(var(--gantt-h) - 10px);
+  margin: 3px 0;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+  background: #9ca3af;
+}
+
+.gantt-bar-p0 { background: var(--p0-bg); border-color: var(--p0-bd); }
+.gantt-bar-p1 { background: var(--p1-bg); border-color: var(--p1-bd); }
+.gantt-bar-p2 { background: var(--p2-bg); border-color: var(--p2-bd); }
+.gantt-bar-p3 { background: var(--p3-bg); border-color: var(--p3-bd); }
+.gantt-bar-done { background: var(--done-bg); border-color: var(--done-bd); }
+
+.gantt-empty {
+  color: var(--muted);
+  padding: 12px 0;
+}
+
+/* --- Календарь --- */
+
+.cal {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.cal-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.cal-title {
+  flex: 1;
+  text-align: center;
+  font-size: 17px;
+  font-weight: 700;
+}
+
+.cal-nav {
+  width: 36px;
+  height: 36px;
+  font-size: 22px;
+  line-height: 1;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--elevated);
+  color: var(--text);
+  cursor: pointer;
+}
+
+.cal-weekdays,
+.cal-grid {
+  display: grid;
+  grid-template-columns: repeat(7, 1fr);
+  gap: 4px;
+}
+
+.cal-wd {
+  text-align: center;
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  padding-bottom: 2px;
+}
+
+.cal-day {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+  min-height: 52px;
+  padding: 4px 2px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--elevated);
+  cursor: pointer;
+  font: inherit;
+  color: var(--text);
+}
+
 .q-item:focus-visible {
   outline: 2px solid var(--accent);
 }
@@ -965,3 +1139,83 @@ body.compact .q-item {
 body.compact .q-title {
   font-size: 12px;
 }
+
+.cal-day-out { opacity: 0.45; }
+
+.cal-day-today {
+  border-color: var(--accent);
+  box-shadow: inset 0 0 0 1px var(--accent);
+}
+
+.cal-day-selected {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #fff;
+}
+
+.cal-day-selected .cal-num { color: #fff; }
+
+.cal-day-selected .cal-dots .cal-dot,
+.cal-day-selected .cal-dots .cal-more { opacity: 0.95; }
+
+.cal-num { font-size: 13px; font-weight: 600; color: inherit; }
+
+.cal-dots {
+  display: flex;
+  gap: 2px;
+  align-items: center;
+  min-height: 6px;
+}
+
+.cal-dot {
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: #9ca3af;
+}
+
+.cal-dot-p0 { background: var(--p0-tx); }
+.cal-dot-p1 { background: var(--p1-tx); }
+.cal-dot-p2 { background: var(--p2-tx); }
+.cal-dot-p3 { background: var(--p3-tx); }
+.cal-dot-done { background: var(--done-tx); }
+
+.cal-more { font-size: 8px; color: var(--muted); line-height: 1; }
+
+.cal-day-list { display: flex; flex-direction: column; gap: 6px; }
+
+.cal-day-title {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 700;
+}
+
+.cal-day-empty {
+  color: var(--muted);
+  margin: 0;
+  font-size: 14px;
+}
+
+/* --- Секция «Без даты» (общая для Ганта и Календаря) --- */
+
+.no-date {
+  margin-top: 6px;
+  border-top: 1px dashed var(--border);
+  padding-top: 10px;
+}
+
+.no-date-h {
+  margin: 0 0 8px 0;
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--muted);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.no-date .task-list { margin: 0; padding: 0; }
+
+/* --- Компактный режим (body.compact) --- */
+
+body.compact .cal-day { min-height: 42px; }
+body.compact .gantt-label { font-size: 12px; }
