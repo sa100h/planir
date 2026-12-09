@@ -107,6 +107,7 @@ impl VoiceTranscriber for OpenAiStt {
 
         let status = response.status();
         if !status.is_success() {
+            crate::metrics::record_voice_stt_failure(status.as_u16());
             return Err(classify_status(status));
         }
 

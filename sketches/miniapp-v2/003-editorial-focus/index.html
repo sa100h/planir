@@ -1,0 +1,284 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Планир TMA — Вариант 3: Editorial Focus</title>
+<style>
+  :root {
+    --bg: #faf8f5;
+    --surface: #ffffff;
+    --surface-2: #f1ede6;
+    --text: #1c1917;
+    --hint: #78716c;
+    --border: #e7e2da;
+    --p0: #dc2626; --p0-tint: #fef2f2;
+    --p1: #d97706; --p1-tint: #fffbeb;
+    --p2: #2563eb; --p2-tint: #eff6ff;
+    --p3: #57534e; --p3-tint: #f5f5f4;
+  }
+  body.theme-dark {
+    --bg: #161514;
+    --surface: #211f1d;
+    --surface-2: #2c2926;
+    --text: #f5f3ef;
+    --hint: #a8a29e;
+    --border: #332f2b;
+    --p0-tint: #2d1616;
+    --p1-tint: #2b2112;
+    --p2-tint: #152136;
+    --p3-tint: #242220;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    background: #111;
+    color: var(--text);
+    display: flex;
+    justify-content: center;
+    padding: 16px 8px;
+    min-height: 100vh;
+  }
+  .phone {
+    width: 390px;
+    height: 844px;
+    background: var(--bg);
+    border-radius: 36px;
+    border: 6px solid #2b2b2b;
+    overflow: hidden;
+    display: flex;
+    flex-direction: column;
+    position: relative;
+    box-shadow: 0 24px 60px rgba(0,0,0,0.55);
+  }
+  .hero {
+    padding: 20px 20px 14px;
+    flex-shrink: 0;
+  }
+  .hero-kicker { font-size: 11px; text-transform: uppercase; letter-spacing: 0.08em; color: var(--hint); font-weight: 600; }
+  .hero-title { font-size: 26px; font-weight: 700; letter-spacing: -0.02em; margin-top: 4px; }
+
+  .segmented-wrap {
+    padding: 0 20px 14px;
+    flex-shrink: 0;
+  }
+  .segmented {
+    display: flex;
+    background: var(--surface-2);
+    padding: 4px;
+    border-radius: 14px;
+    gap: 4px;
+  }
+  .seg-btn {
+    flex: 1;
+    border: none;
+    background: transparent;
+    color: var(--hint);
+    padding: 8px 4px;
+    border-radius: 10px;
+    font-size: 12px;
+    font-weight: 600;
+    cursor: pointer;
+    transition: background .15s, color .15s;
+  }
+  .seg-btn.active { background: var(--surface); color: var(--text); box-shadow: 0 2px 6px rgba(0,0,0,0.08); }
+  .seg-btn.active[data-p="0"] { color: var(--p0); }
+  .seg-btn.active[data-p="1"] { color: var(--p1); }
+  .seg-btn.active[data-p="2"] { color: var(--p2); }
+
+  .feed {
+    flex: 1;
+    overflow-y: auto;
+    padding: 0 20px 104px;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+  }
+  .item-btn {
+    width: 100%;
+    text-align: left;
+    border: 1px solid var(--border);
+    border-radius: 18px;
+    padding: 15px 16px;
+    cursor: pointer;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    transition: transform .12s;
+  }
+  .item-btn:active { transform: scale(0.985); }
+  .item-btn[data-p="0"] { background: var(--p0-tint); border-color: rgba(220,38,38,0.28); }
+  .item-btn[data-p="1"] { background: var(--p1-tint); border-color: rgba(217,119,6,0.28); }
+  .item-btn[data-p="2"] { background: var(--p2-tint); border-color: rgba(37,99,235,0.25); }
+  .item-btn[data-p="3"] { background: var(--p3-tint); }
+  .item-btn.done { opacity: 0.5; }
+  .item-btn.done .item-title { text-decoration: line-through; }
+
+  .item-row { display: flex; justify-content: space-between; align-items: center; }
+  .cat-pill {
+    font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.04em;
+  }
+  .item-btn[data-p="0"] .cat-pill { color: var(--p0); }
+  .item-btn[data-p="1"] .cat-pill { color: var(--p1); }
+  .item-btn[data-p="2"] .cat-pill { color: var(--p2); }
+  .item-btn[data-p="3"] .cat-pill { color: var(--p3); }
+  .item-due { font-size: 12px; color: var(--hint); }
+  .item-title { font-size: 16px; font-weight: 600; color: var(--text); line-height: 1.35; }
+
+  /* Floating corner capsules */
+  .corner-menu {
+    position: absolute;
+    left: 20px; bottom: 22px;
+    height: 48px;
+    padding: 0 18px;
+    border-radius: 999px;
+    border: 1px solid var(--border);
+    background: var(--surface);
+    color: var(--text);
+    font-size: 14px;
+    font-weight: 600;
+    cursor: pointer;
+    box-shadow: 0 8px 24px rgba(0,0,0,0.14);
+    z-index: 20;
+  }
+  .corner-voice {
+    position: absolute;
+    right: 20px; bottom: 20px;
+    width: 56px; height: 56px;
+    border-radius: 999px;
+    border: none;
+    background: var(--text);
+    color: var(--bg);
+    font-size: 22px;
+    cursor: pointer;
+    box-shadow: 0 10px 26px rgba(0,0,0,0.22);
+    z-index: 20;
+  }
+  .corner-voice.recording { background: #dc2626; color: #fff; }
+
+  /* Full-height side drawer from left */
+  .drawer-mask {
+    position: absolute; inset: 0;
+    background: rgba(0,0,0,0.4);
+    display: none;
+    z-index: 30;
+  }
+  .drawer-mask.open { display: block; }
+  .drawer {
+    width: 290px; height: 100%;
+    background: var(--surface);
+    padding: 28px 18px;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    border-right: 1px solid var(--border);
+  }
+  .drawer h2 { font-size: 18px; margin-bottom: 6px; }
+  .d-btn {
+    padding: 13px 14px;
+    border-radius: 14px;
+    border: 1px solid var(--border);
+    background: var(--surface-2);
+    color: var(--text);
+    text-align: left;
+    font-size: 14px;
+    font-weight: 600;
+    cursor: pointer;
+  }
+  .d-sub { font-size: 12px; color: var(--hint); font-weight: 400; margin-top: 3px; }
+</style>
+</head>
+<body>
+<div class="phone">
+  <div class="hero">
+    <div class="hero-kicker">Планир · Вариант 3 · Editorial</div>
+    <div class="hero-title">Задачи на фокус</div>
+  </div>
+
+  <div class="segmented-wrap">
+    <div class="segmented" id="segBar">
+      <button class="seg-btn active" data-p="all">Все</button>
+      <button class="seg-btn" data-p="0">Срочно</button>
+      <button class="seg-btn" data-p="1">Обычно</button>
+      <button class="seg-btn" data-p="2">Позже</button>
+      <button class="seg-btn" data-p="3">Низкий</button>
+    </div>
+  </div>
+
+  <div class="feed" id="feed"></div>
+
+  <button class="corner-menu" onclick="openDrawer()">☰ Меню</button>
+  <button class="corner-voice" id="voiceBtn" onclick="toggleRec()" title="Записать аудио-задачу">🎙</button>
+
+  <div class="drawer-mask" id="drawerMask" onclick="if(event.target===this)closeDrawer()">
+    <div class="drawer">
+      <h2>Навигация и вид</h2>
+      <button class="d-btn" onclick="toggleTheme()">
+        а) Вид и тема
+        <div class="d-sub" id="themeHint">Сейчас: Светлая бумага</div>
+      </button>
+      <button class="d-btn" onclick="alert('Открыто: б) Настройки профиля')">
+        б) Настройки профиля
+        <div class="d-sub">Напоминания, имя, удаление данных</div>
+      </button>
+      <button class="d-btn" onclick="alert('Открыто: в) Настройки почты')">
+        в) Настройки почты
+        <div class="d-sub">Синхронизация ящика и дайджест</div>
+      </button>
+    </div>
+  </div>
+</div>
+
+<script>
+const TASKS = [
+  { id: 1, p: 0, label: 'Срочно', title: 'Согласовать релиз Mini App с командой', due: 'Сегодня, 14:00', done: false },
+  { id: 2, p: 0, label: 'Срочно', title: 'Оплатить хостинг и продлить домен', due: 'Сегодня, 18:00', done: false },
+  { id: 3, p: 1, label: 'Обычно', title: 'Подготовить ТЗ по голосовому вводу', due: 'Завтра, 11:00', done: false },
+  { id: 4, p: 1, label: 'Обычно', title: 'Проверить синхронизацию почты и календаря', due: 'Четверг', done: false },
+  { id: 5, p: 2, label: 'Позже', title: 'Разобрать старые заметки в бэклоге', due: 'На неделе', done: false },
+  { id: 6, p: 3, label: 'Низкий', title: 'Подобрать иконки для тёмной темы', due: 'Без срока', done: true },
+];
+let activeP = 'all';
+let rec = false;
+
+function render() {
+  const feed = document.getElementById('feed');
+  const items = TASKS.filter(t => activeP === 'all' || String(t.p) === activeP);
+  feed.innerHTML = items.map(t => `
+    <button class="item-btn ${t.done ? 'done' : ''}" data-p="${t.p}" onclick="toggleDone(${t.id})">
+      <div class="item-row">
+        <span class="cat-pill">${t.label}</span>
+        <span class="item-due">${t.due}</span>
+      </div>
+      <div class="item-title">${t.title}</div>
+    </button>
+  `).join('');
+}
+function toggleDone(id) {
+  const t = TASKS.find(x => x.id === id);
+  if (t) t.done = !t.done;
+  render();
+}
+document.getElementById('segBar').addEventListener('click', e => {
+  const b = e.target.closest('.seg-btn');
+  if (!b) return;
+  activeP = b.dataset.p;
+  document.querySelectorAll('.seg-btn').forEach(x => x.classList.toggle('active', x === b));
+  render();
+});
+function openDrawer() { document.getElementById('drawerMask').classList.add('open'); }
+function closeDrawer() { document.getElementById('drawerMask').classList.remove('open'); }
+function toggleTheme() {
+  const dark = document.body.classList.toggle('theme-dark');
+  document.getElementById('themeHint').textContent = 'Сейчас: ' + (dark ? 'Тёмная' : 'Светлая бумага');
+}
+function toggleRec() {
+  rec = !rec;
+  const b = document.getElementById('voiceBtn');
+  b.classList.toggle('recording', rec);
+  b.textContent = rec ? '⏹' : '🎙';
+}
+render();
+</script>
+</body>
+</html>

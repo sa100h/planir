@@ -1,33 +1,29 @@
 name: CI
 
-# CI выполняется на локальном (self-hosted) раннере, зарегистрированном на хосте
-# стенда. Причина переезда: у приватного репозитория включено 2000 минут
-# GitHub-hosted раннеров, и после их исчерпания джобы не стартуют вовсе
-# («The job was not started because recent account payments have failed or your
-# spending limit needs to be increased»). Self-hosted раннеры не тарифицируются —
-# проверено живым прогоном: workflow `self-hosted check` на раннере
-# `ci-host-planner` прошёл полностью (6 шагов, success) в том же пуше, где
-# все джобы ubuntu-latest упали с нулём выполненных шагов.
+# CI выполняется на ГИТХАБ-ХОСТЕД раннерах (`ubuntu-latest`).
 #
-# Раннер видит живой стенд хоста (PostgreSQL 18 по unix-сокету, Redis на 6379),
-# поэтому сервисные контейнеры в джобе `test` больше не поднимаются: это те же
-# сервисы, на которых работает локальный гейт `scripts/gate.sh`.
+# История решения (обе стороны):
+#   * P0-T2a: переезд на self-hosted `[self-hosted, linux]`, потому что у
+#     приватного репозитория исчерпались 2000 минут GitHub-hosted и джобы не
+#     стартовали вовсе.
+#   * Текущая правка (указание владельца): лимиты обновлены, возвращаемся на
+#     `ubuntu-latest`. Причина — единственный self-hosted раннер на хосте
+#     зарегистрирован на ДРУГОЙ репозиторий (`sa100h/mcp-rs-pg`), поэтому джобы
+#     планировщика висели в `queued` неограниченно.
 #
-# Настройка хоста (одноразово, вне репозитория): rustup 1.99.0 с clippy и rustfmt,
-# `cargo-audit` 0.22.2, `cargo-deny` 0.20.2 (политика `deny.toml` проверена именно
-# на 0.20.2), `podman-compose`, `psql`. В `.env` раннера — PATH с `~/.cargo/bin`
-# и `~/.local/bin`.
-#
-# Запускается:
-#   - push на любую ветку (включая рабочие ветки задач — по карте P0-T2a);
-#   - pull_request;
-#   - кнопка «Run workflow» в веб-интерфейсе.
-#
-# Секреты: в этом файле их нет.
-
+# Триггеры СОЗНАТЕЛЬНО редкие. Раньше стоял `push:` без фильтра — каждый коммит
+# воркера (включая сторожевые WIP) поднимал полный прогон: замер прежней волны —
+# 871 прогон / ~8700 минут на 22 карты. Теперь прогон запускают только:
+#   * push в `main` (и релизные `rc-*`/`release-*`) — вердикт по слитому дереву;
+#   * PR, готовый к ревью (`ready_for_review`/`opened`/`reopened`) — гейт мержа;
+#   * кнопка «Run workflow».
+# Коммиты в рабочей ветке сами по себе прогон НЕ запускают: вердикт ветки
+# берётся из прогона её PR.
 on:
   push:
+    branches: [main, 'rc-*', 'release-*']
   pull_request:
+    types: [opened, reopened, ready_for_review]
   workflow_dispatch:
 
 # Отменяем новые прогоны, если запуск в той же ветке выше в очереди.
@@ -37,15 +33,14 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
-  # Кэш сборки — общий с рабочим чекаутом: артефакты зависимостей переиспользуются,
-  # холодная сборка не нужна. Две сборки в одном каталоге cargo выстраивает в
-  # очередь сам (блокировка каталога) — данные не портятся, только ждут.
-  CARGO_TARGET_DIR: /home/dev/projects/planner/target
-  # Стенд — на том же хосте, что раннер: PostgreSQL по unix-сокету
-  # (peer-аутентификация для пользователя раннера), Redis на 6379. База — та же,
-  # что у разработки: испытания работают на своих фикстурах и не считают
-  # абсолютные числа в общих таблицах (AGENTS.md), миграции идемпотентны.
-  DATABASE_URL: postgres:///planner?host=/var/run/postgresql&user=planner
+  # Каталог сборки — по умолчанию (`./target`), его кэширует Swatinem/rust-cache.
+  # Абсолютный путь бывшего self-hosted стенда (`/home/dev/projects/planner/target`)
+  # здесь недопустим: на hosted-раннере его нет, а в `.cargo/config.toml` абсолютный
+  # путь роняет сборку с `Permission denied` (проверено ранее).
+  RUST_BACKTRACE: 1
+  # Стенд — сервисные контейнеры джобы `test` (см. `services`), не хостовые
+  # PostgreSQL/Redis: на hosted-раннере хостового стенда нет.
+  DATABASE_URL: postgres://planner:planner@127.0.0.1:5432/planner
   REDIS_URL: redis://127.0.0.1:6379
 
 # Darwin (macOS) в CI специально не тестируем — см. docs/decisions.md D2.
@@ -53,36 +48,88 @@ env:
 jobs:
   fmt:
     name: fmt
-    runs-on: [self-hosted, linux]
+    runs-on: ubuntu-latest
     steps:
       - name: Checkout
         uses: actions/checkout@v4
-      # Тулчейн зафиксирован rust-toolchain.toml (1.99.0) и уже стоит на хосте
-      # раннера — отдельный шаг установки не нужен.
+      # Тулчейн фиксирован rust-toolchain.toml (1.99.0) — action читает его сам
+      # и доставляет clippy/rustfmt, отдельного шага установки не нужно.
+      - name: Тулчейн (по rust-toolchain.toml)
+        uses: actions-rust-lang/setup-rust-toolchain@v1
+        with:
+          components: rustfmt, clippy
       - name: cargo fmt --check
         run: cargo fmt --check
 
   clippy:
     name: clippy
-    runs-on: [self-hosted, linux]
+    runs-on: ubuntu-latest
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+      - name: Тулчейн (по rust-toolchain.toml)
+        uses: actions-rust-lang/setup-rust-toolchain@v1
+        with:
+          components: rustfmt, clippy
+      - name: Кэш сборки
+        uses: Swatinem/rust-cache@v2
       - name: cargo clippy --all-targets -- -D warnings
         run: cargo clippy --all-targets -- -D warnings
 
   test:
     name: test
-    runs-on: [self-hosted, linux]
+    runs-on: ubuntu-latest
     needs: [fmt, clippy]
+    # Сервисы поднимаются контейнерами рядом с джобой: на hosted-раннере нет
+    # хостовых PostgreSQL 18 и Redis, на которых шли испытания ранее.
+    services:
+      postgres:
+        image: postgres:18
+        env:
+          POSTGRES_USER: planner
+          POSTGRES_PASSWORD: planner
+          POSTGRES_DB: planner
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U planner -d planner"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 10
+      redis:
+        image: redis:7-alpine
+        ports: ['6379:6379']
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 10
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+      - name: Тулчейн (по rust-toolchain.toml)
+        uses: actions-rust-lang/setup-rust-toolchain@v1
+        with:
+          components: rustfmt, clippy
+      - name: Кэш сборки
+        uses: Swatinem/rust-cache@v2
+      # Схема обязана существовать до испытаний: раньше её приносила джоба
+      # `stand` на общем хостовом стенде, теперь миграции применяются здесь.
+      - name: Миграции схемы (идемпотентно, дважды)
+        env:
+          # Фикстура-заглушка: приложение читает токен из конфига, боевого в CI нет.
+          TELEGRAM_BOT_TOKEN: "123456:TEST-FIXTURE-TOKEN"
+        run: |
+          set -o pipefail
+          cargo build --locked --bin server
+          ./target/debug/server --migrate
+          ./target/debug/server --migrate
+          echo "--migrate: повторный прогон exit 0 (идемпотентно)"
       # Видимое доказательство в логе: живые сервисы, на которых идут испытания.
-      # redis-cli на хосте нет — проверяем Redis по протоколу RESP через python3.
+      # redis-cli в образе раннера есть, но проверяем по протоколу RESP — так
+      # проверка не зависит от наличия клиента.
       - name: Show services (postgres 18, redis)
         run: |
-          psql -d planner -Atc "SELECT version();"
+          psql "${DATABASE_URL}" -Atc "SELECT version();"
           python3 - <<'PY'
           import socket
           s = socket.create_connection(("127.0.0.1", 6379), timeout=10)
@@ -102,36 +149,57 @@ jobs:
 
   audit:
     name: audit
-    runs-on: [self-hosted, linux]
+    runs-on: ubuntu-latest
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+      - name: Тулчейн (по rust-toolchain.toml)
+        uses: actions-rust-lang/setup-rust-toolchain@v1
+      # Готовые бинари вместо `cargo install` (тот собирался бы минутами на
+      # каждом прогоне).
+      - name: cargo-audit
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-audit
       # cargo-audit читает ignore-список из .cargo/audit.toml (D12/D13).
       - name: cargo audit
         run: cargo audit
 
   deny:
     name: deny
-    runs-on: [self-hosted, linux]
+    runs-on: ubuntu-latest
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+      - name: Тулчейн (по rust-toolchain.toml)
+        uses: actions-rust-lang/setup-rust-toolchain@v1
       # Версия закреплена: политика deny.toml проверена именно на 0.20.2 (D12).
+      - name: cargo-deny 0.20.2
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-deny@0.20.2
       - name: cargo deny check (0.20.2)
         run: |
           cargo deny --version
           cargo deny check
 
-  # Mini App (P7-T1): сборка статики на том же self-hosted раннере. Node и npm
-  # стоят на хосте (node 26 / npm 11), поэтому `setup-node` не используется — он
-  # тянул бы загрузку из интернета на каждый прогон. `npm ci` идёт по lock-файлу
-  # и берёт пакеты из кеша `~/.npm`, так что джоба занимает десятки секунд.
+  # Mini App (P7-T1): сборка статики. Node ставится явно (хостового node 26,
+  # как на self-hosted стенде, у hosted-раннера нет).
   web:
     name: web
-    runs-on: [self-hosted, linux]
+    runs-on: ubuntu-latest
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+      - name: Node
+        uses: actions/setup-node@v4
+        with:
+          # Версия закреплена под поведение `node --test test/`: на 22 раннер
+          # принимал каталог `test/` за один тест-файл и краснел («tests 1, fail 1»),
+          # на 26 (было на self-hosted) — 168 тестов зелёные.
+          node-version: '26'
+          cache: npm
+          cache-dependency-path: web/package-lock.json
       - name: Версии инструментов
         run: node --version && npm --version
       - name: Установить зависимости по lock-файлу
@@ -182,18 +250,22 @@ jobs:
 
   build-release:
     name: build-release
-    runs-on: [self-hosted, linux]
+    runs-on: ubuntu-latest
     needs: [fmt, clippy, test, audit, deny]
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+      - name: Тулчейн (по rust-toolchain.toml)
+        uses: actions-rust-lang/setup-rust-toolchain@v1
+      - name: Кэш сборки
+        uses: Swatinem/rust-cache@v2
       # Тяжёлая релизная сборка с LTO живёт только в CI (D5) — отключать LTO нельзя.
       - name: cargo build --release --locked (LTO — по умолчанию, решение D5)
         run: cargo build --release --locked
 
   stand:
     name: stand
-    runs-on: [self-hosted, linux]
+    runs-on: ubuntu-latest
     needs: [build-release]
     env:
       # Фикстура локального стенда — не боевой секрет (см. security.yml:load).
@@ -202,6 +274,10 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+      - name: Тулчейн (по rust-toolchain.toml)
+        uses: actions-rust-lang/setup-rust-toolchain@v1
+      - name: Кэш сборки
+        uses: Swatinem/rust-cache@v2
       # Dockerfile в ветках до P9-волны может отсутствовать: проверка наличия —
       # на уровне ШАГА. `hashFiles()` в `jobs.<id>.if` недопустим (доступен только
       # в контекстах шага), из-за него GitHub отвергал весь workflow-файл.
@@ -214,39 +290,42 @@ jobs:
             echo "exists=no" >> "$GITHUB_OUTPUT"
           fi
       # Миграции отдельным шагом до старта приложения (требование ТЗ § P9-T1).
-      # Запускаем бинарь со своим DSN на стенд хоста (то же, что env-блок ci.yml).
       # Второй прогон — доказательство идемпотентности: sqlx пропускает уже
       # применённые миграции, схема не меняется, exit 0. `set -e` ловит любой
       # ненулевой код — молчаливый «пропуск» невозможен.
       - name: Применить миграции --migrate (повторный прогон идемпотентен)
         run: |
           set -o pipefail
-          # Бинарь лежит в общем CARGO_TARGET_DIR (env джобы выше), а НЕ в ./target
-          # рабочей копии раннера. Относительный путь давал exit 127:
-          # «./target/release/server: No such file or directory».
-          # Сборка здесь же — джобы build-release и stand идут параллельно,
-          # полагаться на бинарь из соседней джобы нельзя.
+          # Свои PostgreSQL и Redis этой джобы: hosted-раннер хостового стенда
+          # не имеет (в прежней версии здесь были сервисы хоста).
+          docker run -d --name ci-planner-db -p 5432:5432 \
+            -e POSTGRES_USER=planner -e POSTGRES_PASSWORD=planner -e POSTGRES_DB=planner \
+            postgres:18
+          docker run -d --name ci-planner-redis -p 6379:6379 redis:7-alpine
+          for _ in $(seq 1 30); do
+            docker run --rm --network host postgres:18 \
+              pg_isready -h 127.0.0.1 -p 5432 -U planner && break
+            sleep 2
+          done
+          export DATABASE_URL="postgres://planner:planner@127.0.0.1:5432/planner"
+          export REDIS_URL="redis://127.0.0.1:6379"
           cargo build --release --locked --bin server
-          SERVER="${CARGO_TARGET_DIR}/release/server"
-          export DATABASE_URL="postgres:///planner?host=/var/run/postgresql&user=planner"
-          "${SERVER}" --migrate
+          ./target/release/server --migrate
           echo "--migrate: первый прогон exit 0"
-          "${SERVER}" --migrate
+          ./target/release/server --migrate
           echo "--migrate: повторный прогон exit 0 (идемпотентно)"
           echo "--- таблицы после --migrate ---"
-          psql -d planner -c '\dt'
+          docker exec ci-planner-db psql -U planner -d planner -c '\dt'
       # Живая проверка готовности: поднять сервер со **своей** копией схемы и
-      # запросить /healthz, /readyz и подписанный GET /api/v1/me. Порт 18081 —
-      # свободный (8080 на раннере держит SearXNG, 18081 — конвенция security.yml:load).
+      # запросить /healthz, /readyz и подписанный GET /api/v1/me. Порт 18081.
       - name: Живая проверка стенда (healthz, readyz, signed /api/v1/me)
         run: |
           set -o pipefail
-          export DATABASE_URL="postgres:///planner?host=/var/run/postgresql&user=planner"
+          export DATABASE_URL="postgres://planner:planner@127.0.0.1:5432/planner"
           export REDIS_URL="redis://127.0.0.1:6379"
           export TELEGRAM_BOT_TOKEN="123456:TEST-FIXTURE-TOKEN"
           export BIND_ADDR="127.0.0.1:18081"
-          # Тот же абсолютный путь к бинарю, что и в шаге миграций (общий CARGO_TARGET_DIR).
-          "${CARGO_TARGET_DIR}/release/server" > /tmp/ci-stand-app.log 2>&1 &
+          ./target/release/server > /tmp/ci-stand-app.log 2>&1 &
           APP_PID=$!
           for _ in $(seq 1 30); do
             if curl -fsS http://127.0.0.1:18081/healthz >/dev/null 2>&1; then break; fi
@@ -276,20 +355,20 @@ jobs:
       - name: Статика Mini App отдаётся сервером (коды ответов)
         run: |
           set -euo pipefail
-          export DATABASE_URL="postgres:///planner?host=/var/run/postgresql&user=planner"
+          export DATABASE_URL="postgres://planner:planner@127.0.0.1:5432/planner"
           export REDIS_URL="redis://127.0.0.1:6379"
           export TELEGRAM_BOT_TOKEN="123456:TEST-FIXTURE-TOKEN"
           export BIND_ADDR="127.0.0.1:18081"
           export STATIC_DIR="web/dist"
 
-          # Сборка статики тем же способом, что и джоба web: lock-файл + кэш npm.
+          # Сборка статики тем же способом, что и джоба web: lock-файл.
           npm --prefix web ci --prefer-offline --no-fund --no-audit
           npm --prefix web run build
           test -f web/dist/index.html
 
           # Порт занимается не мгновенно (пул БД, инициализация бота).
           start_server() {
-            "${CARGO_TARGET_DIR}/release/server" > "$1" 2>&1 &
+            ./target/release/server > "$1" 2>&1 &
             APP_PID=$!
             for _ in $(seq 1 30); do
               if curl -fsS http://127.0.0.1:18081/healthz >/dev/null 2>&1; then return 0; fi
@@ -346,32 +425,19 @@ jobs:
           echo "статика Mini App: / 200, SPA 200, расширение 404, api ${API}, WARN без каталога"
       # Стенд (P4-T6): конфигурация compose должна разбираться — иначе
       # разворачивание проекта на новой ноде падает ещё до запуска сервисов.
-      # На хосте раннера docker нет, есть rootless podman-compose; образы здесь
-      # не скачиваются, проверяется только разбор файла.
-      - name: Проверить конфигурацию стенда (podman-compose config)
-        run: podman-compose -f deploy/compose.yaml config -q
-      # Сборка образа **с кэшем слоёв** (без `--no-cache`) — карта P6-T1b: с
-      # `--no-cache` джоба шла 5.5–5.6 минуты и добавляла ~5.2 ГБ слоёв за прогон.
-      # Карта P7-T1 показала обратную сторону: если кэш слоёв пропал (например
-      # его снёс `podman image prune -f`), сборка идёт **вхолодную** — замерено
-      # 4:47 и ~9 ГБ слоёв, и на этой ноде (диск 77 ГБ, свободно 5–9 ГБ) она
-      # падает с `no space left on device` ещё до конца шага `cargo chef cook`.
-      # Поэтому: сначала пробуем как есть (тёплая сборка — 8 с и ~0 ГБ), а при
-      # отказе один раз освобождаем место (`prune` висячих слоёв) и повторяем.
+      - name: Проверить конфигурацию стенда (docker compose config)
+        run: docker compose -f deploy/compose.yaml config -q
+      # Сборка образа **с кэшем слоёв** (без `--no-cache`) — карта P6-T1b.
+      # На hosted-раннере кэш слоёв живёт только внутри прогона: между прогонами
+      # его нет, поэтому холодная сборка здесь норма (в прежней версии для
+      # self-hosted это было причиной падения по месту — там диск 77 ГБ).
       # Молча пропустить сборку нельзя — «пропуск неотличим от успеха».
-      - name: Build plansrv image (no push, podman)
+      - name: Build plansrv image (no push, docker)
         if: steps.dockerfile.outputs.exists == 'yes'
         run: |
-          df -h /home | tail -1
-          podman system df || true
+          df -h / | tail -1
+          docker system df || true
           start=$(date +%s)
-          if podman build -t plansrv:ci . --file Dockerfile; then
-            echo "сборка прошла за $(( $(date +%s) - start )) с (кэш слоёв тёплый)"
-          else
-            echo "сборка не прошла — освобождаю висячие слои podman и повторяю один раз"
-            podman image prune -f || true
-            df -h /home | tail -1
-            podman build -t plansrv:ci . --file Dockerfile
-            echo "повторная (холодная) сборка прошла за $(( $(date +%s) - start )) с"
-          fi
-          df -h /home | tail -1
+          docker build -t plansrv:ci . --file Dockerfile
+          echo "сборка прошла за $(( $(date +%s) - start )) с"
+          df -h / | tail -1
