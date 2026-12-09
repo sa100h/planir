@@ -337,12 +337,14 @@ pub struct TaskClear {
     /// Снять срок (`dueAt: null`); напоминание снимается вместе с ним —
     /// без срока напоминания нет (ТЗ §6.1).
     pub due_at: bool,
+    /// Снять старт (`startAt: null`).
+    pub start_at: bool,
 }
 
 impl TaskClear {
     /// Нечего обнулять.
     pub fn is_empty(&self) -> bool {
-        !self.description && !self.due_at
+        !self.description && !self.due_at && !self.start_at
     }
 }
 
@@ -488,7 +490,10 @@ fn check_due_at(due_at: Option<DateTime<Utc>>, now: DateTime<Utc>) -> Option<Str
 ///
 /// Используется и проверкой домена, и проверкой эффекта частичного обновления
 /// в репозитории (эффективные значения через `current`).
-pub fn check_start_at(start_at: Option<DateTime<Utc>>, due_at: Option<DateTime<Utc>>) -> Option<String> {
+pub fn check_start_at(
+    start_at: Option<DateTime<Utc>>,
+    due_at: Option<DateTime<Utc>>,
+) -> Option<String> {
     let (start, due) = (start_at?, due_at?);
     if start <= due {
         None

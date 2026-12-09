@@ -19,8 +19,7 @@ use sqlx::{PgPool, Row as _};
 use uuid::Uuid;
 
 use crate::tasks::domain::{
-    DomainError, NewTask, Task, TaskClear, TaskPatch, TaskStatus, check_start_at,
-    default_remind_at,
+    DomainError, NewTask, Task, TaskClear, TaskPatch, TaskStatus, check_start_at, default_remind_at,
 };
 
 /// Максимальный размер страницы списка (ТЗ §6: `limit ≤ 100`).
@@ -441,9 +440,13 @@ pub async fn update_with_clear(
         .into());
     }
 
-    // Эффективные значения: патч поверх текущей задачи. Старт не обнуляется
-    // флагом (пока) — `clear.due_at` снимает только срок и напоминание.
-    let effective_start_at = patch.start_at.or(current.start_at);
+    // Эффективные значения: патч поверх текущей задачи. Старт снимается
+    // флагом `clear.start_at`, как описание и срок.
+    let effective_start_at = if clear.start_at {
+        None
+    } else {
+        patch.start_at.or(current.start_at)
+    };
     let effective_due_at = if clear.due_at {
         None
     } else {
@@ -467,7 +470,7 @@ pub async fn update_with_clear(
          title = COALESCE($3, title), \
          description = CASE WHEN $4 THEN NULL ELSE COALESCE($5, description) END, \
          due_at = CASE WHEN $6 THEN NULL ELSE COALESCE($7, due_at) END, \
-         start_at = COALESCE($10, start_at), \
+         start_at = CASE WHEN $14 THEN NULL ELSE COALESCE($10, start_at) END, \
          remind_at = CASE WHEN $6 THEN NULL ELSE COALESCE($8, remind_at) END, \
          priority = COALESCE($9, priority), \
          tags = COALESCE($11, tags), \
@@ -490,6 +493,7 @@ pub async fn update_with_clear(
     .bind(patch.tags.clone())
     .bind(patch.status.map(TaskStatus::as_str))
     .bind(current.status.as_str())
+    .bind(clear.start_at)
     .fetch_optional(pool)
     .await?;
 
