@@ -17,7 +17,18 @@ import { emptyBlock, errorBlock, loadingBlock } from '../../components/states.js
 import { createTaskItem } from '../../components/task-item.js';
 import { matrixView } from './matrix-view.js';
 import { createTaskCard } from './task-card.js';
-import { emptyHint, initialState, listPlaceholder, tailHint, visibleTasks } from './logic.js';
+import { ganttView } from './gantt-view.js';
+import { calendarView } from './calendar-view.js';
+import {
+  daysInMonth,
+  emptyHint,
+  initialState,
+  listPlaceholder,
+  shiftMonth,
+  tailHint,
+  toLocalDay,
+  visibleTasks,
+} from './logic.js';
 import { changeSelectedStatus, loadPage, removeSelectedTask } from './flow.js';
 
 /** Разметка строки поиска (шапка, выпадающая панель). */
@@ -66,7 +77,7 @@ export function headerView(state, { onSearchToggle, onSearchInput }) {
 }
 
 /** Список задач (или заглушка вместо него). */
-export function listView(state, { onOpen, onMore, onRetry }) {
+export function listView(state, { onOpen, onMore, onRetry, onSelectDay, onMonthChange, now }) {
   const placeholder = listPlaceholder(state);
   if (placeholder === 'loading') {
     return loadingBlock('Загружаю задачи…');
@@ -76,6 +87,13 @@ export function listView(state, { onOpen, onMore, onRetry }) {
   }
   if (placeholder === 'empty') {
     return emptyBlock({ title: 'Задач нет', hint: emptyHint(state.filters, state.tasks) });
+  }
+
+  if (state.view === 'gantt') {
+    return ganttView(state, { onOpen, now });
+  }
+  if (state.view === 'cal') {
+    return calendarView(state, { onOpen, onSelectDay, onMonthChange, now });
   }
 
   const visible = visibleTasks(state);
@@ -136,11 +154,17 @@ function focusSearchInput(container) {
  * @param {string} [options.view] начальная раскладка: 'list' (дефолт) или 'matrix'.
  * @returns {{mount: () => Promise<void>, reload: () => Promise<void>}}
  */
-export function createBacklogScreen({ client, container, view }) {
-  const state = {
-    ...initialState(),
-    view: view === 'matrix' ? 'matrix' : 'list',
-  };
+export function createBacklogScreen({ client, container, view = 'list', now = () => new Date() } = {}) {
+  const state = initialState();
+  // Поддерживаемые экраном раскладки — list/gantt/cal/matrix; любой другой id
+  // (например сохранённый ещё не реализованный) — список. Это же правило здесь и в tma.js.
+  state.view = view === 'gantt' || view === 'cal' || view === 'matrix' ? view : 'list';
+  {
+    const today = now();
+    state.calYear = today.getFullYear();
+    state.calMonth = today.getMonth();
+    state.calDay = toLocalDay(today.toISOString());
+  }
   const ctx = {
     client,
     state,
@@ -184,9 +208,33 @@ export function createBacklogScreen({ client, container, view }) {
         renderList();
       }
     },
+    onSelectDay: (day) => {
+      state.calDay = day;
+      renderList();
+    },
+    onMonthChange: (delta) => {
+      const next = shiftMonth(state.calYear, state.calMonth, delta);
+      state.calYear = next.year;
+      state.calMonth = next.month;
+      const maxDay = daysInMonth(next.year, next.month);
+      const currentDay = Number.parseInt(String(state.calDay).slice(8, 10), 10) || 1;
+      const day = Math.min(currentDay, maxDay);
+      state.calDay = `${next.year}-${String(next.month + 1).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+      renderList();
+    },
   };
 
   let listEl = null;
+
+  /** Смена представления (list/gantt/cal); остальные id — список. */
+  function setView(id) {
+    const next = id === 'gantt' || id === 'cal' ? id : 'list';
+    if (next === state.view) {
+      return;
+    }
+    state.view = next;
+    render();
+  }
 
   function render() {
     if (state.selected) {
@@ -206,7 +254,7 @@ export function createBacklogScreen({ client, container, view }) {
       onChange: handlers.onFilters,
       counts: filterCounts(state.tasks),
     });
-    listEl = listView(state, handlers);
+    listEl = listView(state, { ...handlers, now: now() });
     const screen = el('div', {
       className: 'screen',
       children: [headerEl, filtersEl, listEl],
@@ -218,7 +266,7 @@ export function createBacklogScreen({ client, container, view }) {
     if (!listEl) {
       return;
     }
-    const next = listView(state, handlers);
+    const next = listView(state, { ...handlers, now: now() });
     const parent = listEl.parentNode;
     if (!parent) {
       return;
@@ -242,5 +290,9 @@ export function createBacklogScreen({ client, container, view }) {
     async reload() {
       await loadPage(ctx, { reset: true });
     },
+    /** Переключить представление (list/gantt/cal); остальные id — список. */
+    setView,
+    /** Текущий календарный отчёт (для тестов). */
+    get view() { return state.view; },
   };
 }

@@ -144,3 +144,183 @@ export function groupMatrix(tasks) {
   }
   return groups;
 }
+
+const MONTHS_RU = [
+  'Январь', 'Февраль', 'Март', 'Апрель', 'Май', 'Июнь',
+  'Июль', 'Август', 'Сентябрь', 'Октябрь', 'Ноябрь', 'Декабрь',
+];
+
+const WEEKDAY_HEADERS_RU = ['Пн', 'Вт', 'Ср', 'Чт', 'Пт', 'Сб', 'Вс'];
+
+function pad2(n) {
+  return String(n).padStart(2, '0');
+}
+
+function dateParts(d) {
+  return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
+}
+
+/** Местная дата значения ISO → 'YYYY-MM-DD' (null — недопустимое/пустое значение). */
+export function toLocalDay(iso) {
+  if (!iso) {
+    return null;
+  }
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) {
+    return null;
+  }
+  return dateParts(date);
+}
+
+/** Разделить задачи на срочные (есть валидный dueAt) и без даты. */
+export function splitByDue(tasks = []) {
+  const dated = [];
+  const noDate = [];
+  for (const task of tasks ?? []) {
+    const due = task?.dueAt ? new Date(task.dueAt) : null;
+    if (task && due && !Number.isNaN(due.getTime())) {
+      dated.push(task);
+    } else {
+      noDate.push(task);
+    }
+  }
+  return { dated, noDate };
+}
+
+/** Сгруппировать задачи по дням месяца (ключ — 'YYYY-MM-DD'). Без даты — пропускаются. */
+export function groupByDay(tasks = []) {
+  const groups = {};
+  for (const task of tasks ?? []) {
+    const day = toLocalDay(task?.dueAt);
+    if (!day) {
+      continue;
+    }
+    if (!groups[day]) {
+      groups[day] = [];
+    }
+    groups[day].push(task);
+  }
+  return groups;
+}
+
+/**
+ * Полоса Ганта для задачи: диапазон startAt..dueAt.
+ *
+ * Если startAt отсутствует (или не разбирается, или позже срока) — полоса
+ * в день dueAt. Без dueAt — null (задача без даты).
+ *
+ * @param {object} task
+ * @returns {{start: Date, end: Date, day: string}|null}
+ */
+export function ganttBar(task) {
+  if (!task) {
+    return null;
+  }
+  const due = task.dueAt ? new Date(task.dueAt) : null;
+  if (!due || Number.isNaN(due.getTime())) {
+    return null;
+  }
+  const raw = task.startAt ? new Date(task.startAt) : null;
+  let start = null;
+  if (raw && !Number.isNaN(raw.getTime()) && raw.getTime() <= due.getTime()) {
+    start = raw;
+  }
+  if (!start) {
+    start = due;
+  }
+  return { start, end: due, day: toLocalDay(task.dueAt) };
+}
+
+/**
+ * Ось Ганта: все дни от самой ранней полосы до самого позднего срока.
+ *
+ * @returns {{days: string[], minDay: string, maxDay: string}|null} null — задач без даты нет.
+ */
+export function ganttDays(tasks = []) {
+  let minDay = null;
+  let maxDay = null;
+  for (const task of tasks ?? []) {
+    const bar = ganttBar(task);
+    if (!bar) {
+      continue;
+    }
+    const startDay = dateParts(bar.start);
+    const endDay = dateParts(bar.end);
+    if (!minDay || startDay < minDay) {
+      minDay = startDay;
+    }
+    if (!maxDay || endDay > maxDay) {
+      maxDay = endDay;
+    }
+  }
+  if (!minDay) {
+    return null;
+  }
+  const days = [];
+  const cursor = new Date(`${minDay}T00:00:00`);
+  const end = new Date(`${maxDay}T00:00:00`);
+  while (cursor <= end) {
+    days.push(dateParts(cursor));
+    cursor.setDate(cursor.getDate() + 1);
+  }
+  return { days, minDay, maxDay };
+}
+
+/** Сколько дней в месяце (month — 0-индексированный). */
+export function daysInMonth(year, month) {
+  return new Date(year, month + 1, 0).getDate();
+}
+
+/** Заголовок месяца: «Декабрь 2026». */
+export function monthLabel(year, month) {
+  return `${MONTHS_RU[month] ?? ''} ${year}`.trim();
+}
+
+/** Названия дней недели для шапки календаря (Пн..Вс). */
+export function weekdayHeaders() {
+  return [...WEEKDAY_HEADERS_RU];
+}
+
+/**
+ * Ячейки сетки календаря: 42 дня, начиная с понедельника недели, содержащей
+ * 1 число месяца. Ячейки вне месяца помечены inMonth=false (показаны бледно).
+ *
+ * @returns {Array<{iso: string, day: number, inMonth: boolean}>}
+ */
+export function calendarCells(year, month) {
+  const first = new Date(year, month, 1);
+  const offset = (first.getDay() + 6) % 7;
+  const start = new Date(year, month, 1 - offset);
+  const cells = [];
+  for (let i = 0; i < 42; i += 1) {
+    const d = new Date(start.getFullYear(), start.getMonth(), start.getDate() + i);
+    cells.push({
+      iso: dateParts(d),
+      day: d.getDate(),
+      inMonth: d.getMonth() === month && d.getFullYear() === year,
+    });
+  }
+  return cells;
+}
+
+/** Сдвинуть месяц на delta (отрицательно — назад). */
+export function shiftMonth(year, month, delta) {
+  const d = new Date(year, month + delta, 1);
+  return { year: d.getFullYear(), month: d.getMonth() };
+}
+
+const WEEKDAYS_RU = ['Вс', 'Пн', 'Вт', 'Ср', 'Чт', 'Пт', 'Сб'];
+
+/** Подпись дня для заголовка списка дня: «Пн, 8 дек». */
+export function dayLabelRu(iso) {
+  if (!iso) {
+    return '';
+  }
+  const d = new Date(`${iso}T12:00:00`);
+  if (Number.isNaN(d.getTime())) {
+    return '';
+  }
+  const weekday = WEEKDAYS_RU[d.getDay()];
+  const month = MONTHS_RU[d.getMonth()].slice(0, 3).toLowerCase();
+  return `${weekday}, ${d.getDate()} ${month}`;
+}
