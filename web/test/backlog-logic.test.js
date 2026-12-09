@@ -134,3 +134,121 @@ test('tailHint: число задач попадает в подпись', () =>
   assert.match(tailHint(42), /42/);
   assert.match(tailHint(0), /0/);
 });
+
+test('toLocalDay: переводит ISO в локальный день, мусор — в null', () => {
+  const day = toLocalDay('2026-11-01T12:00:00.000Z');
+  assert.match(day, /^2026-1[01]-\d{2}$/);
+  assert.equal(toLocalDay('не-дата'), null);
+  assert.equal(toLocalDay(null), null);
+  assert.equal(toLocalDay(undefined), null);
+});
+
+test('splitByDue: задачи со сроком — в dated, остальные — в Без даты', () => {
+  const tasks = [
+    { id: 'a', dueAt: '2026-11-01T10:00:00.000Z' },
+    { id: 'b', dueAt: null },
+    { id: 'c', dueAt: 'мусор' },
+    { id: 'd', dueAt: '2026-11-03T10:00:00.000Z' },
+  ];
+  const { dated, noDate } = splitByDue(tasks);
+  assert.deepEqual(dated.map((t) => t.id), ['a', 'd']);
+  assert.deepEqual(noDate.map((t) => t.id), ['b', 'c']);
+});
+
+test('groupByDay: задачи складываются по локальным дням', () => {
+  const tasks = [
+    { id: 'a', dueAt: '2026-11-01T09:00:00.000Z' },
+    { id: 'b', dueAt: '2026-11-01T15:00:00.000Z' },
+    { id: 'c', dueAt: '2026-11-03T09:00:00.000Z' },
+    { id: 'd', dueAt: null },
+  ];
+  const groups = groupByDay(tasks);
+  const all = Object.values(groups).flat().map((t) => t.id).sort();
+  assert.deepEqual(all, ['a', 'b', 'c']);
+});
+
+test('ganttBar: диапазон startAt..dueAt', () => {
+  const bar = ganttBar({
+    dueAt: '2026-11-05T10:00:00.000Z',
+    startAt: '2026-11-01T10:00:00.000Z',
+  });
+  assert.ok(bar);
+  assert.equal(bar.day, toLocalDay('2026-11-05T10:00:00.000Z'));
+  assert.ok(bar.start.getTime() <= bar.end.getTime());
+});
+
+test('ganttBar: нет startAt — полоса в день срока', () => {
+  const bar = ganttBar({ dueAt: '2026-11-05T10:00:00.000Z', startAt: null });
+  assert.ok(bar);
+  assert.equal(toLocalDay(bar.start.toISOString()), bar.day);
+});
+
+test('ganttBar: startAt позже срока — полоса в день срока', () => {
+  const bar = ganttBar({
+    dueAt: '2026-11-05T10:00:00.000Z',
+    startAt: '2026-11-10T10:00:00.000Z',
+  });
+  assert.ok(bar);
+  assert.equal(toLocalDay(bar.start.toISOString()), bar.day);
+});
+
+test('ganttBar: без dueAt — null', () => {
+  assert.equal(ganttBar({ id: 'x', startAt: '2026-11-01T10:00:00.000Z' }), null);
+});
+
+test('ganttDays: от самой ранней полосы до самого позднего срока', () => {
+  const tasks = [
+    { id: 'a', dueAt: '2026-11-05T10:00:00.000Z', startAt: '2026-11-01T10:00:00.000Z' },
+    { id: 'b', dueAt: '2026-11-03T10:00:00.000Z' },
+  ];
+  const range = ganttDays(tasks);
+  assert.ok(range);
+  assert.equal(range.minDay, toLocalDay('2026-11-01T10:00:00.000Z'));
+  assert.equal(range.maxDay, toLocalDay('2026-11-05T10:00:00.000Z'));
+  assert.equal(range.days.length, 5);
+});
+
+test('ganttDays: нет срочных задач — null', () => {
+  assert.equal(ganttDays([{ id: 'x', dueAt: null }]), null);
+  assert.equal(ganttDays([]), null);
+});
+
+test('calendarCells: 42 ячейки, начиная с понедельника, inMonth корректно', () => {
+  const cells = calendarCells(2026, 10);
+  assert.equal(cells.length, 42);
+  const inMonth = cells.filter((c) => c.inMonth);
+  assert.equal(inMonth.length, 30);
+  assert.ok(inMonth.every((c) => c.iso.startsWith('2026-11')));
+  const d0 = new Date(`${cells[0].iso}T12:00:00`);
+  assert.equal(d0.getDay(), 1);
+});
+
+test('monthLabel и daysInMonth', () => {
+  assert.equal(monthLabel(2026, 11), 'Декабрь 2026');
+  assert.equal(daysInMonth(2026, 11), 31);
+  assert.equal(daysInMonth(2026, 1), 28);
+});
+
+test('shiftMonth: меняет год при переходе через декабрь', () => {
+  assert.deepEqual(shiftMonth(2026, 0, -1), { year: 2025, month: 11 });
+  assert.deepEqual(shiftMonth(2026, 11, 1), { year: 2027, month: 0 });
+});
+
+test('dayLabelRu: читаемая подпись дня', () => {
+  assert.equal(dayLabelRu('2026-12-07'), 'Пн, 7 дек');
+  assert.equal(dayLabelRu('не-дата'), '');
+  assert.equal(dayLabelRu(null), '');
+});
+
+import {
+  calendarCells,
+  dayLabelRu,
+  daysInMonth,
+  ganttBar,
+  ganttDays,
+  groupByDay,
+  monthLabel,
+  shiftMonth,
+  splitByDue,
+  toLocalDay,
+} from '../src/screens/backlog/logic.js';

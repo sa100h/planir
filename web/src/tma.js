@@ -286,7 +286,11 @@ async function bootstrapPage() {
 
       const body = el('div', { className: 'shell-body' });
       const screens = {
-        backlog: createBacklogScreen({ client, container: body }),
+        backlog: createBacklogScreen({
+          client,
+          container: body,
+          view: isValidView(savedView) ? savedView : 'list',
+        }),
         // После создания задачи показываем список: он и есть ответ на «что
         // получилось» (и обновление тянет свежие данные).
         create: createCreateScreen({ client, container: body, onCreated: () => show('backlog') }),
@@ -335,6 +339,7 @@ async function bootstrapPage() {
           view = id;
           savePref(VIEW_KEY, id);
           dock.refresh(id);
+          screens.backlog.setView?.(id);
         },
         onAdd: () => show('create'),
       });
