@@ -1,165 +1,143 @@
-//! Панель фильтров и поиск по backlog (P7-T2).
+//! Шапка + панель фильтров-иконок (R3, ТЗ §2 и §3.2).
 //!
-//! Значения фильтров один-в-один ложатся на параметры `GET /api/v1/tasks`
-//! (`src/http/routes/tasks.rs`): `status`, `priority`, `q`, `dueFrom`, `dueTo`.
-//! Период разворачивается в границы срока в [`buildQuery`] — это единственное
-//! место, где интерфейс решает, что значит «сегодня» или «7 дней».
+//! Шапка: заголовок «Планир» слева, кнопка «🔍» справа; по тапу раскрывается
+//! строка поиска. Ниже — 6 кнопок-фильтров без текста с счётчиком в правом
+//! верхнем углу: 📋 невыполненные (по умолчанию), 🔥 P0, ⚡ P1, зелёная стрелка
+//! вверх ↑ (P2), ⏳ P3, ✓ выполненные.
 
 import { el } from './dom.js';
-import { STATUS_LABELS, STATUS_ORDER } from './statuses.js';
 
-/** Варианты периода. */
-export const PERIODS = [
-  { id: 'all', label: 'Все сроки' },
-  { id: 'today', label: 'Сегодня' },
-  { id: 'week', label: 'Ближайшие 7 дней' },
-  { id: 'overdue', label: 'Срок прошёл' },
+/** Определения 6 фильтров-иконок в порядке отображения. */
+export const FILTERS = [
+  { id: 'all', icon: '📋', label: 'Невыполненные задачи' },
+  { id: '0', icon: '🔥', label: 'P0 · Срочно' },
+  { id: '1', icon: '⚡', label: 'P1 · Обычно' },
+  { id: '2', icon: '↑', label: 'P2 · Позже', green: true },
+  { id: '3', icon: '⏳', label: 'P3 · Низкий' },
+  { id: 'done', icon: '✓', label: 'Выполненные' },
 ];
 
-/** Значения фильтров по умолчанию. */
+/** Значения фильтров по умолчанию — 📋 «невыполненные». */
 export function defaultFilters() {
-  return { status: '', period: 'all', priority: '', q: '' };
+  return { filter: 'all', q: '' };
 }
 
-const DAY_MS = 24 * 60 * 60 * 1000;
-
 /**
- * Превратить фильтры интерфейса в параметры запроса к API.
+ * Превратить фильтр интерфейса в параметры запроса к API.
  *
- * Пустые значения не попадают в запрос — сервер считает их отсутствующими.
- * «Срок прошёл» — это `dueTo = сейчас`; отбор по «не выполнено» серверная сторона
- * не умеет (в `status` одно значение), поэтому закрытые задачи со старым сроком в
- * этот фильтр попадают — их видно по статусу в строке.
+ * Поиск (`q`) и отбор «не выполнено» делаются на клиенте (`filterTasks`),
+ * чтобы список и счётчики не зависели от пагинации. На сервер уходит только
+ * точное совпадение статуса (`done`) или приоритета.
  *
- * @param {{status: string, period: string, priority: string, q: string}} value
- * @param {Date} [now] текущее время (для испытаний).
- * @returns {Record<string, string|number>}
+ * @param {{filter: string, q: string}} value фильтры интерфейса.
+ * @returns {Record<string, string>}
  */
-export function buildQuery(value, now = new Date()) {
+export function buildQuery(value) {
   const query = {};
-  if (value.status) {
-    query.status = value.status;
-  }
-  if (value.priority !== '' && value.priority !== null && value.priority !== undefined) {
-    query.priority = String(value.priority);
-  }
-  const search = (value.q ?? '').trim();
-  if (search) {
-    query.q = search;
-  }
-  if (value.period === 'today') {
-    const start = new Date(now.getFullYear(), now.getMonth(), now.getDate());
-    query.dueFrom = start.toISOString();
-    query.dueTo = new Date(start.getTime() + DAY_MS - 1).toISOString();
-  } else if (value.period === 'week') {
-    query.dueFrom = now.toISOString();
-    query.dueTo = new Date(now.getTime() + 7 * DAY_MS).toISOString();
-  } else if (value.period === 'overdue') {
-    query.dueTo = now.toISOString();
+  if (value.filter === 'done') {
+    query.status = 'done';
+  } else if (value.filter && value.filter !== 'all') {
+    query.priority = String(value.filter);
   }
   return query;
 }
 
 /** Активны ли фильтры (кроме значений по умолчанию). */
 export function hasActiveFilters(value) {
-  return Boolean(value.status || value.priority !== '' || value.period !== 'all' || value.q.trim());
+  return value.filter !== 'all' || (value.q ?? '').trim() !== '';
 }
 
 /**
- * Собрать панель фильтров.
+ * Отбор задач по фильтру: выполненные скрыты при всех фильтрах кроме `✓`,
+ * поиск — по заголовку и тегам.
+ *
+ * @param {Array} tasks сырые задачи из API.
+ * @param {{filter: string, q: string}} value фильтры интерфейса.
+ * @returns {Array} задачи для показа.
+ */
+export function filterTasks(tasks, value) {
+  const search = (value.q ?? '').trim().toLowerCase();
+  return tasks.filter((task) => {
+    if (value.filter === 'done') {
+      if (task.status !== 'done') {
+        return false;
+      }
+    } else {
+      if (task.status === 'done') {
+        return false;
+      }
+      if (value.filter !== 'all' && String(task.priority) !== String(value.filter)) {
+        return false;
+      }
+    }
+    if (search) {
+      const hay = [
+        task.title ?? '',
+        ...(task.tags ?? []).map((tag) => `#${tag}`),
+        ...(task.tags ?? []),
+      ].join(' ').toLowerCase();
+      if (!hay.includes(search)) {
+        return false;
+      }
+    }
+    return true;
+  });
+}
+
+/**
+ * Счётчики для иконок: «невыполненные» — без выполненных; приоритетов —
+ * невыполненные с таким приоритетом; выполненные — только выполненные.
+ *
+ * @param {Array} tasks сырые задачи из API.
+ * @returns {{all: number, done: number, 0: number, 1: number, 2: number, 3: number}}
+ */
+export function filterCounts(tasks) {
+  const counts = { all: 0, done: 0, '0': 0, '1': 0, '2': 0, '3': 0 };
+  for (const task of tasks) {
+    if (task.status === 'done') {
+      counts.done += 1;
+      continue;
+    }
+    counts.all += 1;
+    const priority = String(task.priority);
+    if (priority in counts) {
+      counts[priority] += 1;
+    }
+  }
+  return counts;
+}
+
+/**
+ * Собрать панель иконок-фильтров (без текста, с счётчиком в правом
+ * верхнем углу).
  *
  * @param {object} options
- * @param {{status: string, period: string, priority: string, q: string}} options.value текущие значения.
- * @param {(next: object) => void} options.onChange изменение фильтра (список
- *   перерисовывается целиком — экран сам решает, что перезагрузить).
+ * @param {{filter: string, q: string}} options.value текущие значения.
+ * @param {(next: object) => void} options.onChange передано полное состояние.
+ * @param {Record<string, number>} [options.counts] счётчики для иконок (по умолчанию 0).
  * @returns {HTMLElement}
  */
-export function createFilterBar({ value, onChange }) {
-  const statusSelect = el('select', {
-    className: 'control',
-    attrs: { name: 'status', 'aria-label': 'Статус' },
-    children: [
-      el('option', { text: 'Все статусы', attrs: { value: '' } }),
-      ...STATUS_ORDER.map((status) =>
-        el('option', { text: STATUS_LABELS[status], attrs: { value: status } }),
-      ),
-    ],
-  });
-  statusSelect.value = value.status;
-  statusSelect.addEventListener('change', () => onChange({ ...value, status: statusSelect.value }));
-
-  const periodSelect = el('select', {
-    className: 'control',
-    attrs: { name: 'period', 'aria-label': 'Период' },
-    children: PERIODS.map((period) =>
-      el('option', { text: period.label, attrs: { value: period.id } }),
-    ),
-  });
-  periodSelect.value = value.period;
-  periodSelect.addEventListener('change', () => onChange({ ...value, period: periodSelect.value }));
-
-  const prioritySelect = el('select', {
-    className: 'control',
-    attrs: { name: 'priority', 'aria-label': 'Приоритет' },
-    children: [
-      el('option', { text: 'Любой приоритет', attrs: { value: '' } }),
-      ...[0, 1, 2, 3].map((priority) =>
-        el('option', { text: `${priority} — ${['срочный', 'обычный', 'ниже обычного', 'низкий'][priority]}`, attrs: { value: String(priority) } }),
-      ),
-    ],
-  });
-  prioritySelect.value = value.priority === '' ? '' : String(value.priority);
-  prioritySelect.addEventListener('change', () =>
-    onChange({ ...value, priority: prioritySelect.value === '' ? '' : Number(prioritySelect.value) }),
-  );
-
-  const searchInput = el('input', {
-    className: 'control control-search',
-    attrs: {
-      name: 'q',
-      type: 'search',
-      placeholder: 'Поиск по заголовку и описанию',
-      'aria-label': 'Поиск',
-      autocomplete: 'off',
-    },
-  });
-  searchInput.value = value.q;
-
-  // Поиск шлём не на каждый символ: 300 мс после последнего нажатия. Наружу
-  // уходит полный набор фильтров (как и у остальных полей) — иначе экран получал
-  // бы строку вместо состояния (ошибка, найденная проверкой в браузере на P7-T2).
-  let timer = null;
-  searchInput.addEventListener('input', () => {
-    if (timer) {
-      clearTimeout(timer);
-    }
-    timer = setTimeout(() => {
-      timer = null;
-      onChange({ ...value, q: searchInput.value });
-    }, 300);
-  });
-
-  const reset = el('button', {
-    className: 'button button-ghost',
-    text: 'Сбросить',
-    attrs: { type: 'button' },
-    on: {
-      click: () => {
-        if (timer) {
-          clearTimeout(timer);
-          timer = null;
-        }
-        searchInput.value = '';
-        onChange(defaultFilters());
+export function createFilterBar({ value, onChange, counts = null }) {
+  const resolved = counts ?? { all: 0, done: 0, '0': 0, '1': 0, '2': 0, '3': 0 };
+  const buttons = FILTERS.map((def) => {
+    const counter = el('span', { className: 'b', text: String(resolved[def.id] ?? 0) });
+    const icon = el('span', { className: 'i', text: def.icon });
+    const btn = el('button', {
+      className: `chip-ico${def.green ? ' chip-ico-green' : ''}${value.filter === def.id ? ' active' : ''}`,
+      attrs: {
+        type: 'button',
+        'data-f': def.id,
+        title: def.label,
+        'aria-label': def.label,
+        'aria-pressed': value.filter === def.id ? 'true' : 'false',
       },
-    },
+      on: {
+        click: () => onChange({ ...value, filter: def.id }),
+      },
+      children: [icon, counter],
+    });
+    return btn;
   });
 
-  return el('div', {
-    className: 'filters',
-    children: [
-      el('div', { className: 'filters-row', children: [statusSelect, periodSelect, prioritySelect] }),
-      el('div', { className: 'filters-row', children: [searchInput, reset] }),
-    ],
-  });
+  return el('div', { className: 'chip-bar', children: buttons });
 }
