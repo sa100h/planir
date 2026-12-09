@@ -111,3 +111,36 @@ export function tailHint(count) {
 export function visibleTasks(state) {
   return filterTasks(state.tasks, state.filters);
 }
+
+/**
+ * Квадранты матрицы Эйзенхауэра (R4, ТЗ §3.3): раскладка строится по
+ * приоритетам P0..P3. Порядок и подписи — эталон `007-final-hybrid`.
+ */
+export const MATRIX_QUADRANTS = [
+  { id: '0', icon: '🔥', title: 'Срочно + Важно' },
+  { id: '1', icon: '⚡', title: 'Важно, не срочно' },
+  { id: '2', icon: '↑', title: 'Срочно, менее' },
+  { id: '3', icon: '⏳', title: 'Позже / Делег.' },
+];
+
+/**
+ * Собрать задачи в квадранты матрицы по приоритету (P0..P3).
+ *
+ * Задачи с приоритетом вне 0..3 (или без приоритета) попадают в `other` —
+ * рендер матрицы их не показывает (список при этом их покажет).
+ *
+ * @param {Array} tasks задачи (обычно `visibleTasks(state)`).
+ * @returns {{'0': Array, '1': Array, '2': Array, '3': Array, other: Array}}
+ */
+export function groupMatrix(tasks) {
+  const groups = { '0': [], '1': [], '2': [], '3': [], other: [] };
+  for (const task of tasks ?? []) {
+    const priority = String(task?.priority ?? '');
+    if (MATRIX_QUADRANTS.some((quad) => quad.id === priority)) {
+      groups[priority].push(task);
+    } else {
+      groups.other.push(task);
+    }
+  }
+  return groups;
+}
