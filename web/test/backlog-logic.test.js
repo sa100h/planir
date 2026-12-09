@@ -14,10 +14,15 @@ import {
   initialState,
   listPlaceholder,
   PAGE_LIMIT,
+  groupMatrix,
   pageQuery,
   tailHint,
 } from '../src/screens/backlog/logic.js';
 import { defaultFilters } from '../src/components/filters.js';
+
+function makeTask(overrides) {
+  return { id: 'x', title: 'x', status: 'active', priority: 0, dueAt: null, ...overrides };
+}
 
 test('pageQuery: предел страницы и фильтр 📋 (по умолчанию) не мусорят запрос', () => {
   const query = pageQuery(defaultFilters());
@@ -133,4 +138,49 @@ test('emptyHint: подсказка зависит от фильтров и от
 test('tailHint: число задач попадает в подпись', () => {
   assert.match(tailHint(42), /42/);
   assert.match(tailHint(0), /0/);
+});
+
+test('groupMatrix ставит задачи в квадранты по приоритету P0..P3', () => {
+  const tasks = [
+    makeTask({ id: 'a', priority: 0 }),
+    makeTask({ id: 'b', priority: 1 }),
+    makeTask({ id: 'c', priority: 2 }),
+    makeTask({ id: 'd', priority: 3 }),
+    makeTask({ id: 'e', priority: 0 }),
+  ];
+
+  const groups = groupMatrix(tasks);
+
+  assert.deepEqual(groups['0'].map((t) => t.id), ['a', 'e']);
+  assert.deepEqual(groups['1'].map((t) => t.id), ['b']);
+  assert.deepEqual(groups['2'].map((t) => t.id), ['c']);
+  assert.deepEqual(groups['3'].map((t) => t.id), ['d']);
+  assert.deepEqual(groups.other, []);
+});
+
+test('groupMatrix: строковые приоритеты и приоритеты вне 0..3', () => {
+  const tasks = [
+    makeTask({ id: 'str', priority: '2' }),
+    makeTask({ id: 'unknown', priority: 9 }),
+    makeTask({ id: 'missing', priority: undefined }),
+    makeTask({ id: 'nullish', priority: null }),
+  ];
+
+  const groups = groupMatrix(tasks);
+
+  assert.deepEqual(groups['2'].map((t) => t.id), ['str']);
+  assert.deepEqual(groups.other.map((t) => t.id), ['unknown', 'missing', 'nullish']);
+});
+
+test('groupMatrix пустого набора возвращает пустые квадранты и без mutation входа', () => {
+  const tasks = [];
+  const groups = groupMatrix(tasks);
+
+  assert.deepEqual(groups['0'], []);
+  assert.deepEqual(groups['1'], []);
+  assert.deepEqual(groups['2'], []);
+  assert.deepEqual(groups['3'], []);
+  assert.deepEqual(groups.other, []);
+  assert.deepEqual(tasks, []);
+  assert.deepEqual(groupMatrix(null).other, []);
 });

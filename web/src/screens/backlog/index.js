@@ -15,6 +15,7 @@ import { el, mount } from '../../components/dom.js';
 import { createFilterBar, filterCounts } from '../../components/filters.js';
 import { emptyBlock, errorBlock, loadingBlock } from '../../components/states.js';
 import { createTaskItem } from '../../components/task-item.js';
+import { matrixView } from './matrix-view.js';
 import { createTaskCard } from './task-card.js';
 import { emptyHint, initialState, listPlaceholder, tailHint, visibleTasks } from './logic.js';
 import { changeSelectedStatus, loadPage, removeSelectedTask } from './flow.js';
@@ -78,10 +79,12 @@ export function listView(state, { onOpen, onMore, onRetry }) {
   }
 
   const visible = visibleTasks(state);
-  const list = el('ul', {
-    className: 'task-list',
-    children: visible.map((task) => createTaskItem(task, { onOpen })),
-  });
+  const body = state.view === 'matrix'
+    ? matrixView(state, { onOpen })
+    : el('ul', {
+        className: 'task-list',
+        children: visible.map((task) => createTaskItem(task, { onOpen })),
+      });
 
   const tail = [];
   if (state.loading) {
@@ -103,7 +106,7 @@ export function listView(state, { onOpen, onMore, onRetry }) {
     tail.push(el('p', { className: 'state-hint', text: tailHint(visible.length) }));
   }
 
-  return el('div', { children: [list, el('div', { className: 'list-tail', children: tail })] });
+  return el('div', { children: [body, el('div', { className: 'list-tail', children: tail })] });
 }
 
 /** Карточка выбранной задачи. */
@@ -130,10 +133,14 @@ function focusSearchInput(container) {
  * @param {object} options
  * @param {{get: Function, patch: Function, del: Function}} options.client клиент API.
  * @param {HTMLElement} options.container узел, куда рисуется экран.
+ * @param {string} [options.view] начальная раскладка: 'list' (дефолт) или 'matrix'.
  * @returns {{mount: () => Promise<void>, reload: () => Promise<void>}}
  */
-export function createBacklogScreen({ client, container }) {
-  const state = initialState();
+export function createBacklogScreen({ client, container, view }) {
+  const state = {
+    ...initialState(),
+    view: view === 'matrix' ? 'matrix' : 'list',
+  };
   const ctx = {
     client,
     state,
@@ -221,6 +228,11 @@ export function createBacklogScreen({ client, container }) {
   }
 
   return {
+    /** Переключить вид ('list' | 'matrix'); неподдерживаемые значения — список. */
+    setView(id) {
+      state.view = id === 'matrix' ? 'matrix' : 'list';
+      render();
+    },
     /** Показать экран и загрузить первую страницу. */
     async mount() {
       render();
