@@ -19,7 +19,7 @@ use sqlx::{PgPool, Row as _};
 use uuid::Uuid;
 
 use crate::tasks::domain::{
-    DomainError, NewTask, Task, TaskClear, TaskPatch, TaskStatus, default_remind_at,
+    DomainError, NewTask, Task, TaskClear, TaskPatch, TaskStatus, check_start_at, default_remind_at,
 };
 
 /// Максимальный размер страницы списка (ТЗ §6: `limit ≤ 100`).
@@ -60,15 +60,16 @@ pub async fn insert(
         .or_else(|| default_remind_at(task.due_at, remind_offset_min));
 
     let row = sqlx::query(
-        "INSERT INTO tasks (user_id, title, description, due_at, remind_at, status, priority, tags) \
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8) \
-         RETURNING id, user_id, title, description, due_at, remind_at, status, priority, tags, \
+        "INSERT INTO tasks (user_id, title, description, due_at, start_at, remind_at, status, priority, tags) \
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) \
+         RETURNING id, user_id, title, description, due_at, start_at, remind_at, status, priority, tags, \
          created_at, updated_at",
     )
     .bind(user_id)
     .bind(&task.title)
     .bind(task.description.as_deref())
     .bind(task.due_at.map(to_db))
+    .bind(task.start_at.map(to_db))
     .bind(remind_at.map(to_db))
     .bind(task.status.as_str())
     .bind(task.priority)
@@ -89,7 +90,7 @@ pub async fn get(
     task_id: Uuid,
 ) -> Result<Option<Task>, TaskRepoError> {
     let row = sqlx::query(
-        "SELECT id, user_id, title, description, due_at, remind_at, status, priority, tags, \
+        "SELECT id, user_id, title, description, due_at, start_at, remind_at, status, priority, tags, \
          created_at, updated_at \
          FROM tasks WHERE user_id = $1 AND id = $2",
     )
@@ -111,7 +112,7 @@ pub async fn get(
 /// `TaskRepoError::Database` — сбой БД.
 pub async fn list_by_user(pool: &PgPool, user_id: Uuid) -> Result<Vec<Task>, TaskRepoError> {
     let rows = sqlx::query(
-        "SELECT id, user_id, title, description, due_at, remind_at, status, priority, tags, \
+        "SELECT id, user_id, title, description, due_at, start_at, remind_at, status, priority, tags, \
          created_at, updated_at \
          FROM tasks WHERE user_id = $1 \
          ORDER BY array_position(ARRAY['backlog','todo','doing','done','canceled'], status), \
@@ -222,7 +223,7 @@ pub async fn list(
 
     let rows = match tsquery {
         Some(tsquery) => sqlx::query(
-            "SELECT id, user_id, title, description, due_at, remind_at, status, priority, tags, \
+            "SELECT id, user_id, title, description, due_at, start_at, remind_at, status, priority, tags, \
              created_at, updated_at \
              FROM tasks \
              WHERE user_id = $1 \
@@ -256,7 +257,7 @@ pub async fn list(
         .fetch_all(pool)
         .await?,
         None => sqlx::query(
-            "SELECT id, user_id, title, description, due_at, remind_at, status, priority, tags, \
+            "SELECT id, user_id, title, description, due_at, start_at, remind_at, status, priority, tags, \
              created_at, updated_at \
              FROM tasks \
              WHERE user_id = $1 \
@@ -439,6 +440,25 @@ pub async fn update_with_clear(
         .into());
     }
 
+    // Эффективные значения: патч поверх текущей задачи. Старт снимается
+    // флагом `clear.start_at`, как описание и срок.
+    let effective_start_at = if clear.start_at {
+        None
+    } else {
+        patch.start_at.or(current.start_at)
+    };
+    let effective_due_at = if clear.due_at {
+        None
+    } else {
+        patch.due_at.or(current.due_at)
+    };
+    if let Some(message) = check_start_at(effective_start_at, effective_due_at) {
+        return Err(DomainError::Invalid {
+            fields: std::collections::BTreeMap::from([("start_at".to_owned(), message)]),
+        }
+        .into());
+    }
+
     let remind_at = match (patch.remind_at, patch.due_at) {
         (Some(explicit), _) => Some(explicit),
         (None, Some(due)) => default_remind_at(Some(due), remind_offset_min),
@@ -450,13 +470,14 @@ pub async fn update_with_clear(
          title = COALESCE($3, title), \
          description = CASE WHEN $4 THEN NULL ELSE COALESCE($5, description) END, \
          due_at = CASE WHEN $6 THEN NULL ELSE COALESCE($7, due_at) END, \
+         start_at = CASE WHEN $14 THEN NULL ELSE COALESCE($10, start_at) END, \
          remind_at = CASE WHEN $6 THEN NULL ELSE COALESCE($8, remind_at) END, \
          priority = COALESCE($9, priority), \
-         tags = COALESCE($10, tags), \
-         status = COALESCE($11, status), \
+         tags = COALESCE($11, tags), \
+         status = COALESCE($12, status), \
          updated_at = now() \
-         WHERE user_id = $1 AND id = $2 AND status = $12 \
-         RETURNING id, user_id, title, description, due_at, remind_at, status, priority, tags, \
+         WHERE user_id = $1 AND id = $2 AND status = $13 \
+         RETURNING id, user_id, title, description, due_at, start_at, remind_at, status, priority, tags, \
          created_at, updated_at",
     )
     .bind(user_id)
@@ -468,9 +489,11 @@ pub async fn update_with_clear(
     .bind(patch.due_at.map(to_db))
     .bind(remind_at.map(to_db))
     .bind(patch.priority)
+    .bind(patch.start_at.map(to_db))
     .bind(patch.tags.clone())
     .bind(patch.status.map(TaskStatus::as_str))
     .bind(current.status.as_str())
+    .bind(clear.start_at)
     .fetch_optional(pool)
     .await?;
 
@@ -550,6 +573,7 @@ fn task_from_row(row: &PgRow) -> Result<Task, TaskRepoError> {
         title: row.try_get("title")?,
         description: row.try_get("description")?,
         due_at: row.try_get("due_at")?,
+        start_at: row.try_get("start_at")?,
         remind_at: row.try_get("remind_at")?,
         status: status.parse()?,
         priority: row.try_get("priority")?,

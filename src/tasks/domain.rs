@@ -185,6 +185,8 @@ pub struct Task {
     pub description: Option<String>,
     /// Срок.
     pub due_at: Option<DateTime<Utc>>,
+    /// Старт («когда начнём»); `None` — не задан.
+    pub start_at: Option<DateTime<Utc>>,
     /// Когда напомнить (`due_at − offset` по умолчанию).
     pub remind_at: Option<DateTime<Utc>>,
     /// Статус.
@@ -212,6 +214,9 @@ pub struct NewTask {
     /// Срок.
     #[serde(default)]
     pub due_at: Option<DateTime<Utc>>,
+    /// Старт («когда начнём»).
+    #[serde(default)]
+    pub start_at: Option<DateTime<Utc>>,
     /// Явное напоминание; `None` — посчитать от `due_at` и offset профиля.
     #[serde(default)]
     pub remind_at: Option<DateTime<Utc>>,
@@ -233,6 +238,7 @@ impl NewTask {
             title: title.into(),
             description: None,
             due_at: None,
+            start_at: None,
             remind_at: None,
             priority: DEFAULT_PRIORITY,
             tags: Vec::new(),
@@ -248,6 +254,9 @@ impl NewTask {
         let mut fields = collect_field_errors(self.validate().err());
         if let Some(message) = check_due_at(self.due_at, now) {
             fields.insert("due_at".to_owned(), message);
+        }
+        if let Some(message) = check_start_at(self.start_at, self.due_at) {
+            fields.insert("start_at".to_owned(), message);
         }
         finish(fields)
     }
@@ -270,6 +279,9 @@ pub struct TaskPatch {
     /// Новый срок.
     #[serde(default)]
     pub due_at: Option<DateTime<Utc>>,
+    /// Новый старт.
+    #[serde(default)]
+    pub start_at: Option<DateTime<Utc>>,
     /// Новое напоминание.
     #[serde(default)]
     pub remind_at: Option<DateTime<Utc>>,
@@ -289,6 +301,7 @@ impl TaskPatch {
         self.title.is_none()
             && self.description.is_none()
             && self.due_at.is_none()
+            && self.start_at.is_none()
             && self.remind_at.is_none()
             && self.priority.is_none()
             && self.tags.is_none()
@@ -303,6 +316,9 @@ impl TaskPatch {
         let mut fields = collect_field_errors(self.validate().err());
         if let Some(message) = check_due_at(self.due_at, now) {
             fields.insert("due_at".to_owned(), message);
+        }
+        if let Some(message) = check_start_at(self.start_at, self.due_at) {
+            fields.insert("start_at".to_owned(), message);
         }
         finish(fields)
     }
@@ -321,12 +337,14 @@ pub struct TaskClear {
     /// Снять срок (`dueAt: null`); напоминание снимается вместе с ним —
     /// без срока напоминания нет (ТЗ §6.1).
     pub due_at: bool,
+    /// Снять старт (`startAt: null`).
+    pub start_at: bool,
 }
 
 impl TaskClear {
     /// Нечего обнулять.
     pub fn is_empty(&self) -> bool {
-        !self.description && !self.due_at
+        !self.description && !self.due_at && !self.start_at
     }
 }
 
@@ -465,6 +483,23 @@ fn check_due_at(due_at: Option<DateTime<Utc>>, now: DateTime<Utc>) -> Option<Str
         return Some(format!("срок позже now + 10 лет: {due}"));
     }
     None
+}
+
+/// Проверка порядка `start_at <= due_at`; `None` — допустимо (в т.ч. когда
+/// срока или старта нет).
+///
+/// Используется и проверкой домена, и проверкой эффекта частичного обновления
+/// в репозитории (эффективные значения через `current`).
+pub fn check_start_at(
+    start_at: Option<DateTime<Utc>>,
+    due_at: Option<DateTime<Utc>>,
+) -> Option<String> {
+    let (start, due) = (start_at?, due_at?);
+    if start <= due {
+        None
+    } else {
+        Some(format!("старт позже срока: {start} > {due}"))
+    }
 }
 
 fn validate_title(title: &str) -> Result<(), ValidationError> {
