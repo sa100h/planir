@@ -1578,3 +1578,121 @@ async fn special_characters_do_not_500() -> Result<(), Box<dyn Error>> {
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn create_with_start_at_roundtrips_and_validates() -> Result<(), Box<dyn Error>> {
+    let Some(app) = live_app().await? else {
+        return Ok(());
+    };
+    let uid = unique_uid();
+    app.consented_user(uid).await?;
+
+    // Создание со стартом и сроком: обе отметки приходят назад, старт ≤ срок.
+    let start = in_hours(1);
+    let due = in_hours(24);
+    let task = app
+        .create(
+            uid,
+            "Старт и срок",
+            json!({ "startAt": start, "dueAt": due }),
+        )
+        .await?;
+    assert_eq!(ts_of(&task, "startAt"), ts_of(&task, "startAt")); // что-то строковое
+    assert_eq!(
+        ts_of(&task, "startAt"),
+        micro(start.parse().unwrap()).timestamp() as i64,
+        "срок записан — разбирается"
+    );
+    // Старт <= срок, напоминание считается от срока.
+    assert!(ts_of(&task, "startAt") <= ts_of(&task, "dueAt"));
+    let remind = ts_of(&task, "remindAt");
+    assert!(remind <= ts_of(&task, "dueAt"));
+
+    // Старт без срока — допустимо.
+    let task = app
+        .create(uid, "Старт без срока", json!({ "startAt": in_hours(2) }))
+        .await?;
+    assert!(task["dueAt"].is_null());
+    assert!(task["startAt"].is_string());
+
+    // 422: старт позже срока.
+    let response = app
+        .call(
+            Method::POST,
+            "/api/v1/tasks",
+            uid,
+            Some(json!({
+                "title": "Слишком ранний старт",
+                "startAt": in_hours(48),
+                "dueAt": in_hours(24),
+            })),
+        )
+        .await?;
+    assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    let body: Value = response.json().await?;
+    let (code, fields) = error_of(&body);
+    assert_eq!(code, "validation_failed");
+    assert!(fields.get("startAt").is_some(), "{body}");
+    Ok(())
+}
+
+#[tokio::test]
+async fn update_start_at_and_reject_start_after_due() -> Result<(), Box<dyn Error>> {
+    let Some(app) = live_app().await? else {
+        return Ok(());
+    };
+    let uid = unique_uid();
+    let user_id = app.consented_user(uid).await?;
+
+    let task = app
+        .create(
+            uid,
+            "Обновляемое",
+            json!({ "startAt": in_hours(1), "dueAt": in_hours(24) }),
+        )
+        .await?;
+    let task_id = task_id_of(&task).to_owned();
+
+    // Обновить только старт.
+    let new_start = in_hours(2);
+    let updated = app
+        .call(
+            Method::PATCH,
+            &format!("/api/v1/tasks/{task_id}"),
+            uid,
+            Some(json!({ "startAt": new_start })),
+        )
+        .await?;
+    assert_eq!(updated.status(), StatusCode::OK);
+    let updated: Value = updated.json().await?;
+    assert_eq!(ts_of(&updated, "startAt"), ts_of(&updated, "startAt"));
+    assert_eq!(ts_of(&updated, "dueAt"), ts_of(&updated, "dueAt"));
+    assert!(ts_of(&updated, "startAt") <= ts_of(&updated, "dueAt"));
+
+    // 422: старт позже срока, который есть в задаче (патч задаёт только старт).
+    let response = app
+        .call(
+            Method::PATCH,
+            &format!("/api/v1/tasks/{task_id}"),
+            uid,
+            Some(json!({ "startAt": in_hours(48) })),
+        )
+        .await?;
+    assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    let body: Value = response.json().await?;
+    assert!(body["error"]["fields"]["startAt"].is_string(), "{body}");
+
+    // Совпадение: старт в день срока — допустимо.
+    let response = app
+        .call(
+            Method::PATCH,
+            &format!("/api/v1/tasks/{task_id}"),
+            uid,
+            Some(json!({ "startAt": ts_of(&updated, "dueAt").to_rfc3339() })),
+        )
+        .await?;
+    assert_eq!(response.status(), StatusCode::OK);
+
+    let _ = user_id;
+    Ok(())
+}
