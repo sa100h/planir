@@ -56,6 +56,9 @@ pub struct CreateTaskRequest {
     /// Срок.
     #[serde(default)]
     pub due_at: Option<DateTime<Utc>>,
+    /// Старт («когда начнём»).
+    #[serde(default)]
+    pub start_at: Option<DateTime<Utc>>,
     /// Явное напоминание; пусто — считать от срока и смещения профиля.
     #[serde(default)]
     pub remind_at: Option<DateTime<Utc>>,
@@ -77,6 +80,7 @@ impl CreateTaskRequest {
             title: self.title,
             description: self.description,
             due_at: self.due_at,
+            start_at: self.start_at,
             remind_at: self.remind_at,
             priority: self.priority,
             tags: self.tags,
@@ -102,6 +106,9 @@ pub struct UpdateTaskRequest {
     /// Новый срок (`null` — снять вместе с напоминанием).
     #[serde(default, deserialize_with = "absent_or_null")]
     pub due_at: Option<Option<DateTime<Utc>>>,
+    /// Новый старт.
+    #[serde(default)]
+    pub start_at: Option<DateTime<Utc>>,
     /// Новое напоминание; пусто/`null` — пересчитать от срока и смещения профиля.
     #[serde(default)]
     pub remind_at: Option<DateTime<Utc>>,
@@ -142,6 +149,7 @@ impl UpdateTaskRequest {
             title: self.title,
             description,
             due_at,
+            start_at: self.start_at,
             remind_at: self.remind_at,
             priority: self.priority,
             tags: self.tags,
@@ -541,6 +549,7 @@ mod tests {
             title: title.to_owned(),
             description: None,
             due_at: None,
+            start_at: None,
             remind_at: None,
             status: TaskStatus::Backlog,
             priority: DEFAULT_PRIORITY,
