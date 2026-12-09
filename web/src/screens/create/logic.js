@@ -7,7 +7,7 @@
 import { composeDueAt, DEFAULT_PRIORITY, parseTags, validateForm } from './rules.js';
 
 /** Ключи сервера (snake_case) → поля формы. */
-const SERVER_FIELDS = { due_at: 'dueAt', remind_at: 'remindAt' };
+const SERVER_FIELDS = { due_at: 'dueAt', remind_at: 'remindAt', start_at: 'startAt' };
 
 /** Пустое состояние формы (и то, к чему возвращает `reset`). */
 export function initialState() {
@@ -16,6 +16,7 @@ export function initialState() {
     description: '',
     dueDate: '',
     dueTime: '',
+    startDate: '',
     priority: DEFAULT_PRIORITY,
     tags: '',
     busy: false,
@@ -39,6 +40,7 @@ export function checkForm(state, now) {
       title: state.title,
       description: state.description,
       dueAt,
+      startAt: state.startDate || null,
       priority: state.priority,
       tags: parseTags(state.tags),
     },
