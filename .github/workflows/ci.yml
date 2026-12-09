@@ -194,7 +194,10 @@ jobs:
       - name: Node
         uses: actions/setup-node@v4
         with:
-          node-version: '22'
+          # Версия закреплена под поведение `node --test test/`: на 22 раннер
+          # принимал каталог `test/` за один тест-файл и краснел («tests 1, fail 1»),
+          # на 26 (было на self-hosted) — 168 тестов зелёные.
+          node-version: '26'
           cache: npm
           cache-dependency-path: web/package-lock.json
       - name: Версии инструментов
