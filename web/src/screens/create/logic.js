@@ -4,10 +4,10 @@
 // отказ сервера раскладывается по полям. Ни DOM, ни клиента API — проверяется
 // юнит-тестами в Node.
 
-import { composeDueAt, DEFAULT_PRIORITY, parseTags, validateForm } from './rules.js';
+import { composeDueAt, composeStartAt, DEFAULT_PRIORITY, parseTags, validateForm } from './rules.js';
 
 /** Ключи сервера (snake_case) → поля формы. */
-const SERVER_FIELDS = { due_at: 'dueAt', remind_at: 'remindAt' };
+const SERVER_FIELDS = { due_at: 'dueAt', remind_at: 'remindAt', start_at: 'startAt' };
 
 /** Пустое состояние формы (и то, к чему возвращает `reset`). */
 export function initialState() {
@@ -16,6 +16,7 @@ export function initialState() {
     description: '',
     dueDate: '',
     dueTime: '',
+    startDate: '',
     priority: DEFAULT_PRIORITY,
     tags: '',
     busy: false,
@@ -34,11 +35,13 @@ export function initialState() {
  */
 export function checkForm(state, now) {
   const dueAt = composeDueAt(state.dueDate, state.dueTime);
+  const startAt = composeStartAt(state.startDate);
   const checked = validateForm(
     {
       title: state.title,
       description: state.description,
       dueAt,
+      startAt,
       priority: state.priority,
       tags: parseTags(state.tags),
     },
