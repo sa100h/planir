@@ -1,8 +1,8 @@
-//! Строка списка задач: дата, заголовок, теги, приоритет (P7-T2).
+//! Строка списка задач: дата, заголовок, теги, приоритет (P7-T2 / R3).
 //!
-//! Текст задачи ставится через `textContent` (см. `components/dom.js`), поэтому
-//! заголовок с `<script>` остаётся текстом. Строка — кнопка для клавиатуры:
-//! `Enter`/`Space` открывают карточку, как тап.
+//! Строка — кнопка с цветной подложкой категории (P0–P3); выполненная задача
+//! — серая с зачёркиванием. Текст задачи ставится через `textContent` (см.
+//! `components/dom.js`), поэтому заголовок с `<script>` остаётся текстом.
 
 import { el, formatDue, isOverdue } from './dom.js';
 import { STATUS_LABELS, priorityLabel } from './statuses.js';
@@ -17,7 +17,8 @@ import { STATUS_LABELS, priorityLabel } from './statuses.js';
  * @returns {HTMLElement}
  */
 export function createTaskItem(task, { onOpen, now = new Date() }) {
-  const due = formatDue(task.dueAt);
+  const done = task.status === 'done';
+  const due = formatDue(task.dueAt, now);
   const overdue = isOverdue(task, now);
 
   const row = el('div', {
@@ -46,8 +47,15 @@ export function createTaskItem(task, { onOpen, now = new Date() }) {
     ],
   });
 
+  const priority = String(task.priority);
+  const colorClass = done
+    ? 'task-item-done'
+    : /^[0-3]$/.test(priority)
+      ? `task-item-p${priority}`
+      : '';
+
   const item = el('li', {
-    className: 'task-item',
+    className: `task-item${colorClass ? ' ' + colorClass : ''}`,
     attrs: { 'data-task-id': task.id, tabindex: '0', role: 'button' },
     on: {
       click: () => onOpen(task),
