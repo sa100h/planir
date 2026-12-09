@@ -18,7 +18,8 @@ import assert from 'node:assert/strict';
 
 import { loadingBlock, emptyBlock, errorBlock } from '../src/components/states.js';
 import { createTaskItem } from '../src/components/task-item.js';
-import { createTabBar, TABS } from '../src/components/nav.js';
+import { createDock, VIEWS } from '../src/components/nav.js';
+import { createMenuSheet, THEMES } from '../src/components/menu-sheet.js';
 import { confirmAction } from '../src/components/confirm.js';
 
 // --- Минимальная модель DOM, как в calendar.test.js --------------------------
@@ -342,41 +343,143 @@ test('createTaskItem: unknown status/priority показывают исходн�
 
 // --- nav.js: навигация --------------------------------------------------------
 
-test('TABS: состав, порядок и подписи закреплены литералами', () => {
-  // Находка 5 ревью t_af17e8b3: прежде состав брался из самого `TABS`, поэтому
-  // удаление или переименование раздела прогон не ломало.
-  assert.deepEqual(TABS, [
-    { id: 'backlog', label: 'Задачи' },
-    { id: 'create', label: 'Создать' },
-    { id: 'voice', label: 'Голос' },
-    { id: 'settings', label: 'Настройки' },
-    { id: 'calendar', label: 'Календарь' },
+test('VIEWS: состав, порядок и подписи закреплены литералами', () => {
+  // Находка 5 ревью t_af17e8b3: состав не должен дрейфовать на молчаливой правке.
+  assert.deepEqual(VIEWS, [
+    { id: 'list', label: 'Список' },
+    { id: 'matrix', label: 'Матрица' },
+    { id: 'gantt', label: 'Гант' },
+    { id: 'cal', label: 'Календ.' },
   ]);
 });
 
-test('createTabBar: все разделы present с подписями', () => {
-  const bar = createTabBar({ active: 'backlog', onSelect: () => {} });
-  assert.equal(bar.tag, 'nav');
-  const buttons = byAttrAll(bar, 'data-tab');
-  assert.equal(buttons.length, TABS.length);
-  for (const tab of TABS) {
-    assert.equal(buttons.find((b) => b.getAttribute('data-tab') === tab.id).textContent, tab.label);
-  }
+test('createDock: root — nav, в нём 4 кнопки представлений + две квадратные', () => {
+  const { root } = createDock({ view: 'list', onMenu: () => {}, onSelectView: () => {}, onAdd: () => {} });
+  assert.equal(root.tag, 'nav');
+  const viewBtns = byAttrAll(root, 'data-view');
+  assert.equal(viewBtns.length, 4);
+  const add = byAttrAll(root, 'data-role').find((b) => b.getAttribute('data-role') === 'add');
+  assert.ok(add, 'квадратная кнопка + present');
+  const menu = byAttrAll(root, 'data-role').find((b) => b.getAttribute('data-role') === 'menu');
+  assert.ok(menu, 'квадратная кнопка ☰ present');
 });
 
-test('createTabBar: active-раздел отмечен классом и aria-selected', () => {
-  const bar = createTabBar({ active: 'create', onSelect: () => {} });
-  const activeBtn = byClassAll(bar, 'tab-active')[0];
-  assert.equal(activeBtn.getAttribute('data-tab'), 'create');
-  assert.equal(activeBtn.getAttribute('aria-selected'), 'true');
+test('createDock: ☰ — три полоски без текста', () => {
+  const { root } = createDock({ view: 'list', onMenu: () => {}, onSelectView: () => {}, onAdd: () => {} });
+  const menu = byAttrAll(root, 'data-role').find((b) => b.getAttribute('data-role') === 'menu');
+  assert.equal(menu.textContent.trim(), '');
+  const burger = byClass(menu, 'burger');
+  assert.ok(burger, 'burger present');
+  assert.deepEqual(burger.childNodes.length, 3);
 });
 
-test('createTabBar: onSelect вызывается с id раздела по клику', () => {
+test('createDock: активный вид отмечен классом и aria-selected', () => {
+  const { root } = createDock({ view: 'gantt', onMenu: () => {}, onSelectView: () => {}, onAdd: () => {} });
+  const active = byAttrAll(root, 'data-view').find((b) => b.getAttribute('aria-selected') === 'true');
+  assert.equal(active.getAttribute('data-view'), 'gantt');
+  assert.match(active.className, /active/);
+});
+
+test('createDock: onSelectView вызывается с id вида по клику', () => {
   let selected = null;
-  const bar = createTabBar({ active: 'backlog', onSelect: (id) => { selected = id; } });
-  const voiceBtn = byClassAll(bar, 'tab').find((b) => b.getAttribute('data-tab') === 'voice');
-  click(voiceBtn);
-  assert.equal(selected, 'voice');
+  const { root } = createDock({ view: 'list', onMenu: () => {}, onSelectView: (id) => { selected = id; }, onAdd: () => {} });
+  const calBtn = byAttrAll(root, 'data-view').find((b) => b.getAttribute('data-view') === 'cal');
+  click(calBtn);
+  assert.equal(selected, 'cal');
+});
+
+test('createDock: onMenu и onAdd вызываются по кликам ☰ и +', () => {
+  let menus = 0;
+  let adds = 0;
+  const { root } = createDock({
+    view: 'list',
+    onMenu: () => { menus += 1; },
+    onSelectView: () => {},
+    onAdd: () => { adds += 1; },
+  });
+  const menuBtn = byAttrAll(root, 'data-role').find((b) => b.getAttribute('data-role') === 'menu');
+  const addBtn = byAttrAll(root, 'data-role').find((b) => b.getAttribute('data-role') === 'add');
+  click(menuBtn);
+  click(addBtn);
+  assert.equal(menus, 1);
+  assert.equal(adds, 1);
+});
+
+test('createDock: refresh переключает активную кнопку без пересборки', () => {
+  const { root, refresh } = createDock({ view: 'list', onMenu: () => {}, onSelectView: () => {}, onAdd: () => {} });
+  refresh('matrix');
+  const active = byAttrAll(root, 'data-view').find((b) => b.getAttribute('aria-selected') === 'true');
+  assert.equal(active.getAttribute('data-view'), 'matrix');
+});
+
+// --- menu-sheet.js: нижний лист меню (R2) ──────────────────────────────────
+
+test('THEMES: состав, порядок и подписи закреплены литералами', () => {
+  assert.deepEqual(THEMES, [
+    { id: 'dark', label: 'Тёмная' },
+    { id: 'light', label: 'Светлая' },
+    { id: 'compact', label: 'Компакт.' },
+  ]);
+});
+
+test('createMenuSheet: root — скрытая маска, заголовок и 3 подписи темы', () => {
+  const { root } = createMenuSheet({ theme: 'dark', onTheme: () => {}, onProfile: () => {}, onEmail: () => {}, onClose: () => {} });
+  assert.equal(byClass(root, 'sheet-mask') !== null, true);
+  const title = byClass(root, 'sheet-title');
+  assert.equal(title.textContent, 'Меню');
+  const themeBtns = byAttrAll(root, 'data-theme');
+  assert.equal(themeBtns.length, 3);
+});
+
+test('createMenuSheet: активная тема отмечена классом on', () => {
+  const { root } = createMenuSheet({ theme: 'light', onTheme: () => {}, onProfile: () => {}, onEmail: () => {}, onClose: () => {} });
+  const active = byAttrAll(root, 'data-theme').find((b) => b.getAttribute('data-theme') === 'light');
+  assert.match(active.className, /on/);
+  const dark = byAttrAll(root, 'data-theme').find((b) => b.getAttribute('data-theme') === 'dark');
+  assert.doesNotMatch(dark.className, /on/);
+});
+
+test('createMenuSheet: клик по теме вызывает onTheme с id и обновляет активный класс', () => {
+  const calls = [];
+  const { root } = createMenuSheet({ theme: 'dark', onTheme: (id) => calls.push(id), onProfile: () => {}, onEmail: () => {}, onClose: () => {} });
+  const lightBtn = byAttrAll(root, 'data-theme').find((b) => b.getAttribute('data-theme') === 'light');
+  click(lightBtn);
+  assert.deepEqual(calls, ['light']);
+  assert.match(lightBtn.className, /on/);
+});
+
+test('createMenuSheet: кнопки профиля и почты вызывают onProfile и onEmail', () => {
+  let profiles = 0;
+  let emails = 0;
+  const { root } = createMenuSheet({
+    theme: 'dark',
+    onTheme: () => {},
+    onProfile: () => { profiles += 1; },
+    onEmail: () => { emails += 1; },
+    onClose: () => {},
+  });
+  const profileBtn = byAttrAll(root, 'data-role').find((b) => b.getAttribute('data-role') === 'profile');
+  const emailBtn = byAttrAll(root, 'data-role').find((b) => b.getAttribute('data-role') === 'email');
+  click(profileBtn);
+  click(emailBtn);
+  assert.equal(profiles, 1);
+  assert.equal(emails, 1);
+});
+
+test('createMenuSheet: клик по маске (не по панели) вызывает onClose', () => {
+  let closed = 0;
+  const { root } = createMenuSheet({ theme: 'dark', onTheme: () => {}, onProfile: () => {}, onEmail: () => {}, onClose: () => { closed += 1; } });
+  for (const handler of root.listeners.get('click') ?? []) handler({ target: root });
+  assert.equal(closed, 1);
+});
+
+test('createMenuSheet: close() убирает лист из DOM', () => {
+  const { root, close } = createMenuSheet({ theme: 'dark', onTheme: () => {}, onProfile: () => {}, onEmail: () => {}, onClose: () => {} });
+  const parent = document.createElement('div');
+  parent.append(root);
+  document.body.append(parent);
+  close();
+  assert.equal(parent.childNodes.length, 0);
 });
 
 // --- confirm.js: подтверждение -----------------------------------------------

@@ -11,8 +11,76 @@
   --accent: var(--tg-theme-button-color, #4a9cf5);
   --accent-text: var(--tg-theme-button-text-color, #ffffff);
   --danger: #e35d6a;
+  --border: rgba(255, 255, 255, 0.12);
+  --border-head: rgba(255, 255, 255, 0.06);
+  --chip-bg: rgba(255, 255, 255, 0.08);
   --radius: 10px;
   --gap: 10px;
+
+  /* Палитра категорий R2 (§4): P0 красный, P1 жёлтый, P2 синий, P3 серый,
+     выполненные — серый (не подсвечены). */
+  --p0: #e35d6a;
+  --p1: #f0b429;
+  --p2: #4a9cf5;
+  --p3: #8b98a5;
+  --done: #9aa5b1;
+}
+
+/* Светлая тема Mini App: переключается классом body.theme-light
+   (localStorage 'plannir.theme'). Форсирование переменных Telegram,
+   если Telegram передал светлую тему, — приоритет body.theme-light:
+   выбор человека выше подсказки клиента. */
+body.theme-light {
+  --bg: #f4f6fa;
+  --bg-secondary: #ffffff;
+  --text: #1b2a3a;
+  --hint: #5d6d7e;
+  --link: #2471a3;
+  --accent: #3f7ec4;
+  --accent-text: #ffffff;
+  --border: rgba(15, 23, 42, 0.12);
+  --border-head: rgba(15, 23, 42, 0.09);
+  --chip-bg: rgba(15, 23, 42, 0.07);
+}
+
+/* Компактный режим (R2): плотные отступы и зазоры, фон по-прежнему темный
+   (либо светлая тема поверх — классы не взаимоисключают друг друга). */
+body.compact {
+  padding: 8px;
+}
+
+body.compact .shell {
+  min-height: calc(100vh - 16px);
+}
+
+body.compact .screen-head {
+  margin-bottom: 6px;
+}
+
+body.compact .task-list {
+  gap: 4px;
+}
+
+body.compact .task-item {
+  padding: 6px 10px;
+}
+
+body.compact .list-tail {
+  margin-top: 6px;
+}
+
+body.compact .bottom-dock {
+  padding: 6px 8px calc(6px + env(safe-area-inset-bottom, 0px));
+  margin: 8px -8px -8px;
+}
+
+body.compact .sq-btn {
+  width: 40px;
+  height: 40px;
+}
+
+body.compact .view-seg {
+  height: 40px;
 }
 
 * {
@@ -69,7 +137,7 @@ h3 {
   flex: 1 1 140px;
   min-width: 0;
   padding: 9px 10px;
-  border: 1px solid rgba(255, 255, 255, 0.12);
+  border: 1px solid var(--border);
   border-radius: var(--radius);
   background: var(--bg-secondary);
   color: var(--text);
@@ -93,7 +161,7 @@ h3 {
 .button-ghost {
   background: var(--bg-secondary);
   color: var(--text);
-  border: 1px solid rgba(255, 255, 255, 0.12);
+  border: 1px solid var(--border);
 }
 
 .button-danger {
@@ -133,8 +201,15 @@ h3 {
 }
 
 .task-item-overdue {
-  border-left: 3px solid var(--danger);
+  border-left: 3px solid var(--p0);
 }
+
+/* Палитра категорий R2: подсветка числовых признаков категорий и статуса. */
+.chip-p0 { color: var(--p0); }
+.chip-p1 { color: var(--p1); }
+.chip-p2 { color: var(--p2); }
+.chip-p3 { color: var(--p3); }
+.chip-done { color: var(--done); }
 
 .task-item-row {
   display: flex;
@@ -167,7 +242,7 @@ h3 {
 .chip {
   padding: 2px 8px;
   border-radius: 999px;
-  background: rgba(255, 255, 255, 0.08);
+  background: var(--chip-bg);
   font-size: 12px;
   color: var(--hint);
 }
@@ -312,32 +387,183 @@ a {
   flex: 1 1 auto;
 }
 
-.tabbar {
+/* ── Нижний док (R2) ─────────────────────────────────────────────────────── */
+
+.bottom-dock {
   position: sticky;
   bottom: 0;
   display: flex;
-  gap: 4px;
+  align-items: center;
+  gap: 8px;
   margin: 12px -12px -12px;
-  padding: 6px 12px calc(6px + env(safe-area-inset-bottom, 0px));
+  padding: 10px 12px calc(12px + env(safe-area-inset-bottom, 0px));
   background: var(--bg-secondary);
-  border-top: 1px solid rgba(255, 255, 255, 0.06);
+  border-top: 1px solid var(--border-head);
+  z-index: 20;
 }
 
-.tab {
-  flex: 1 1 0;
-  padding: 9px 6px;
+.sq-btn {
+  width: 44px;
+  height: 44px;
+  flex-shrink: 0;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--bg);
+  color: var(--text);
+  font: inherit;
+  font-size: 22px;
+  line-height: 1;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.sq-menu {
+  font-size: 0;
+}
+
+.burger {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  align-items: center;
+}
+
+.burger span {
+  display: block;
+  width: 18px;
+  height: 2px;
+  border-radius: 1px;
+  background: currentColor;
+}
+
+.view-seg {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 44px;
+  padding: 3px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--bg);
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 3px;
+}
+
+.v-btn {
   border: 0;
-  border-radius: var(--radius);
+  border-radius: 7px;
   background: transparent;
   color: var(--hint);
   font: inherit;
+  font-size: 10px;
+  font-weight: 600;
+  cursor: pointer;
+  padding: 0 2px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.v-btn.active {
+  background: var(--accent);
+  color: var(--accent-text);
+}
+
+/* ── Bottom Sheet меню (R2) ───────────────────────────────────────────────── */
+
+.sheet-mask {
+  position: fixed;
+  inset: 0;
+  z-index: 30;
+  background: rgba(0, 0, 0, 0.55);
+  display: none;
+  align-items: flex-end;
+}
+
+.sheet-mask.open {
+  display: flex;
+}
+
+.sheet {
+  width: 100%;
+  padding: 12px 16px 24px;
+  background: var(--bg-secondary);
+  border-top: 1px solid var(--border-head);
+  border-radius: 22px 22px 0 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.sheet-bar {
+  width: 38px;
+  height: 4px;
+  border-radius: 2px;
+  background: var(--hint);
+  opacity: 0.35;
+  margin: 0 auto 4px;
+}
+
+.sheet-title {
+  font-size: 15px;
+  font-weight: 700;
+}
+
+.seg-3 {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 6px;
+  margin-top: 6px;
+}
+
+.seg-3-btn {
+  padding: 8px;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  background: var(--bg);
+  color: var(--text);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 600;
   cursor: pointer;
 }
 
-.tab-active {
-  background: rgba(255, 255, 255, 0.08);
+.seg-3-btn.on {
+  background: var(--accent);
+  color: var(--accent-text);
+  border-color: transparent;
+}
+
+.pop-row {
+  width: 100%;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  background: var(--bg);
   color: var(--text);
+  font: inherit;
+  font-size: 13px;
   font-weight: 600;
+  text-align: left;
+  cursor: pointer;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+}
+
+.pop-row-static {
+  cursor: default;
+  flex-direction: column;
+  align-items: stretch;
+}
+
+.pop-sub {
+  font-size: 11px;
+  color: var(--hint);
+  font-weight: 400;
 }
 
 /* ── Формы (P7-T3) ────────────────────────────────────────────────────────── */
@@ -359,7 +585,7 @@ a {
 .input {
   width: 100%;
   padding: 10px;
-  border: 1px solid rgba(255, 255, 255, 0.12);
+  border: 1px solid var(--border);
   border-radius: var(--radius);
   background: var(--bg-secondary);
   color: var(--text);
