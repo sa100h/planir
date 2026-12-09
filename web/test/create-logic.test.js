@@ -74,3 +74,51 @@ test('applyServerFields: причины приводятся к строкам',
   const applied = applyServerFields({ priority: 42 });
   assert.equal(applied.errors.priority, '42');
 });
+
+test('checkForm: старт без срока проходит и уходит в payload', () => {
+  const checked = checkForm(
+    form({ title: 'Задача с началом', startDate: '2026-11-01', priority: 2 }),
+    NOW,
+  );
+  assert.equal(checked.valid, true);
+  assert.ok(checked.payload.startAt);
+  assert.match(String(checked.payload.startAt), /^2026-11-01/);
+});
+
+test('checkForm: старт в пределах двойного срока проходит', () => {
+  const checked = checkForm(
+    form({ title: 'Задача', dueDate: '2026-11-05', dueTime: '', startDate: '2026-11-01' }),
+    NOW,
+  );
+  assert.equal(checked.valid, true);
+  assert.ok(checked.payload.startAt);
+  assert.ok(checked.payload.dueAt);
+});
+
+test('checkForm: старт позже срока — ошибка на поле даты начала', () => {
+  const checked = checkForm(
+    form({ title: 'Задача', dueDate: '2026-11-01', startDate: '2026-11-05' }),
+    NOW,
+  );
+  assert.equal(checked.valid, false);
+  assert.ok(checked.errors.startAt);
+  assert.equal(checked.payload, null);
+});
+
+test('checkForm: заведомо битая дата начала — ошибка на поле', () => {
+  const checked = checkForm(form({ title: 'Задача', startDate: 'не-дата' }), NOW);
+  assert.equal(checked.valid, false);
+  assert.ok(checked.errors.startAt);
+});
+
+test('checkForm: пустой старт не попадает в payload', () => {
+  const checked = checkForm(form({ title: 'Задача', startDate: '' }), NOW);
+  assert.equal(checked.valid, true);
+  assert.equal('startAt' in checked.payload, false);
+});
+
+test('applyServerFields: ключи start_at переводятся в поле startAt', () => {
+  const applied = applyServerFields({ start_at: 'нельзя позже срока' });
+  assert.equal(applied.errors.startAt, 'нельзя позже срока');
+  assert.equal(applied.serverError, null);
+});

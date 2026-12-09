@@ -18,7 +18,7 @@ function shortDay(iso) {
 /** Одна строка Ганта: подпись + полоса. */
 function ganttRow(task, { onOpen, days, today }) {
   const bar = ganttBar(task);
-  const startIdx = days.indexOf(bar.day) === -1 ? null : days.indexOf(toLocalDay(bar.start.toISOString()));
+  const startIdx = days.indexOf(toLocalDay(bar.start.toISOString()));
   const endIdx = days.indexOf(bar.day);
   const done = task.status === 'done';
   const priority = String(task.priority);
