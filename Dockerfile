@@ -105,6 +105,15 @@ RUN cargo build --release \
 # not found`. Проверка ниже ловит такой рассинхрон на сборке, а не на стенде.
 FROM debian:trixie-slim AS runtime
 
+# Корневые CA-сертификаты: S3 (https://s3.regru.cloud) и https-STT
+# ходят по TLS и без пакета ca-certificates падают с
+# `no native root CA certificates found!` (P10-T2). Ставим здесь, в runtime, —
+# образ раньше ждал хост-монтажа /etc/ssl/certs/ca-certificates.crt в юнитах;
+# теперь хост-монтаж не нужен.
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends ca-certificates \
+    && rm -rf /var/lib/apt/lists/*
+
 # Пользователь без прав root.
 RUN useradd --system --uid 1001 --home /nonexistent planner \
     && mkdir -p /app/data && chown planner:planner /app/data

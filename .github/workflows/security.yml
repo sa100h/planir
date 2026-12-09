@@ -11,11 +11,22 @@ name: Security
 #
 # Почему нагрузка и drill — не на каждый push: обе поднимают контейнеры БД и
 # Redis, собирают release-бинарь и прогоняют десятки тысяч запросов; в общем
-# прогоне это оплачивается временем раннера на каждый коммит.
+# прогоне это оплачивается минутами приватного репозитория на каждый коммит.
+#
+# Исполняется на GitHub-hosted раннерах (`ubuntu-latest`): лимиты минут
+# обновлены; self-hosted раннер хоста закреплён за другим репозиторием
+# (разбор — в комментарии к ci.yml). Инструменты, которые были предустановлены
+# на хосте (trivy, k6), здесь ставятся шагами.
+#
+# Триггеры редкие (по указанию владельца): прогон запускают push в main/релизные
+# ветки, PR, готовый к ревью, и кнопка «Run workflow». Коммиты в рабочей ветке
+# сами по себе прогон не поднимают.
 
 on:
   push:
+    branches: [main, 'rc-*', 'release-*']
   pull_request:
+    types: [opened, reopened, ready_for_review]
   workflow_dispatch:
 
 concurrency:
@@ -29,7 +40,7 @@ jobs:
   # ── Секреты и ПДн: статические проверки ────────────────────────────
   static:
     name: Секреты и ПДн
-    runs-on: [self-hosted, linux, x64]
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - name: Форма токена бота в коде
@@ -59,7 +70,7 @@ jobs:
   # именно на шаге trivy, тогда как тот же шаг вручную проходит).
   image:
     name: Скан образа и живость бинарника
-    runs-on: [self-hosted, linux, x64]
+    runs-on: ubuntu-latest
     env:
       IMAGE: plansrv:sec
       # Уникальные имена архивов на прогон: `podman save --format docker-archive`
@@ -73,14 +84,14 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Собрать образ
-        run: podman build -t "${IMAGE}" --file Dockerfile .
+        run: docker build -t "${IMAGE}" --file Dockerfile .
       - name: В образе именно сервер, а не заглушка cargo-chef
         run: |
           # В P8-T2 выяснилось, что образ мог содержать заглушку 437 КБ вместо
           # сервера 30 МБ: молчаливый образ-обманка опаснее упавшей сборки,
           # поэтому версия и размер проверяются явно.
-          out=$(podman run --rm --entrypoint /bin/sh "${IMAGE}" -c '/app/server --version')
-          size=$(podman run --rm --entrypoint /bin/sh "${IMAGE}" -c 'stat -c%s /app/server')
+          out=$(docker run --rm --entrypoint /bin/sh "${IMAGE}" -c '/app/server --version')
+          size=$(docker run --rm --entrypoint /bin/sh "${IMAGE}" -c 'stat -c%s /app/server')
           echo "server --version: ${out}"
           echo "размер: ${size} байт"
           case "${out}" in
@@ -91,11 +102,13 @@ jobs:
             *0.0.1*) echo "в образе версия из манифеста рецепта — заглушка"; exit 1 ;;
           esac
           test "${size}" -gt 5000000 || { echo "бинарник подозрительно мал"; exit 1; }
+      - name: trivy (установка)
+        uses: aquasecurity/setup-trivy@v0.3.1
       - name: trivy по критичным уязвимостям
         run: |
-          # Без podman-сокета trivy читает образ из архива.
+          # Без сокета контейнерного движка trivy читает образ из архива.
           rm -f "${ARCHIVE}"
-          podman save --format docker-archive -o "${ARCHIVE}" "${IMAGE}"
+          docker save -o "${ARCHIVE}" "${IMAGE}"
           trivy image --input "${ARCHIVE}" --scanners vuln \
             --severity CRITICAL --exit-code 1 --no-progress
           echo "критичных уязвимостей нет; принятый риск по HIGH — deploy/accepted-risk.md"
@@ -103,7 +116,7 @@ jobs:
         if: always()
         run: |
           rm -f "${ARCHIVE_HI}"
-          podman save --format docker-archive -o "${ARCHIVE_HI}" "${IMAGE}"
+          docker save -o "${ARCHIVE_HI}" "${IMAGE}"
           trivy image --input "${ARCHIVE_HI}" --scanners vuln \
             --severity HIGH --no-progress --format table | tee trivy-high.txt
           echo "строк с HIGH: $(grep -cE 'CVE-[0-9]{4}-[0-9]+' trivy-high.txt || true)"
@@ -120,14 +133,12 @@ jobs:
   load:
     name: Стенд, k6 500 RPS, restore drill
     if: github.event_name == 'workflow_dispatch'
-    runs-on: [self-hosted, linux, x64]
+    runs-on: ubuntu-latest
     env:
       DB_CONTAINER: ci-planner-db
       REDIS_CONTAINER: ci-planner-redis
-      # Общий каталог сборки с ci.yml: у раннера и у чекаута разные пути, и без
-      # этого каждый набор зависимостей компилируется второй раз (~13 ГБ дублей).
-      CARGO_TARGET_DIR: /home/dev/projects/planner/target
-      # Отдельные порты и база: не мешать локальному стенду на том же хосте.
+      # Порты смещены от стандартных: стенд поднимается свой и не должен
+      # совпасть с сервисными контейнерами других джоб.
       DATABASE_URL: postgres://planner:planner@127.0.0.1:15432/planner
       REDIS_URL: redis://127.0.0.1:16379/5
       BIND_ADDR: 127.0.0.1:18081
@@ -137,15 +148,22 @@ jobs:
       PII_SALT: "ci-salt"
     steps:
       - uses: actions/checkout@v4
+      - name: Тулчейн (по rust-toolchain.toml)
+        uses: actions-rust-lang/setup-rust-toolchain@v1
+      - name: Кэш сборки
+        uses: Swatinem/rust-cache@v2
+      - name: k6 (установка)
+        uses: grafana/setup-k6-action@v1
       - name: Поднять БД и Redis стенда
         run: |
-          podman rm -f "${DB_CONTAINER}" "${REDIS_CONTAINER}" || true
-          podman run -d --name "${REDIS_CONTAINER}" -p 16379:6379 redis:7-alpine
-          podman run -d --name "${DB_CONTAINER}" -p 15432:5432 \
+          docker rm -f "${DB_CONTAINER}" "${REDIS_CONTAINER}" || true
+          docker run -d --name "${REDIS_CONTAINER}" -p 16379:6379 redis:7-alpine
+          docker run -d --name "${DB_CONTAINER}" -p 15432:5432 \
             -e POSTGRES_USER=planner -e POSTGRES_PASSWORD=planner -e POSTGRES_DB=planner \
             postgres:18
           for _ in $(seq 1 30); do
-            pg_isready -h 127.0.0.1 -p 15432 -U planner && break
+            docker run --rm --network host postgres:18 \
+              pg_isready -h 127.0.0.1 -p 15432 -U planner && break
             sleep 2
           done
       - name: Сборка release и сид данных
@@ -178,5 +196,5 @@ jobs:
       - name: Убрать стенд
         if: always()
         run: |
-          podman rm -f "${DB_CONTAINER}" "${REDIS_CONTAINER}" || true
+          docker rm -f "${DB_CONTAINER}" "${REDIS_CONTAINER}" || true
           pkill -f 'target/release/server' || true

@@ -38,7 +38,9 @@ env:
 jobs:
   build-and-push:
     name: build и push по тегу
-    runs-on: [self-hosted, linux, x64]
+    # GitHub-hosted: лимиты минут обновлены, а self-hosted на хосте закреплён за
+    # другим репозиторием (см. комментарий в ci.yml).
+    runs-on: ubuntu-latest
     environment: production
     permissions:
       contents: read
@@ -51,8 +53,8 @@ jobs:
           TAG: ${{ inputs.tag }}
         run: |
           set -euo pipefail
-          podman build -t "${REGISTRY}/${IMAGE_NAME}:${TAG}" --file Dockerfile .
-          podman image inspect "${REGISTRY}/${IMAGE_NAME}:${TAG}" \
+          docker build -t "${REGISTRY}/${IMAGE_NAME}:${TAG}" --file Dockerfile .
+          docker image inspect "${REGISTRY}/${IMAGE_NAME}:${TAG}" \
             --format 'образ собран: {{.Id}}'
 
       - name: Prod-compose остаётся валидным (оба профиля)
@@ -70,8 +72,8 @@ jobs:
           GRAFANA_ADMIN_PASSWORD: placeholder
         run: |
           set -euo pipefail
-          podman-compose -f deploy/prod/compose.yaml config >/dev/null
-          podman-compose --profile monitoring -f deploy/prod/compose.yaml config >/dev/null
+          docker compose -f deploy/prod/compose.yaml config >/dev/null
+          docker compose --profile monitoring -f deploy/prod/compose.yaml config >/dev/null
           echo "prod-compose валиден в обоих профилях"
 
       - name: Вход в реестр
@@ -80,23 +82,24 @@ jobs:
           REGISTRY_TOKEN: ${{ secrets.REGISTRY_TOKEN }}
         run: |
           set -euo pipefail
-          podman login "${REGISTRY}" \
-            --username "${REGISTRY_USER}" \
-            --password "${REGISTRY_TOKEN}"
+          echo "${REGISTRY_TOKEN}" | docker login "${REGISTRY}" \
+            --username "${REGISTRY_USER}" --password-stdin
 
       - name: Опубликовать образ по тегу
         env:
           TAG: ${{ inputs.tag }}
         run: |
           set -euo pipefail
-          podman push "${REGISTRY}/${IMAGE_NAME}:${TAG}"
+          docker push "${REGISTRY}/${IMAGE_NAME}:${TAG}"
 
       - name: Напечатать digest для deploy/prod/compose.yaml
         env:
           TAG: ${{ inputs.tag }}
         run: |
           set -euo pipefail
-          DIGEST=$(podman inspect --format '{{.Digest}}' "${REGISTRY}/${IMAGE_NAME}:${TAG}")
+          # У docker digest берётся из RepoDigests: `{{.Digest}}` есть только у podman.
+          DIGEST=$(docker image inspect --format '{{index .RepoDigests 0}}' \
+                     "${REGISTRY}/${IMAGE_NAME}:${TAG}" | sed 's/^.*@//')
           echo "digest=${DIGEST}" >> "${GITHUB_OUTPUT:-/dev/null}"
           {
             echo "### Образ опубликован"

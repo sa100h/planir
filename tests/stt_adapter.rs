@@ -275,6 +275,69 @@ async fn stt_openai_without_key_is_permanent_no_http() {
     assert!(_untouched.calls() == 0, "HTTP-запрос не должен уходить");
 }
 
+/// 415 (Unsupported Media Type): перманентная ошибка, без повторных попыток.
+#[tokio::test]
+async fn stt_unsupported_media_type_is_permanent_single_attempt() {
+    let server = MockServer::start();
+    let mock = server.mock(|when, then| {
+        when.method(POST).path("/audio/transcriptions");
+        then.status(415).body("unsupported media type");
+    });
+
+    let provider = openai_provider(&server.base_url(), 60, Some("fixture-key"));
+    let err = transcribe_with_retry(&provider, &audio_fixture(), "audio/wav")
+        .await
+        .expect_err("415 — это ошибка");
+
+    assert!(
+        err_is(&err, "Permanent"),
+        "415 обязан быть Permanent, получено: {err:?}"
+    );
+    mock.assert_calls(1);
+}
+
+/// 404: перманентная ошибка (маршрут не найден — повтор не поможет), 1 попытка.
+#[tokio::test]
+async fn stt_not_found_is_permanent_single_attempt() {
+    let server = MockServer::start();
+    let mock = server.mock(|when, then| {
+        when.method(POST).path("/audio/transcriptions");
+        then.status(404).body("not found");
+    });
+
+    let provider = openai_provider(&server.base_url(), 60, Some("fixture-key"));
+    let err = transcribe_with_retry(&provider, &audio_fixture(), "audio/wav")
+        .await
+        .expect_err("404 — это ошибка");
+
+    assert!(
+        err_is(&err, "Permanent"),
+        "404 обязан быть Permanent, получено: {err:?}"
+    );
+    mock.assert_calls(1);
+}
+
+/// 408 (Request Timeout): временная ошибка (провайдер мог перезагрузиться), 3 попытки.
+#[tokio::test]
+async fn stt_request_timeout_is_transient_three_attempts() {
+    let server = MockServer::start();
+    let mock = server.mock(|when, then| {
+        when.method(POST).path("/audio/transcriptions");
+        then.status(408).body("request timeout");
+    });
+
+    let provider = openai_provider(&server.base_url(), 60, Some("fixture-key"));
+    let err = transcribe_with_retry(&provider, &audio_fixture(), "audio/wav")
+        .await
+        .expect_err("408 — это ошибка");
+
+    assert!(
+        err_is(&err, "Transient"),
+        "408 обязан быть Transient, получено: {err:?}"
+    );
+    mock.assert_calls(3);
+}
+
 /// Переключение провайдера **конфигом** (`STT_PROVIDER`): ветка `openai` берётся
 /// из конфига вместе с адресом и ключом, дефолт — `local`.
 ///
