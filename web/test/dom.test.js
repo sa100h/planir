@@ -20,8 +20,10 @@ import assert from 'node:assert/strict';
 import { formatDue, formatFull, isOverdue } from '../src/components/dom.js';
 
 // Фактический вывод formatDue/formatFull на метках, снятый прогоном.
-const ISO_18 = new Date(2026, 9, 12, 18, 0).toISOString();
-const ISO_MIDNIGHT = new Date(2026, 9, 12, 0, 0).toISOString();
+const NOW = new Date(2026, 11, 9, 14, 30);
+const ISO_18 = new Date(2026, 11, 10, 18, 0).toISOString();
+const ISO_MIDNIGHT = new Date(2026, 11, 10, 0, 0).toISOString();
+const ISO_TODAY = new Date(2026, 11, 9, 11, 0).toISOString();
 
 test('formatDue: null и пустая строка — пустая строка', () => {
   assert.equal(formatDue(null), '');
@@ -32,16 +34,24 @@ test('formatDue: неразбранная строка — пустая стро
   assert.equal(formatDue('не дата'), '');
 });
 
-test('formatDue: локальная полночь — только дата, без времени', () => {
-  assert.equal(formatDue(ISO_MIDNIGHT), '12 окт.');
+test('formatDue: сегодня — HH:MM сегодня', () => {
+  assert.equal(formatDue(ISO_TODAY, NOW), '11:00 сегодня');
 });
 
-test('formatDue: 18:00 — дата и время', () => {
-  assert.equal(formatDue(ISO_18), '12 окт., 18:00');
+test('formatDue: сегодня в полночь — «00:00 сегодня»', () => {
+  assert.equal(formatDue(new Date(2026, 11, 9, 0, 0).toISOString(), NOW), '00:00 сегодня');
+});
+
+test('formatDue: не сегодня, полночь — дата и день недели', () => {
+  assert.equal(formatDue(ISO_MIDNIGHT, NOW), '10 дек., чт');
+});
+
+test('formatDue: не сегодня, с временем — дата и время', () => {
+  assert.equal(formatDue(ISO_18, NOW), '10 дек., 18:00');
 });
 
 test('formatFull: валидная метка — дата и время', () => {
-  assert.equal(formatFull(ISO_18), '12.10.2026 18:00');
+  assert.equal(formatFull(ISO_18), '10.12.2026 18:00');
 });
 
 test('formatFull: null и невалидная строка — пустая строка', () => {
