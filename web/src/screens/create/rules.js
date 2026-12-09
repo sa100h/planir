@@ -92,15 +92,29 @@ export function validateForm(value, now = new Date()) {
 
   let startAt = null;
   if (value.startAt) {
-    const parsed =
-      value.startAt instanceof Date ? value.startAt : new Date(value.startAt);
-    if (Number.isNaN(parsed.getTime())) {
-      errors.startAt = 'Дата начала не разобрана: укажите дату.';
+    if (value.startAt instanceof Date) {
+      startAt = value.startAt;
     } else {
-      startAt = parsed;
-      if (dueAt && startAt.getTime() > dueAt.getTime()) {
-        errors.startAt = 'Дата начала позже срока.';
+      // Сырая строка из <input type="date"> (YYYY-MM-DD) → локальная ночь.
+      const parts = String(value.startAt)
+        .split('-')
+        .map((part) => Number.parseInt(part, 10));
+      if (parts.length !== 3 || parts.some((part) => Number.isNaN(part))) {
+        errors.startAt = 'Дата начала не разобрана: укажите дату.';
+      } else {
+        startAt = new Date(parts[0], parts[1] - 1, parts[2], 0, 0, 0, 0);
+        if (Number.isNaN(startAt.getTime())) {
+          errors.startAt = 'Дата начала не разобрана: укажите дату.';
+          startAt = null;
+        }
       }
+    }
+    if (startAt && Number.isNaN(startAt.getTime())) {
+      errors.startAt = 'Дата начала не разобрана: укажите дату.';
+      startAt = null;
+    }
+    if (startAt && dueAt && startAt.getTime() > dueAt.getTime()) {
+      errors.startAt = 'Дата начала позже срока.';
     }
   }
 
@@ -155,24 +169,4 @@ export function composeDueAt(date, time) {
     0,
     0,
   );
-}
-
-/**
- * Собрать `Date` из строкового значения поля `<input type="date">` (местная ночь).
- *
- * Пустое значение — старта нет; недопустимая строка — тоже `null`. По времени
- * поле не спрашивает: для Ганта достаточно даты (начало дня).
- *
- * @param {string} date `YYYY-MM-DD`.
- * @returns {Date|null}
- */
-export function composeStartAt(date) {
-  if (!date) {
-    return null;
-  }
-  const parts = String(date).split('-').map((part) => Number.parseInt(part, 10));
-  if (parts.length !== 3 || parts.some((part) => Number.isNaN(part))) {
-    return null;
-  }
-  return new Date(parts[0], parts[1] - 1, parts[2], 0, 0, 0, 0);
 }
