@@ -27,6 +27,7 @@ import { createApiClient, DEFAULT_BASE_URL } from './api.js';
 import { el, mount } from './components/dom.js';
 import { createDock, VIEWS } from './components/nav.js';
 import { createMenuSheet } from './components/menu-sheet.js';
+import { attachAddGesture } from './components/add-gesture.js';
 import { createBacklogScreen } from './screens/backlog/index.js';
 import { createCreateScreen } from './screens/create/index.js';
 import { createVoiceScreen } from './screens/voice/index.js';
@@ -343,6 +344,16 @@ async function bootstrapPage() {
         },
         onAdd: () => show('create'),
       });
+
+      // R6: жесты кнопки «+» (тап / удержание 🎙 + пульс / свайп вверх 🔒).
+      const addButton = dock.root.querySelector('[data-role="add"]');
+      if (addButton) {
+        attachAddGesture(addButton, {
+          onText: () => show('create'),
+          onVoiceRecorded: (result) => screens.voice.feedRecording(result),
+          onUnsupported: () => show('voice'),
+        });
+      }
 
       const shell = el('div', { className: 'shell', children: [body, dock.root] });
       mount(app, shell);
