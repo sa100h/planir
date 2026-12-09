@@ -45,7 +45,8 @@ export function parseTags(raw) {
 /**
  * Проверить форму и собрать тело `POST /api/v1/tasks`.
  *
- * @param {object} value поля формы (`title`, `description`, `dueAt`, `priority`, `tags`).
+ * @param {object} value поля формы (`title`, `description`, `dueAt`, `startAt`,
+ *   `priority`, `tags`).
  * @param {Date} [now] момент проверки (для окна срока).
  * @returns {{errors: Record<string, string>, payload: object|null, valid: boolean}}
  */
@@ -89,6 +90,20 @@ export function validateForm(value, now = new Date()) {
     }
   }
 
+  let startAt = null;
+  if (value.startAt) {
+    const parsed =
+      value.startAt instanceof Date ? value.startAt : new Date(value.startAt);
+    if (Number.isNaN(parsed.getTime())) {
+      errors.startAt = 'Дата начала не разобрана: укажите дату.';
+    } else {
+      startAt = parsed;
+      if (dueAt && startAt.getTime() > dueAt.getTime()) {
+        errors.startAt = 'Дата начала позже срока.';
+      }
+    }
+  }
+
   if (Object.keys(errors).length > 0) {
     return { errors, payload: null, valid: false };
   }
@@ -101,6 +116,9 @@ export function validateForm(value, now = new Date()) {
   }
   if (dueAt) {
     payload.dueAt = dueAt.toISOString();
+  }
+  if (startAt) {
+    payload.startAt = startAt.toISOString();
   }
   payload.priority = priority;
   if (tags.length > 0) {
@@ -137,4 +155,24 @@ export function composeDueAt(date, time) {
     0,
     0,
   );
+}
+
+/**
+ * Собрать `Date` из строкового значения поля `<input type="date">` (местная ночь).
+ *
+ * Пустое значение — старта нет; недопустимая строка — тоже `null`. По времени
+ * поле не спрашивает: для Ганта достаточно даты (начало дня).
+ *
+ * @param {string} date `YYYY-MM-DD`.
+ * @returns {Date|null}
+ */
+export function composeStartAt(date) {
+  if (!date) {
+    return null;
+  }
+  const parts = String(date).split('-').map((part) => Number.parseInt(part, 10));
+  if (parts.length !== 3 || parts.some((part) => Number.isNaN(part))) {
+    return null;
+  }
+  return new Date(parts[0], parts[1] - 1, parts[2], 0, 0, 0, 0);
 }
