@@ -29,7 +29,7 @@ services:
   # идемпотенен (sqlx пропускает применённые миграции). При поломке миграции
   # app не стартует — сломанная схема не поднимается молча.
   migrate:
-    image: ghcr.io/sa100h/planner@sha256:911447f7c18ef3a239a35db53dabdec68662b8d5d1a42ea4c6f2d8ff72037504  # v0.2.0 (docs/ops/deploy.md)
+    image: ghcr.io/sa100h/planner@sha256:5873799e389c19de6eaac6e7128dc5f4fbe0cc9e5409ede3d3bf30f36903d597  # main+P11-T4 (docs/ops/deploy.md)
     command: ["--migrate"]
     environment:
       # Логин и пароль — ЧАСТЬ PG_URL (env-файл вне репозитория): литералов
@@ -44,7 +44,7 @@ services:
 
   # ── Application ────────────────────────────────────────────────────────
   app:
-    image: ghcr.io/sa100h/planner@sha256:911447f7c18ef3a239a35db53dabdec68662b8d5d1a42ea4c6f2d8ff72037504
+    image: ghcr.io/sa100h/planner@sha256:5873799e389c19de6eaac6e7128dc5f4fbe0cc9e5409ede3d3bf30f36903d597
     environment:
       # B1 приёмки t_7b17e56e: app ОБЯЗАН слушать 0.0.0.0 внутри контейнера.
       # При 127.0.0.1:8080 сокет доступен только собственному loopback, а Caddy —
@@ -104,7 +104,7 @@ services:
   # ENTRYPOINT=/app/server (Dockerfile), поэтому entrypoint переопределяем явно,
   # чтобы передался только бинарник (иначе /app/server /app/jobs → clap exit 2).
   jobs:
-    image: ghcr.io/sa100h/planner@sha256:911447f7c18ef3a239a35db53dabdec68662b8d5d1a42ea4c6f2d8ff72037504
+    image: ghcr.io/sa100h/planner@sha256:5873799e389c19de6eaac6e7128dc5f4fbe0cc9e5409ede3d3bf30f36903d597
     entrypoint: ["/app/jobs"]
     # тот же Config, что и app — те же переменные из env_file.
     env_file:
