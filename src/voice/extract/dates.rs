@@ -20,7 +20,7 @@
 //! - «на следующей неделе» в v1 не поддерживается → `None` (решение карты,
 //!   зафиксировано в отчёте `docs/tasks/P4-T4.md`).
 
-use chrono::{Datelike, Duration, FixedOffset, NaiveDate, NaiveDateTime, TimeZone as _, Utc};
+use chrono::{Datelike, Duration, FixedOffset, NaiveDate, NaiveDateTime, TimeZone as _, Timelike, Utc};
 
 /// Сдвиг таймзоны по умолчанию — 180 минут (+03:00, MSK).
 ///
@@ -235,10 +235,10 @@ fn time_phrase(tokens: &[&str]) -> Option<(u32, u32)> {
     }
 
     // Слова-метки периодов дня.
-    if tokens.iter().any(|token| token.trim_matches(|c: char| !c.is_alphanumeric()).starts_with("полдн")) {
+    if tokens.iter().any(|token| token.trim_matches(|c: char| !c.is_alphanumeric()).starts_with("полден")) {
         return Some((12, 0));
     }
-    if tokens.iter().any(|token| token.trim_matches(|c: char| !c.is_alphanumeric()).starts_with("полнощ")) {
+    if tokens.iter().any(|token| token.trim_matches(|c: char| !c.is_alphanumeric()).starts_with("полноч")) {
         return Some((0, 0));
     }
 
@@ -462,57 +462,46 @@ mod tests {
     }
 
     #[test]
-    fn iso_date_without_time_defaults_to_morning_local() {
+    fn iso_date_without_time_is_local_midnight() {
         let p = parser("2026-10-11T09:00:00Z", 180);
-        assert_eq!(
-            p.parse_due("Купить билеты 2026-10-25"),
-            Some(z("2026-10-25T06:00Z"))
-        );
+        let parsed = p.parse_due_full("Купить билеты 2026-10-25").expect("дата разобрана");
+        assert_eq!(parsed.moment, z("2026-10-24T21:00Z"));
+        assert!(!parsed.has_time, "дата без времени → due_has_time = false");
     }
 
     // — относительные —
     #[test]
     fn tomorrow_and_day_after() {
         let p = parser("2026-10-11T09:00:00Z", 180);
-        assert_eq!(
-            p.parse_due("Позвонить завтра"),
-            Some(z("2026-10-12T06:00Z"))
-        );
-        assert_eq!(
-            p.parse_due("Позвонить послезавтра"),
-            Some(z("2026-10-13T06:00Z"))
-        );
+        let tomorrow = p.parse_due_full("Позвонить завтра").expect("дата разобрана");
+        assert_eq!(tomorrow.moment, z("2026-10-11T21:00Z"));
+        assert!(!tomorrow.has_time, "дата без времени → has_time = false");
+        let after = p.parse_due_full("Позвонить послезавтра").expect("дата разобрана");
+        assert_eq!(after.moment, z("2026-10-12T21:00Z"));
+        assert!(!after.has_time);
     }
 
     #[test]
     fn in_n_days_and_weeks_words_and_digits() {
         let p = parser("2026-10-11T09:00:00Z", 180);
-        assert_eq!(
-            p.parse_due("Созвон через 2 дня"),
-            Some(z("2026-10-13T06:00Z"))
-        );
-        assert_eq!(
-            p.parse_due("Созвон через два дня"),
-            Some(z("2026-10-13T06:00Z"))
-        );
-        assert_eq!(
-            p.parse_due("Сдать проект через неделю"),
-            Some(z("2026-10-18T06:00Z"))
-        );
-        assert_eq!(
-            p.parse_due("Сдать проект через 2 недели"),
-            Some(z("2026-10-25T06:00Z"))
-        );
+        let two_days = p.parse_due_full("Созвон через 2 дня").expect("дата разобрана");
+        assert_eq!(two_days.moment, z("2026-10-12T21:00Z"));
+        assert!(!two_days.has_time);
+        let two_days_word = p.parse_due_full("Созвон через два дня").expect("дата разобрана");
+        assert_eq!(two_days_word.moment, z("2026-10-12T21:00Z"));
+        let one_week = p.parse_due_full("Сдать проект через неделю").expect("дата разобрана");
+        assert_eq!(one_week.moment, z("2026-10-17T21:00Z"));
+        let two_weeks = p.parse_due_full("Сдать проект через 2 недели").expect("дата разобрана");
+        assert_eq!(two_weeks.moment, z("2026-10-24T21:00Z"));
     }
 
     #[test]
     fn nearest_future_weekday() {
         // now = 2026-10-11 (вс); «пятница» → 16.10, «понедельник» → 12.10.
         let p = parser("2026-10-11T09:00:00Z", 180);
-        assert_eq!(
-            p.parse_due("Встреча в пятницу"),
-            Some(z("2026-10-16T06:00Z"))
-        );
+        let friday = p.parse_due_full("Встреча в пятницу").expect("дата разобрана");
+        assert_eq!(friday.moment, z("2026-10-15T21:00Z"));
+        assert!(!friday.has_time, "дата без времени → has_time = false");
         assert_eq!(
             p.parse_due("Созвон в понедельник утром"),
             Some(z("2026-10-12T06:00Z"))
@@ -572,6 +561,60 @@ mod tests {
         );
     }
 
+    // — 0.3.0-1: таблица фраз из ТЗ —
+    #[test]
+    fn time_phrase_table_from_tz() {
+        use chrono::Timelike;
+        let p = parser("2026-10-11T09:00:00Z", 180);
+        let cases: [(&str, u32, u32); 12] = [
+            ("в 13", 13, 0),
+            ("в 13 часов", 13, 0),
+            ("в 13:30", 13, 30),
+            ("к 13", 13, 0),
+            ("к 13:30", 13, 30),
+            ("в час дня", 13, 0),
+            ("в два часа дня", 14, 0),
+            ("в полдень", 12, 0),
+            ("в полночь", 0, 0),
+            ("в 9 утра", 9, 0),
+            ("в 9 вечера", 21, 0),
+            ("в 21 час", 21, 0),
+        ];
+        for (phrase, expected_hour, expected_minute) in cases {
+            let parsed = p
+                .parse_due_full(&format!("Позвонить {phrase}"))
+                .unwrap_or_else(|| panic!("фраза {phrase:?} не разобрана"));
+            let local = parsed.moment.with_timezone(&p.offset());
+            assert_eq!(
+                (local.hour(), local.minute()),
+                (expected_hour, expected_minute),
+                "фраза {phrase:?}"
+            );
+            assert!(parsed.has_time, "фраза {phrase:?} — явное время");
+        }
+    }
+
+    #[test]
+    fn no_time_phrase_means_local_midnight_without_time() {
+        let p = parser("2026-10-11T09:00:00Z", 180);
+        let parsed = p.parse_due_full("завтра позвонить в суд").expect("дата разобрана");
+        assert!(!parsed.has_time, "дата без времени → due_has_time = false");
+        let local = parsed.moment.with_timezone(&p.offset());
+        assert_eq!((local.hour(), local.minute()), (0, 0), "00:00 местного");
+        // МСК: 00:00 местного = 21:00Z предыдущего дня.
+        assert_eq!(parsed.moment, z("2026-10-11T21:00Z"));
+    }
+
+    #[test]
+    fn msk_time_phrase_is_shifted_exactly_once() {
+        // Таймзона применяется ровно один раз: «в 13:00» МСК = 10:00 UTC.
+        // (apply.rs не сдвигает повторно — срок читается как есть.)
+        let p = parser("2026-10-11T09:00:00Z", 180);
+        let parsed = p.parse_due_full("Встреча в 13:00").expect("дата разобрана");
+        assert_eq!(parsed.moment, z("2026-10-11T10:00Z"));
+        assert!(parsed.has_time);
+    }
+
     // — напоминание —
     #[test]
     fn remind_offset_minutes_hours_and_words() {
@@ -601,19 +644,15 @@ mod tests {
     // — таймзона: не только MSK —
     #[test]
     fn tz_offset_is_not_hardcoded() {
-        // UTC: «завтра» без времени = 09:00 местного = 12.10 09:00Z.
+        // UTC: «завтра» без времени = полночь местного = 12.10 00:00Z.
         let p = parser("2026-10-11T09:00:00Z", 0);
-        assert_eq!(
-            p.parse_due("Позвонить завтра"),
-            Some(z("2026-10-12T09:00Z"))
-        );
+        let utc_tomorrow = p.parse_due_full("Позвонить завтра").expect("дата разобрана");
+        assert_eq!(utc_tomorrow.moment, z("2026-10-12T00:00Z"));
         // Аляска (−600): «сейчас» там 2026-10-10 23:00, значит «завтра» —
-        // 11.10 09:00 местного = 19:00Z того же дня.
+        // 2026-10-11 00:00 местного = 10:00Z того же дня.
         let p = parser("2026-10-11T09:00:00Z", -600);
-        assert_eq!(
-            p.parse_due("Позвонить завтра"),
-            Some(z("2026-10-11T19:00Z"))
-        );
+        let alaska = p.parse_due_full("Позвонить завтра").expect("дата разобрана");
+        assert_eq!(alaska.moment, z("2026-10-11T10:00Z"));
     }
 
     // — P4-T4b: сдвиг таймзоны берётся из настроек пользователя —
@@ -632,12 +671,13 @@ mod tests {
     fn same_phrase_different_offsets_give_different_utc() {
         let msk = DateParser::new(z("2026-10-11T09:00Z"), 180);
         let plus10 = DateParser::new(z("2026-10-11T09:00Z"), 600);
-        let a = msk.parse_due("завтра в 9");
-        let b = plus10.parse_due("завтра в 9");
-        assert_ne!(a, b, "сдвиг таймзоны обязан менять UTC-момент");
+        let a = msk.parse_due_full("завтра в 9").expect("дата разобрана");
+        let b = plus10.parse_due_full("завтра в 9").expect("дата разобрана");
+        assert_ne!(a.moment, b.moment, "сдвиг таймзоны обязан менять UTC-момент");
+        assert!(a.has_time && b.has_time, "«в 9» — явное время");
         // +180 (MSK): «завтра» = 12.10, 09:00 местного (слово «в 9» → 09:00) = 06:00Z.
-        assert_eq!(a, Some(z("2026-10-12T06:00Z")));
+        assert_eq!(a.moment, z("2026-10-12T06:00Z"));
         // +600 (UTC+10): «завтра» = 12.10, 09:00 местного = 23:00Z 11.10.
-        assert_eq!(b, Some(z("2026-10-11T23:00Z")));
+        assert_eq!(b.moment, z("2026-10-11T23:00Z"));
     }
 }

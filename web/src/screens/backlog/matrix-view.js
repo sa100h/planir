@@ -12,7 +12,7 @@ import { MATRIX_QUADRANTS, groupMatrix, visibleTasks } from './logic.js';
 function quadItem(task, { onOpen, now }) {
   const done = task.status === 'done';
   const priority = String(task.priority);
-  const due = formatDue(task.dueAt, now);
+  const due = formatDue(task.dueAt, now, task.dueHasTime);
   const colorClass = done
     ? 'q-item-done'
     : /^[0-3]$/.test(priority)
