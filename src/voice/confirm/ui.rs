@@ -12,12 +12,27 @@ use teloxide::types::{InlineKeyboardButton, InlineKeyboardMarkup};
 use crate::bot::handlers::callbacks::CallbackAction;
 
 use uuid::Uuid;
-/// Текст превью для бота: транскрипт, заголовок и срок.
+/// Текст превью для бота: описание целиком, заголовок и срок.
+///
+/// Показываем **описание**, а не сырой транскрипт: у LLM-извлечения описание —
+/// это транскрипт без изменений, но у деградации без LLM оно может совпадать с
+/// заголовком (тогда дублирование в превью не нужно). Старые payload-ы без ключа
+/// `description` оправляют на `transcript` — содержательно то же самое.
 pub fn preview_text(payload: &Value) -> String {
-    let transcript = payload
-        .get("transcript")
+    let description = payload
+        .get("description")
         .and_then(Value::as_str)
-        .unwrap_or_default();
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+        .map(str::to_owned)
+        .or_else(|| {
+            payload
+                .get("transcript")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|text| !text.is_empty())
+                .map(str::to_owned)
+        });
     let title = payload
         .get("title")
         .and_then(Value::as_str)
@@ -25,7 +40,7 @@ pub fn preview_text(payload: &Value) -> String {
     let due = payload.get("due_at").and_then(Value::as_str);
 
     let mut text = String::from("🎤 Разобрал голосовое:\n«");
-    text.push_str(transcript);
+    text.push_str(description.as_deref().unwrap_or_default());
     text.push_str("»\n\nЗадача: ");
     text.push_str(title);
     text.push('\n');

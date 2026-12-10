@@ -852,6 +852,57 @@ mod tests {
         assert!(json_candidates("   \n\t  ").is_empty());
     }
 
+    /// P11-T4: фраза «завтра срочно позвонить в суд по номеру 888» извлекается
+    /// с полным описанием (число 888 сохраняется без искажений), срочностью 3 и
+    /// сроком «завтра».
+    #[test]
+    fn voice_params_phrase_extracts_description_priority_title_and_due() {
+        let phrase = "завтра срочно позвонить в суд по номеру 888";
+        let body = response_with(
+            r#"{"title":"позвонить в суд",
+                "description":"завтра срочно позвонить в суд по номеру 888",
+                "priority":3,"confidence":0.95}"#,
+        );
+        let extraction =
+            parse_llm_response(&body, phrase, &parser()).expect("разбирается");
+        assert_eq!(extraction.task.title, "позвонить в суд");
+        assert_eq!(
+            extraction.task.description.as_deref(),
+            Some(phrase),
+            "описание — полный транскрипт без изменений"
+        );
+        let description = extraction.task.description.expect("описание обязательно");
+        assert!(description.contains("888"), "номер телефона сохранился: {description}");
+        assert!(description.contains("завтра"));
+        assert_eq!(extraction.task.priority, 3);
+        assert_eq!(
+            extraction.task.due_at,
+            parser().parse_due("завтра"),
+            "срок «завтра» из фразы приоритетнее"
+        );
+    }
+
+    /// P11-T4: если модель вернула пустое/null `description`, при сборке
+    /// отдаём исходный транскрипт — номера телефонов и детали не теряются.
+    #[test]
+    fn empty_model_description_falls_back_to_transcript() {
+        let phrase = "завтра срочно позвонить в суд по номеру 888";
+        for content in [
+            r#"{"title":"позвонить в суд","description":"","priority":3,"confidence":0.9}"#,
+            r#"{"title":"позвонить в суд","description":null,"priority":3,"confidence":0.9}"#,
+            r#"{"title":"позвонить в суд","priority":3,"confidence":0.9}"#,
+        ] {
+            let body = response_with(content);
+            let extraction =
+                parse_llm_response(&body, phrase, &parser()).expect("разбирается");
+            assert_eq!(
+                extraction.task.description.as_deref(),
+                Some(phrase),
+                "деградация описания оправляется на транскрипт"
+            );
+        }
+    }
+
     /// P4-T4b: сдвиг таймзоны пользователя из `DateParser` доходит до
     /// извлечённого `due_at` — та же фраза в UTC+03:00 и UTC+10:00 даёт разные
     /// UTC-моменты.
