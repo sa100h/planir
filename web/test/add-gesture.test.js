@@ -154,3 +154,33 @@ test('move вне записи игнорируется', () => {
   assert.equal(core.move(100).action, 'ignore');
   assert.equal(core.state, 'holding');
 });
+
+test('регресс R6-R2: после stopLocked кнопка жива — следующий down стартует таймер', () => {
+  const core = createGestureCore();
+  core.down(300);
+  core.timerFire();
+  assert.equal(core.move(260).action, 'locked');
+  assert.equal(core.state, 'locked');
+
+  // Повторное нажатие — стоп зафиксированной записи.
+  assert.equal(core.down(100).action, 'stopLocked');
+  assert.equal(core.state, 'idle');
+
+  // Кнопка жива: следующий down стартует таймер, up даёт тап.
+  const again = core.down(320);
+  assert.equal(again.action, 'startTimer');
+  assert.equal(core.state, 'holding');
+  assert.equal(core.up().action, 'tap');
+  assert.equal(core.state, 'idle');
+
+  // Второй прогон удержания: таймер срабатывает, запись начинается.
+  core.down(300);
+  assert.equal(core.timerFire().action, 'recording');
+  assert.equal(core.state, 'recording');
+  // И свайп вверх снова фиксирует запись.
+  assert.equal(core.move(260).action, 'locked');
+  assert.equal(core.state, 'locked');
+  // И остановка зафиксированной записи через повторное нажатие.
+  assert.equal(core.down(100).action, 'stopLocked');
+  assert.equal(core.state, 'idle');
+});
