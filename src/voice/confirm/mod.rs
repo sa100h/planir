@@ -233,6 +233,7 @@ pub fn pending_payload(transcript: &str, extraction: &crate::voice::extract::Ext
     json!({
         "transcript": transcript.trim(),
         "title": extraction.task.title,
+        "description": extraction.task.description,
         "due_at": extraction.task.due_at.map(|due| due.to_rfc3339()),
         "remind_offset_min": extraction.task.remind_offset_min,
         "priority": extraction.task.priority,

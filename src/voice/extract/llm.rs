@@ -33,11 +33,16 @@ pub const MAX_REMIND_OFFSET_MIN: i32 = 30 * 24 * 60;
 /// Системный промпт: строгая JSON-схема, ответ без пояснений.
 pub const SYSTEM_PROMPT: &str = "Ты извлекаешь поля задачи из русской фразы. \
 Ответь ТОЛЬКО объектом JSON без пояснений и без markdown:\n\
-{\"title\": string, \"due_at\": string|null, \"remind_offset_min\": number|null, \
-\"priority\": number, \"tags\": string[], \"confidence\": number}\n\
-title — короткая формулировка дела без слов о дате и времени; \
+{\"title\": string, \"description\": string|null, \"due_at\": string|null, \
+\"remind_offset_min\": number|null, \"priority\": number, \"tags\": string[], \
+\"confidence\": number}\n\
+title — короткая формулировка дела без слов о дате и времени, без номеров телефонов; \
+description — дословный транскрипт, который пользователь сказал, без изменений, \
+перефразировок и выдумывания: числа и номера телефонов сохраняй точно как сказано \
+и НЕ переноси их в title; \
 due_at — ISO-8601 UTC или null; remind_offset_min — минут до срока или null; \
-priority — 0..3 (1 — обычная); tags — до 20 меток; confidence — 0.0..1.0.";
+priority — 0 (фон/без срочности), 1 (обычная), 2 (важно), 3 (срочно / асап / критично); \
+tags — до 20 меток; confidence — 0.0..1.0.";
 
 /// Провайдер извлечения (`EXTRACT_PROVIDER`).
 ///
@@ -71,6 +76,8 @@ pub fn truncate_bytes(text: &str, max: usize) -> &str {
 struct LlmFields {
     #[serde(default)]
     title: Option<String>,
+    #[serde(default)]
+    description: Option<String>,
     #[serde(default)]
     due_at: Option<String>,
     #[serde(default)]
@@ -287,6 +294,16 @@ fn build_extraction(fields: LlmFields, phrase: &str, parser: &DateParser) -> Opt
         return None;
     }
 
+    // Описание — обязательное звено карты: если модель вернула пустое/null,
+    // подставляем исходный транскрипт (не теряем номера телефонов и детали).
+    let description = fields
+        .description
+        .as_deref()
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+        .map(str::to_owned)
+        .unwrap_or_else(|| phrase.trim().to_owned());
+
     let priority = match fields.priority {
         Some(value) if (domain::PRIORITY_MIN..=domain::PRIORITY_MAX).contains(&value) => value,
         _ => domain::DEFAULT_PRIORITY,
@@ -327,6 +344,7 @@ fn build_extraction(fields: LlmFields, phrase: &str, parser: &DateParser) -> Opt
     Some(Extraction {
         task: ExtractedTask {
             title,
+            description: Some(description),
             due_at,
             remind_offset_min,
             priority,
