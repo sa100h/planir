@@ -124,6 +124,26 @@ mod tests {
         }
     }
 
+    /// P11-T4: деградация без LLM заполняет описание полным (обрезанным)
+    /// транскриптом, чтобы номер телефона не терялся; пустое — None.
+    #[test]
+    fn fallback_description_is_full_transcript_and_none_when_empty() {
+        let text = "завтра срочно позвонить в суд по номеру 888";
+        let extraction = from_transcript(text);
+        assert_eq!(
+            extraction.task.description.as_deref(),
+            Some(text),
+            "описание = транскрипт целиком, без перефразировки"
+        );
+        for text in ["", "   ", "\t\n "] {
+            let extraction = from_transcript(text);
+            assert_eq!(
+                extraction.task.description, None,
+                "пустой транскрипт → description = None"
+            );
+        }
+    }
+
     #[test]
     fn fallback_truncates_to_512_chars_not_bytes() {
         // Кириллица — 2 байта на char: если бы обрезка шла по байтам,
