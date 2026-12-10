@@ -20,9 +20,7 @@
 //! - «на следующей неделе» в v1 не поддерживается → `None` (решение карты,
 //!   зафиксировано в отчёте `docs/tasks/P4-T4.md`).
 
-use chrono::{
-    Datelike, Duration, FixedOffset, NaiveDate, NaiveDateTime, TimeZone as _, Utc,
-};
+use chrono::{Datelike, Duration, FixedOffset, NaiveDate, NaiveDateTime, TimeZone as _, Utc};
 
 /// Сдвиг таймзоны по умолчанию — 180 минут (+03:00, MSK).
 ///
