@@ -7,7 +7,7 @@
 //   {stopLocked} (button dead, stuck); up() -> {ignore}.
 // Decisive check: after down(320)==stopLocked, the NEXT down(300) must return startTimer
 //   (button alive, no reload / pointercancel).
-import { createGestureCore } from '/home/dev/projects/planner/.worktrees/t_0b43b9aa/web/src/components/add-gesture.js';
+import { createGestureCore } from '/tmp/r6pre/web/src/components/add-gesture.js';
 
 let pass = 0, fail = 0;
 function check(name, cond, detail) {
