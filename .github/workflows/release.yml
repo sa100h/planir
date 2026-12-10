@@ -77,7 +77,7 @@ jobs:
           cat dist/SHA256SUMS
           ls -lh dist/
       - name: Опубликовать релиз
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         with:
           # Тело — аннотация тега (см. шаг выше). `generate_release_notes`
           # не используем: без PR он даёт только ссылку «Full Changelog».
@@ -86,6 +86,22 @@ jobs:
           files: |
             dist/*.tar.gz
             dist/SHA256SUMS
+      - name: Синхронизировать тело релиза с release-notes.md
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          # При СУЩЕСТВУЮЩЕМ релизе softprops/action-gh-release обновляет только
+          # ассеты и оставляет тело от первого прогона — в логе это видно как
+          # «↪️ Using release … instead of duplicate draft». Измерено на v0.2.1:
+          # тело осталось 80 байт (сообщение коммита) при файле на 3546 байт.
+          # Поэтому тело выставляем явно через API — шаг идемпотентен.
+          ID=$(gh api "repos/${GITHUB_REPOSITORY}/releases/tags/${GITHUB_REF_NAME}" --jq .id)
+          jq -Rs '{body: .}' release-notes.md \
+            | gh api -X PATCH "repos/${GITHUB_REPOSITORY}/releases/${ID}" --input - >/dev/null
+          LEN=$(gh api "repos/${GITHUB_REPOSITORY}/releases/${ID}" --jq '.body | length')
+          echo "тело релиза: ${LEN} байт"
+          test "${LEN}" -gt 500 || { echo "тело релиза подозрительно короткое"; exit 1; }
 
   # Образ публикуется ТОЛЬКО после того, как предыдущая джоба отработала целиком:
   # бинари собрались, архив и SHA256SUMS созданы, страница релиза опубликована.
