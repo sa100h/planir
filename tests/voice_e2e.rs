@@ -116,6 +116,8 @@ const USER_C: i64 = 910_500_003;
 const USER_D: i64 = 910_500_004;
 const USER_E: i64 = 910_500_005;
 const USER_F: i64 = 910_500_006;
+const USER_G: i64 = 910_500_007;
+const USER_H: i64 = 910_500_008;
 /// Второй пользователь для проверки чужой кнопки.
 const STRANGER: i64 = 910_500_099;
 
@@ -1128,7 +1130,7 @@ async fn mini_app_reports_state_and_confirms_idempotently() -> Result<(), Box<dy
 /// содержащим полный транскрипт (номер сохранён без искажений).
 #[tokio::test]
 async fn voice_confirm_saves_description_with_phone_number() -> Result<(), Box<dyn Error>> {
-    let Some(mut stand) = Stand::start(USER_F).await else {
+    let Some(mut stand) = Stand::start(USER_G).await else {
         return Ok(());
     };
     let user_id = stand.consented_user().await;
@@ -1164,20 +1166,27 @@ async fn voice_confirm_saves_description_with_phone_number() -> Result<(), Box<d
     let description: Option<String> = task_row.get("description");
     let description = description.expect("описание сохранено");
     assert_eq!(description, PHONE_PHRASE, "описание — дословный транскрипт");
-    assert!(description.contains("888"), "номер телефона в описании: {description}");
+    assert!(
+        description.contains("888"),
+        "номер телефона в описании: {description}"
+    );
     assert_eq!(task_title, "позвонить в суд");
 
     // Повторное подтверждение не порождает вторую задачу.
     let second = confirm::confirm_pending(&stand.pool, user_id, pending_id).await?;
-    assert!(matches!(second, confirm::ConfirmOutcome::AlreadyConfirmed { .. }));
+    assert!(matches!(
+        second,
+        confirm::ConfirmOutcome::AlreadyConfirmed { .. }
+    ));
     Ok(())
 }
 
 /// Старый payload подтверждения (без ключа `description`) — описание
 /// оправляется на полный транскрипт, номер телефона не теряется.
 #[tokio::test]
-async fn old_pending_payload_without_description_falls_back_to_transcript() -> Result<(), Box<dyn Error>> {
-    let Some(mut stand) = Stand::start(USER_F).await else {
+async fn old_pending_payload_without_description_falls_back_to_transcript()
+-> Result<(), Box<dyn Error>> {
+    let Some(mut stand) = Stand::start(USER_H).await else {
         return Ok(());
     };
     let user_id = stand.consented_user().await;
@@ -1221,7 +1230,6 @@ async fn old_pending_payload_without_description_falls_back_to_transcript() -> R
     assert!(matches!(outcome, confirm::ConfirmOutcome::NotFound));
     Ok(())
 }
-
 
 // --- проверки без БД: подсказки модели контракта ---------------------------
 

@@ -863,8 +863,7 @@ mod tests {
                 "description":"завтра срочно позвонить в суд по номеру 888",
                 "priority":3,"confidence":0.95}"#,
         );
-        let extraction =
-            parse_llm_response(&body, phrase, &parser()).expect("разбирается");
+        let extraction = parse_llm_response(&body, phrase, &parser()).expect("разбирается");
         assert_eq!(extraction.task.title, "позвонить в суд");
         assert_eq!(
             extraction.task.description.as_deref(),
@@ -872,7 +871,10 @@ mod tests {
             "описание — полный транскрипт без изменений"
         );
         let description = extraction.task.description.expect("описание обязательно");
-        assert!(description.contains("888"), "номер телефона сохранился: {description}");
+        assert!(
+            description.contains("888"),
+            "номер телефона сохранился: {description}"
+        );
         assert!(description.contains("завтра"));
         assert_eq!(extraction.task.priority, 3);
         assert_eq!(
@@ -893,8 +895,7 @@ mod tests {
             r#"{"title":"позвонить в суд","priority":3,"confidence":0.9}"#,
         ] {
             let body = response_with(content);
-            let extraction =
-                parse_llm_response(&body, phrase, &parser()).expect("разбирается");
+            let extraction = parse_llm_response(&body, phrase, &parser()).expect("разбирается");
             assert_eq!(
                 extraction.task.description.as_deref(),
                 Some(phrase),
