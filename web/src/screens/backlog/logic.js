@@ -3,7 +3,7 @@
 // Решения без DOM и без клиента: как собрать запрос страницы, как склеить
 // страницы, что показать вместо списка. Проверяется юнит-тестами в Node.
 
-import { buildQuery, defaultFilters, hasActiveFilters } from '../../components/filters.js';
+import { buildQuery, defaultFilters, hasActiveFilters, filterTasks } from '../../components/filters.js';
 
 /** Размер страницы списка задач. */
 export const PAGE_LIMIT = 50;
@@ -12,6 +12,7 @@ export const PAGE_LIMIT = 50;
 export function initialState() {
   return {
     filters: defaultFilters(),
+    searchOpen: false,
     tasks: [],
     cursor: null,
     hasMore: false,
@@ -72,26 +73,254 @@ export function applyLoadError(current, error, reset) {
  * @returns {'loading'|'error'|'empty'|null} `null` — список можно рисовать.
  */
 export function listPlaceholder(state) {
-  if (state.loading && state.tasks.length === 0) {
+  const visible = visibleTasks(state);
+  if (state.loading && visible.length === 0 && state.tasks.length === 0) {
     return 'loading';
   }
-  if (state.error && state.tasks.length === 0) {
+  if (state.error && visible.length === 0 && state.tasks.length === 0) {
     return 'error';
   }
-  if (state.tasks.length === 0) {
+  if (visible.length === 0) {
     return 'empty';
   }
   return null;
 }
 
-/** Подсказка пустого списка: под фильтрами или вообще. */
-export function emptyHint(filters) {
-  return hasActiveFilters(filters)
-    ? 'Под фильтры ничего не подошло — сбросьте их или измените поиск.'
-    : 'Список пуст. Новые задачи появляются из бота и (следующая карта) из Mini App.';
+/** Подсказка пустого списка: под фильтрами, все выполнено или совсем пусто. */
+export function emptyHint(filters, tasks = []) {
+  if (hasActiveFilters(filters)) {
+    return 'Под фильтры ничего не подошло — сбросьте их или измените поиск.';
+  }
+  if (tasks.length > 0) {
+    return 'Нет невыполненных задач — всё выполнено.';
+  }
+  return 'Список пуст. Новые задачи появляются из бота и (следующая карта) из Mini App.';
 }
 
 /** Подпись хвоста списка: «Показано задач: N». */
 export function tailHint(count) {
   return `Показано задач: ${count}`;
+}
+
+/**
+ * Задачи для показа: фильтр + поиск применяются на клиенте поверх сырых задач.
+ *
+ * @param {object} state
+ * @returns {Array}
+ */
+export function visibleTasks(state) {
+  return filterTasks(state.tasks, state.filters);
+}
+
+/**
+ * Квадранты матрицы Эйзенхауэра (R4, ТЗ §3.3): раскладка строится по
+ * приоритетам P0..P3. Порядок и подписи — эталон `007-final-hybrid`.
+ */
+export const MATRIX_QUADRANTS = [
+  { id: '0', icon: '🔥', title: 'Срочно + Важно' },
+  { id: '1', icon: '⚡', title: 'Важно, не срочно' },
+  { id: '2', icon: '↑', title: 'Срочно, менее' },
+  { id: '3', icon: '⏳', title: 'Позже / Делег.' },
+];
+
+/**
+ * Собрать задачи в квадранты матрицы по приоритету (P0..P3).
+ *
+ * Задачи с приоритетом вне 0..3 (или без приоритета) попадают в `other` —
+ * рендер матрицы их не показывает (список при этом их покажет).
+ *
+ * @param {Array} tasks задачи (обычно `visibleTasks(state)`).
+ * @returns {{'0': Array, '1': Array, '2': Array, '3': Array, other: Array}}
+ */
+export function groupMatrix(tasks) {
+  const groups = { '0': [], '1': [], '2': [], '3': [], other: [] };
+  for (const task of tasks ?? []) {
+    const priority = String(task?.priority ?? '');
+    if (MATRIX_QUADRANTS.some((quad) => quad.id === priority)) {
+      groups[priority].push(task);
+    } else {
+      groups.other.push(task);
+    }
+  }
+  return groups;
+}
+
+const MONTHS_RU = [
+  'Январь', 'Февраль', 'Март', 'Апрель', 'Май', 'Июнь',
+  'Июль', 'Август', 'Сентябрь', 'Октябрь', 'Ноябрь', 'Декабрь',
+];
+
+const WEEKDAY_HEADERS_RU = ['Пн', 'Вт', 'Ср', 'Чт', 'Пт', 'Сб', 'Вс'];
+
+function pad2(n) {
+  return String(n).padStart(2, '0');
+}
+
+function dateParts(d) {
+  return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
+}
+
+/** Местная дата значения ISO → 'YYYY-MM-DD' (null — недопустимое/пустое значение). */
+export function toLocalDay(iso) {
+  if (!iso) {
+    return null;
+  }
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) {
+    return null;
+  }
+  return dateParts(date);
+}
+
+/** Разделить задачи на срочные (есть валидный dueAt) и без даты. */
+export function splitByDue(tasks = []) {
+  const dated = [];
+  const noDate = [];
+  for (const task of tasks ?? []) {
+    const due = task?.dueAt ? new Date(task.dueAt) : null;
+    if (task && due && !Number.isNaN(due.getTime())) {
+      dated.push(task);
+    } else {
+      noDate.push(task);
+    }
+  }
+  return { dated, noDate };
+}
+
+/** Сгруппировать задачи по дням месяца (ключ — 'YYYY-MM-DD'). Без даты — пропускаются. */
+export function groupByDay(tasks = []) {
+  const groups = {};
+  for (const task of tasks ?? []) {
+    const day = toLocalDay(task?.dueAt);
+    if (!day) {
+      continue;
+    }
+    if (!groups[day]) {
+      groups[day] = [];
+    }
+    groups[day].push(task);
+  }
+  return groups;
+}
+
+/**
+ * Полоса Ганта для задачи: диапазон startAt..dueAt.
+ *
+ * Если startAt отсутствует (или не разбирается, или позже срока) — полоса
+ * в день dueAt. Без dueAt — null (задача без даты).
+ *
+ * @param {object} task
+ * @returns {{start: Date, end: Date, day: string}|null}
+ */
+export function ganttBar(task) {
+  if (!task) {
+    return null;
+  }
+  const due = task.dueAt ? new Date(task.dueAt) : null;
+  if (!due || Number.isNaN(due.getTime())) {
+    return null;
+  }
+  const raw = task.startAt ? new Date(task.startAt) : null;
+  let start = null;
+  if (raw && !Number.isNaN(raw.getTime()) && raw.getTime() <= due.getTime()) {
+    start = raw;
+  }
+  if (!start) {
+    start = due;
+  }
+  return { start, end: due, day: toLocalDay(task.dueAt) };
+}
+
+/**
+ * Ось Ганта: все дни от самой ранней полосы до самого позднего срока.
+ *
+ * @returns {{days: string[], minDay: string, maxDay: string}|null} null — задач без даты нет.
+ */
+export function ganttDays(tasks = []) {
+  let minDay = null;
+  let maxDay = null;
+  for (const task of tasks ?? []) {
+    const bar = ganttBar(task);
+    if (!bar) {
+      continue;
+    }
+    const startDay = dateParts(bar.start);
+    const endDay = dateParts(bar.end);
+    if (!minDay || startDay < minDay) {
+      minDay = startDay;
+    }
+    if (!maxDay || endDay > maxDay) {
+      maxDay = endDay;
+    }
+  }
+  if (!minDay) {
+    return null;
+  }
+  const days = [];
+  const cursor = new Date(`${minDay}T00:00:00`);
+  const end = new Date(`${maxDay}T00:00:00`);
+  while (cursor <= end) {
+    days.push(dateParts(cursor));
+    cursor.setDate(cursor.getDate() + 1);
+  }
+  return { days, minDay, maxDay };
+}
+
+/** Сколько дней в месяце (month — 0-индексированный). */
+export function daysInMonth(year, month) {
+  return new Date(year, month + 1, 0).getDate();
+}
+
+/** Заголовок месяца: «Декабрь 2026». */
+export function monthLabel(year, month) {
+  return `${MONTHS_RU[month] ?? ''} ${year}`.trim();
+}
+
+/** Названия дней недели для шапки календаря (Пн..Вс). */
+export function weekdayHeaders() {
+  return [...WEEKDAY_HEADERS_RU];
+}
+
+/**
+ * Ячейки сетки календаря: 42 дня, начиная с понедельника недели, содержащей
+ * 1 число месяца. Ячейки вне месяца помечены inMonth=false (показаны бледно).
+ *
+ * @returns {Array<{iso: string, day: number, inMonth: boolean}>}
+ */
+export function calendarCells(year, month) {
+  const first = new Date(year, month, 1);
+  const offset = (first.getDay() + 6) % 7;
+  const start = new Date(year, month, 1 - offset);
+  const cells = [];
+  for (let i = 0; i < 42; i += 1) {
+    const d = new Date(start.getFullYear(), start.getMonth(), start.getDate() + i);
+    cells.push({
+      iso: dateParts(d),
+      day: d.getDate(),
+      inMonth: d.getMonth() === month && d.getFullYear() === year,
+    });
+  }
+  return cells;
+}
+
+/** Сдвинуть месяц на delta (отрицательно — назад). */
+export function shiftMonth(year, month, delta) {
+  const d = new Date(year, month + delta, 1);
+  return { year: d.getFullYear(), month: d.getMonth() };
+}
+
+const WEEKDAYS_RU = ['Вс', 'Пн', 'Вт', 'Ср', 'Чт', 'Пт', 'Сб'];
+
+/** Подпись дня для заголовка списка дня: «Пн, 8 дек». */
+export function dayLabelRu(iso) {
+  if (!iso) {
+    return '';
+  }
+  const d = new Date(`${iso}T12:00:00`);
+  if (Number.isNaN(d.getTime())) {
+    return '';
+  }
+  const weekday = WEEKDAYS_RU[d.getDay()];
+  const month = MONTHS_RU[d.getMonth()].slice(0, 3).toLowerCase();
+  return `${weekday}, ${d.getDate()} ${month}`;
 }

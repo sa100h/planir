@@ -1,30 +1,83 @@
-//! Экран «Задачи» (backlog) Mini App — P7-T2.
+//! Экран «Задачи» (backlog) Mini App — P7-T2 + R3.
 //!
-//! Экран владеет состоянием (фильтры, страница списка, выбранная задача) и
-//! единственный ходит в API через клиент из `web/src/api.js`. Представление —
-//! `components/*`, карточка — `task-card.js`. Фильтры и поиск пересобирают запрос
-//! (`components/filters.js::buildQuery`), «Показать ещё» догружает страницу по
-//! курсору, удаление спрашивает подтверждение (`components/confirm.js`).
+//! Шапка: «Планир» слева, кнопка 🔍 справа; по тапу раскрывается строка поиска.
+//! Ниже — 6 кнопок-фильтров без текста с счётчиком в правом верхнем углу
+//! (📋 активные невыполненные — по умолчанию / 🔥 P0 / ⚡ P1 / ↑ P2 / ⏳ P3 / ✓
+//! выполненные). Список — цветные кнопки задач с датами; выполнение — серые
+//! с зачёркиванием. Тап по задаче открывает карточку `task-card.js`.
 //!
-//! Разделение (карта t_5c4354b1): решения и склейка страниц — `logic.js`, шаги
-//! потока — `flow.js`, разметка — `views.js`; здесь связывание.
+//! Разделение (карта t_5c4354b1): решения — `logic.js`, шаги потока — `flow.js`,
+//! разметка — ниже; здесь связывание. Поиск работает только на клиенте (`filterTasks`),
+//! поэтому набор текста в поле поиска не запускает перерисовку шапки — перерисовяется
+//! только список, инпут сохраняет фокус.
 
 import { el, mount } from '../../components/dom.js';
-import { createFilterBar } from '../../components/filters.js';
+import { createFilterBar, filterCounts } from '../../components/filters.js';
 import { emptyBlock, errorBlock, loadingBlock } from '../../components/states.js';
 import { createTaskItem } from '../../components/task-item.js';
+import { matrixView } from './matrix-view.js';
 import { createTaskCard } from './task-card.js';
-import { emptyHint, initialState, listPlaceholder, tailHint } from './logic.js';
+import { ganttView } from './gantt-view.js';
+import { calendarView } from './calendar-view.js';
+import {
+  daysInMonth,
+  emptyHint,
+  initialState,
+  listPlaceholder,
+  shiftMonth,
+  tailHint,
+  toLocalDay,
+  visibleTasks,
+} from './logic.js';
 import { changeSelectedStatus, loadPage, removeSelectedTask } from './flow.js';
 
-/**
- * Отрисовать список задач (или заглушку вместо него).
- *
- * @param {object} state состояние экрана.
- * @param {object} handlers обработчики: `onOpen`, `onMore`, `onRetry`.
- * @returns {HTMLElement}
- */
-export function listView(state, { onOpen, onMore, onRetry }) {
+/** Разметка строки поиска (шапка, выпадающая панель). */
+function searchDrawer(state, { onSearchInput }) {
+  const input = el('input', {
+    className: 'search-input',
+    attrs: {
+      type: 'search',
+      name: 'q',
+      placeholder: 'Найти задачу или #тег…',
+      'aria-label': 'Поиск',
+      autocomplete: 'off',
+      value: state.filters.q,
+    },
+  });
+  input.addEventListener('input', () => {
+    onSearchInput(input.value);
+  });
+  return el('div', { className: 'search-drawer', children: [input] });
+}
+
+/** Шапка экрана: заголовок + кнопка поиска; строка поиска — выпадающая панель. */
+export function headerView(state, { onSearchToggle, onSearchInput }) {
+  return el('header', {
+    className: 'screen-head',
+    children: [
+      el('div', {
+        className: 'head-row',
+        children: [
+          el('h2', { className: 'screen-title', text: 'Планир' }),
+          el('button', {
+            className: 'icon-search-btn',
+            text: '🔍',
+            attrs: {
+              type: 'button',
+              'aria-label': state.searchOpen ? 'Скрыть поиск' : 'Поиск',
+              'aria-expanded': state.searchOpen ? 'true' : 'false',
+            },
+            on: { click: onSearchToggle },
+          }),
+        ],
+      }),
+      state.searchOpen ? searchDrawer(state, { onSearchInput }) : null,
+    ].filter(Boolean),
+  });
+}
+
+/** Список задач (или заглушка вместо него). */
+export function listView(state, { onOpen, onMore, onRetry, onSelectDay, onMonthChange, now }) {
   const placeholder = listPlaceholder(state);
   if (placeholder === 'loading') {
     return loadingBlock('Загружаю задачи…');
@@ -33,13 +86,23 @@ export function listView(state, { onOpen, onMore, onRetry }) {
     return errorBlock(state.error, { onRetry });
   }
   if (placeholder === 'empty') {
-    return emptyBlock({ title: 'Задач нет', hint: emptyHint(state.filters) });
+    return emptyBlock({ title: 'Задач нет', hint: emptyHint(state.filters, state.tasks) });
   }
 
-  const list = el('ul', {
-    className: 'task-list',
-    children: state.tasks.map((task) => createTaskItem(task, { onOpen })),
-  });
+  if (state.view === 'gantt') {
+    return ganttView(state, { onOpen, now });
+  }
+  if (state.view === 'cal') {
+    return calendarView(state, { onOpen, onSelectDay, onMonthChange, now });
+  }
+
+  const visible = visibleTasks(state);
+  const body = state.view === 'matrix'
+    ? matrixView(state, { onOpen })
+    : el('ul', {
+        className: 'task-list',
+        children: visible.map((task) => createTaskItem(task, { onOpen })),
+      });
 
   const tail = [];
   if (state.loading) {
@@ -58,31 +121,10 @@ export function listView(state, { onOpen, onMore, onRetry }) {
       }),
     );
   } else {
-    tail.push(el('p', { className: 'state-hint', text: tailHint(state.tasks.length) }));
+    tail.push(el('p', { className: 'state-hint', text: tailHint(visible.length) }));
   }
 
-  return el('div', { children: [list, el('div', { className: 'list-tail', children: tail })] });
-}
-
-/** Шапка экрана с кнопкой обновления. */
-export function headerView(state, { onRefresh }) {
-  return el('header', {
-    className: 'screen-head',
-    children: [
-      el('h2', { className: 'screen-title', text: 'Задачи' }),
-      el('div', {
-        className: 'screen-actions',
-        children: [
-          el('button', {
-            className: 'button button-ghost',
-            text: 'Обновить',
-            attrs: { type: 'button', disabled: state.loading ? 'disabled' : null },
-            on: { click: onRefresh },
-          }),
-        ],
-      }),
-    ],
-  });
+  return el('div', { children: [body, el('div', { className: 'list-tail', children: tail })] });
 }
 
 /** Карточка выбранной задачи. */
@@ -97,17 +139,32 @@ export function cardView(state, { onBack, onStatus, onDelete }) {
   });
 }
 
+function focusSearchInput(container) {
+  // Stub-DOM в испытаниях не предоставляет focus — реальный DOM делает фокус.
+  const input = container.querySelector?.('input.search-input');
+  input?.focus?.();
+}
+
 /**
  * Создать экран задач.
  *
  * @param {object} options
  * @param {{get: Function, patch: Function, del: Function}} options.client клиент API.
  * @param {HTMLElement} options.container узел, куда рисуется экран.
- * @param {() => void} [options.onNeedsReauth] вызывается при 401 (по умолчанию — клиент).
+ * @param {string} [options.view] начальная раскладка: 'list' (дефолт) или 'matrix'.
  * @returns {{mount: () => Promise<void>, reload: () => Promise<void>}}
  */
-export function createBacklogScreen({ client, container }) {
+export function createBacklogScreen({ client, container, view = 'list', now = () => new Date() } = {}) {
   const state = initialState();
+  // Поддерживаемые экраном раскладки — list/gantt/cal/matrix; любой другой id
+  // (например сохранённый ещё не реализованный) — список. Это же правило здесь и в tma.js.
+  state.view = view === 'gantt' || view === 'cal' || view === 'matrix' ? view : 'list';
+  {
+    const today = now();
+    state.calYear = today.getFullYear();
+    state.calMonth = today.getMonth();
+    state.calDay = toLocalDay(today.toISOString());
+  }
   const ctx = {
     client,
     state,
@@ -130,14 +187,58 @@ export function createBacklogScreen({ client, container }) {
     },
     onStatus: (status) => changeSelectedStatus(ctx, status),
     onDelete: () => removeSelectedTask(ctx),
+    onSearchToggle: () => {
+      state.searchOpen = !state.searchOpen;
+      render();
+      if (state.searchOpen) {
+        focusSearchInput(container);
+      }
+    },
+    onSearchInput: (q) => {
+      state.filters = { ...state.filters, q };
+      renderList();
+    },
     onFilters: (next) => {
+      const prev = state.filters;
       state.filters = next;
-      loadPage(ctx, { reset: true });
+      if (prev.filter !== next.filter) {
+        // Фильтры-иконки — это перезагрузка списка с нового сырья.
+        loadPage(ctx, { reset: true });
+      } else {
+        renderList();
+      }
+    },
+    onSelectDay: (day) => {
+      state.calDay = day;
+      renderList();
+    },
+    onMonthChange: (delta) => {
+      const next = shiftMonth(state.calYear, state.calMonth, delta);
+      state.calYear = next.year;
+      state.calMonth = next.month;
+      const maxDay = daysInMonth(next.year, next.month);
+      const currentDay = Number.parseInt(String(state.calDay).slice(8, 10), 10) || 1;
+      const day = Math.min(currentDay, maxDay);
+      state.calDay = `${next.year}-${String(next.month + 1).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+      renderList();
     },
   };
 
+  let listEl = null;
+
+  /** Смена представления (list/gantt/cal); остальные id — список. */
+  function setView(id) {
+    const next = id === 'gantt' || id === 'cal' ? id : 'list';
+    if (next === state.view) {
+      return;
+    }
+    state.view = next;
+    render();
+  }
+
   function render() {
     if (state.selected) {
+      listEl = null;
       mount(
         container,
         el('div', {
@@ -147,20 +248,39 @@ export function createBacklogScreen({ client, container }) {
       );
       return;
     }
-    mount(
-      container,
-      el('div', {
-        className: 'screen',
-        children: [
-          headerView(state, handlers),
-          createFilterBar({ value: state.filters, onChange: handlers.onFilters }),
-          listView(state, handlers),
-        ],
-      }),
-    );
+    const headerEl = headerView(state, handlers);
+    const filtersEl = createFilterBar({
+      value: state.filters,
+      onChange: handlers.onFilters,
+      counts: filterCounts(state.tasks),
+    });
+    listEl = listView(state, { ...handlers, now: now() });
+    const screen = el('div', {
+      className: 'screen',
+      children: [headerEl, filtersEl, listEl],
+    });
+    mount(container, screen);
+  }
+
+  function renderList() {
+    if (!listEl) {
+      return;
+    }
+    const next = listView(state, { ...handlers, now: now() });
+    const parent = listEl.parentNode;
+    if (!parent) {
+      return;
+    }
+    parent.replaceChild(next, listEl);
+    listEl = next;
   }
 
   return {
+    /** Переключить вид ('list' | 'matrix'); неподдерживаемые значения — список. */
+    setView(id) {
+      state.view = id === 'matrix' ? 'matrix' : 'list';
+      render();
+    },
     /** Показать экран и загрузить первую страницу. */
     async mount() {
       render();
@@ -170,5 +290,9 @@ export function createBacklogScreen({ client, container }) {
     async reload() {
       await loadPage(ctx, { reset: true });
     },
+    /** Переключить представление (list/gantt/cal); остальные id — список. */
+    setView,
+    /** Текущий календарный отчёт (для тестов). */
+    get view() { return state.view; },
   };
 }

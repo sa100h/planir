@@ -131,6 +131,11 @@ export function formFields(state, handlers) {
         ),
       ],
     }),
+    field(
+      'Дата начала (для Ганта, опц.)',
+      input('startDate', { type: 'date', value: state.startDate, onInput: handlers.onInput }),
+      state.errors.startAt,
+    ),
     field('Приоритет', prioritySelect(state.priority, handlers.onPriority), state.errors.priority),
     field(
       'Теги',

@@ -241,6 +241,7 @@ pub(super) fn task_from_payload(payload: &Value) -> Result<NewTask, AppError> {
         title: title.to_owned(),
         description: None,
         due_at,
+        start_at: None,
         remind_at: None,
         priority,
         tags,

@@ -56,6 +56,9 @@ pub struct CreateTaskRequest {
     /// Срок.
     #[serde(default)]
     pub due_at: Option<DateTime<Utc>>,
+    /// Старт («когда начнём»).
+    #[serde(default)]
+    pub start_at: Option<DateTime<Utc>>,
     /// Явное напоминание; пусто — считать от срока и смещения профиля.
     #[serde(default)]
     pub remind_at: Option<DateTime<Utc>>,
@@ -77,6 +80,7 @@ impl CreateTaskRequest {
             title: self.title,
             description: self.description,
             due_at: self.due_at,
+            start_at: self.start_at,
             remind_at: self.remind_at,
             priority: self.priority,
             tags: self.tags,
@@ -87,7 +91,7 @@ impl CreateTaskRequest {
 
 /// Тело `PUT /api/v1/tasks/{id}` — частичное обновление (ТЗ §6.1).
 ///
-/// `description` и `dueAt` — tri-state: поле не передано ↔ не трогаем,
+/// `description`, `dueAt` и `startAt` — tri-state: поле не передано ↔ не трогаем,
 /// `null` ↔ снимаем значение, значение ↔ записываем. Остальные поля — обычные
 /// `Option`: `null` для них равнозначен «не передано».
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -102,6 +106,9 @@ pub struct UpdateTaskRequest {
     /// Новый срок (`null` — снять вместе с напоминанием).
     #[serde(default, deserialize_with = "absent_or_null")]
     pub due_at: Option<Option<DateTime<Utc>>>,
+    /// Новый старт (`null` — снять).
+    #[serde(default, deserialize_with = "absent_or_null")]
+    pub start_at: Option<Option<DateTime<Utc>>>,
     /// Новое напоминание; пусто/`null` — пересчитать от срока и смещения профиля.
     #[serde(default)]
     pub remind_at: Option<DateTime<Utc>>,
@@ -129,6 +136,15 @@ impl UpdateTaskRequest {
             Some(Some(text)) => Some(text),
             None => None,
         };
+        let start_at = match self.start_at {
+            Some(None) => {
+                clear.start_at = true;
+                None
+            }
+            Some(Some(start)) => Some(start),
+            None => None,
+        };
+
         let due_at = match self.due_at {
             Some(None) => {
                 clear.due_at = true;
@@ -142,6 +158,7 @@ impl UpdateTaskRequest {
             title: self.title,
             description,
             due_at,
+            start_at,
             remind_at: self.remind_at,
             priority: self.priority,
             tags: self.tags,
@@ -506,13 +523,16 @@ mod tests {
     #[test]
     fn update_distinguishes_absent_and_null() {
         let body: UpdateTaskRequest = serde_json::from_str(
-            r#"{"title":"Новый","description":null,"dueAt":null,"priority":2}"#,
+            r#"{"title":"Новый","description":null,"dueAt":null,"startAt":null,"priority":2}"#,
         )
         .expect("тело разбирается");
         let (patch, clear) = body.into_change();
         assert_eq!(patch.title.as_deref(), Some("Новый"));
         assert_eq!(patch.priority, Some(2));
-        assert!(clear.description && clear.due_at, "null — это обнуление");
+        assert!(
+            clear.description && clear.due_at && clear.start_at,
+            "null — это обнуление"
+        );
         assert!(!clear.is_empty());
 
         let untouched = UpdateTaskRequest::default();
@@ -541,6 +561,7 @@ mod tests {
             title: title.to_owned(),
             description: None,
             due_at: None,
+            start_at: None,
             remind_at: None,
             status: TaskStatus::Backlog,
             priority: DEFAULT_PRIORITY,
