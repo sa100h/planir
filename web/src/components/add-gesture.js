@@ -50,6 +50,8 @@ export function createGestureCore({ holdMs = HOLD_MS, lockDeltaY = LOCK_DELTA_Y 
     down(y) {
       if (state === 'locked') {
         // Палец уже отпущен — повторное нажатие останавливает запись.
+        // Сбрасываем автомат: иначе кнопка остаётся мёртвой до pointercancel.
+        reset();
         return { action: 'stopLocked' };
       }
       if (state === 'recording') {
@@ -291,6 +293,7 @@ export function attachAddGesture(button, {
 
   function stopRecording() {
     clearHoldTimer();
+    core.reset();
     const current = recorder;
     const wasStarted = recordingStarted;
     recorder = null;
