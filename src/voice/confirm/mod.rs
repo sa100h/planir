@@ -233,6 +233,7 @@ pub fn pending_payload(transcript: &str, extraction: &crate::voice::extract::Ext
     json!({
         "transcript": transcript.trim(),
         "title": extraction.task.title,
+        "description": extraction.task.description,
         "due_at": extraction.task.due_at.map(|due| due.to_rfc3339()),
         "remind_offset_min": extraction.task.remind_offset_min,
         "priority": extraction.task.priority,
@@ -313,10 +314,29 @@ mod tests {
 
     #[test]
     fn preview_text_shows_transcript_and_title() {
-        let payload = pending_payload("позвонить маме завтра", &extraction("позвонить маме"));
+        let payload = pending_payload(
+            "позвонить маме завтра",
+            &extraction("позвонить маме завтра"),
+        );
         let text = preview_text(&payload);
         assert!(text.contains("позвонить маме завтра"), "{text}");
         assert!(text.contains("Срок: не указан"), "{text}");
+    }
+
+    /// P11-T4: описание показывается целиком — даже если оно совпадает с
+    /// заголовком, превью остаётся информативным (те же слова, одна строка).
+    #[test]
+    fn preview_text_shows_full_description_with_phone_number() {
+        let payload = pending_payload(
+            "завтра срочно позвонить в суд по номеру 888",
+            &extraction("завтра срочно позвонить в суд по номеру 888"),
+        );
+        let text = preview_text(&payload);
+        assert!(
+            text.contains("завтра срочно позвонить в суд по номеру 888"),
+            "{text}"
+        );
+        assert!(text.contains("888"), "{text}");
     }
 
     #[test]
@@ -359,6 +379,61 @@ mod tests {
                 Some(action)
             );
         }
+    }
+
+    /// P11-T4: payload сохраняет `description`, а `task_from_payload` читает её —
+    /// номер телефона в описании не теряется.
+    #[test]
+    fn payload_keeps_description_and_task_reads_it() {
+        let payload = pending_payload(
+            "завтра срочно позвонить в суд по номеру 888",
+            &crate::voice::extract::Extraction {
+                task: crate::voice::extract::ExtractedTask {
+                    title: "позвонить в суд".to_owned(),
+                    description: Some("завтра срочно позвонить в суд по номеру 888".to_owned()),
+                    due_at: None,
+                    remind_offset_min: None,
+                    priority: 3,
+                    tags: vec![],
+                    confidence: 0.95,
+                },
+                source: "llm",
+                needs_review: false,
+            },
+        );
+        assert_eq!(
+            payload["description"], "завтра срочно позвонить в суд по номеру 888",
+            "description должен попадать в payload"
+        );
+        let task = task_from_payload(&payload).expect("payload корректен");
+        assert_eq!(
+            task.description.as_deref(),
+            Some("завтра срочно позвонить в суд по номеру 888"),
+            "description сохраняется в создаваемую задачу"
+        );
+    }
+
+    /// P11-T4: старый payload без ключа `description` оправляется на полный
+    /// транскрипт (номер телефона не должен теряться).
+    #[test]
+    fn old_payload_without_description_falls_back_to_transcript() {
+        let task = task_from_payload(&json!({
+            "title": "позвонить в суд",
+            "transcript": "завтра срочно позвонить в суд по номеру 888",
+            "priority": 3,
+        }))
+        .expect("старый payload собирается");
+        assert_eq!(
+            task.description.as_deref(),
+            Some("завтра срочно позвонить в суд по номеру 888")
+        );
+        // transcript пустой тоже не оправляется, description остаётся None
+        let task = task_from_payload(&json!({
+            "title": "позвонить в суд",
+            "transcript": "   ",
+        }))
+        .expect("payload собирается");
+        assert_eq!(task.description, None);
     }
 
     #[test]

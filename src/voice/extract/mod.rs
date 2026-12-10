@@ -29,6 +29,8 @@ pub use llm::{ExtractProviderKind, LlmExtractor};
 #[derive(Debug, Clone, PartialEq)]
 pub struct ExtractedTask {
     pub title: String,
+    /// Дословный транскрипт без изменений (номера телефонов, числа сохраняются).
+    pub description: Option<String>,
     /// Срок, UTC. `None` — дата в фразе не найдена (или неразборчива).
     pub due_at: Option<DateTime<Utc>>,
     /// Минуты до напоминания («за 30 минут»). `None` — не сказано.
@@ -79,6 +81,11 @@ pub fn from_transcript(text: &str) -> Extraction {
     Extraction {
         task: ExtractedTask {
             title,
+            description: if trimmed.is_empty() {
+                None
+            } else {
+                Some(trimmed.to_owned())
+            },
             due_at: None,
             remind_offset_min: None,
             priority: domain::DEFAULT_PRIORITY,
@@ -114,6 +121,26 @@ mod tests {
             assert_eq!(extraction.task.title, "", "title пуст — невалиден");
             assert!(extraction.needs_review);
             assert_eq!(extraction.source, "fallback");
+        }
+    }
+
+    /// P11-T4: деградация без LLM заполняет описание полным (обрезанным)
+    /// транскриптом, чтобы номер телефона не терялся; пустое — None.
+    #[test]
+    fn fallback_description_is_full_transcript_and_none_when_empty() {
+        let text = "завтра срочно позвонить в суд по номеру 888";
+        let extraction = from_transcript(text);
+        assert_eq!(
+            extraction.task.description.as_deref(),
+            Some(text),
+            "описание = транскрипт целиком, без перефразировки"
+        );
+        for text in ["", "   ", "\t\n "] {
+            let extraction = from_transcript(text);
+            assert_eq!(
+                extraction.task.description, None,
+                "пустой транскрипт → description = None"
+            );
         }
     }
 
