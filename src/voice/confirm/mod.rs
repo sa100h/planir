@@ -402,8 +402,7 @@ mod tests {
             },
         );
         assert_eq!(
-            payload["description"],
-            "завтра срочно позвонить в суд по номеру 888",
+            payload["description"], "завтра срочно позвонить в суд по номеру 888",
             "description должен попадать в payload"
         );
         let task = task_from_payload(&payload).expect("payload корректен");
