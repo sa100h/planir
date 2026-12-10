@@ -615,6 +615,29 @@ mod tests {
         assert!(parsed.has_time);
     }
 
+    #[test]
+    fn defect_phrase_has_time_true_and_10_utc_in_msk() {
+        // Приёмка 0.3.0-1: «завтра в 13 часов позвонить в суд»
+        // → 13:00 МСК = 10:00 UTC, due_has_time = true.
+        let p = parser("2026-10-11T09:00:00Z", 180);
+        let parsed = p
+            .parse_due_full("Завтра в 13 часов позвонить в суд")
+            .expect("дата разобрана");
+        assert_eq!(parsed.moment, z("2026-10-12T10:00Z"));
+        assert!(parsed.has_time, "явное время → due_has_time = true");
+    }
+
+    #[test]
+    fn date_without_time_has_time_false_in_local_midnight() {
+        // Приёмка 0.3.0-1: фраза без времени → local midnight + due_has_time = false.
+        let p = parser("2026-10-11T09:00:00Z", 180);
+        let parsed = p
+            .parse_due_full("Завтра позвонить в суд")
+            .expect("дата разобрана");
+        assert!(!parsed.has_time);
+        assert_eq!(parsed.moment, z("2026-10-11T21:00Z"), "00:00 МСК = 21:00Z");
+    }
+
     // — напоминание —
     #[test]
     fn remind_offset_minutes_hours_and_words() {

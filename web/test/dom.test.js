@@ -42,8 +42,11 @@ test('formatDue: сегодня в полночь — «00:00 сегодня»',
   assert.equal(formatDue(new Date(2026, 11, 9, 0, 0).toISOString(), NOW), '00:00 сегодня');
 });
 
-test('formatDue: не сегодня, полночь — дата и день недели', () => {
-  assert.equal(formatDue(ISO_MIDNIGHT, NOW), '10 дек., чт');
+test('formatDue: не сегодня, без времени — дата и день недели', () => {
+  assert.equal(formatDue(ISO_MIDNIGHT, NOW, false), '10 дек., чт');
+});
+test('formatDue: не сегодня, без времени, но с явным временем — дата и время', () => {
+  assert.equal(formatDue(ISO_MIDNIGHT, NOW, true), '10 дек., 00:00');
 });
 
 test('formatDue: не сегодня, с временем — дата и время', () => {
@@ -52,6 +55,10 @@ test('formatDue: не сегодня, с временем — дата и вре
 
 test('formatFull: валидная метка — дата и время', () => {
   assert.equal(formatFull(ISO_18), '10.12.2026 18:00');
+});
+
+test('formatFull: без времени — только дата (0.3.0-1)', () => {
+  assert.equal(formatFull(ISO_MIDNIGHT, false), '10.12.2026');
 });
 
 test('formatFull: null и невалидная строка — пустая строка', () => {
