@@ -6,7 +6,7 @@
 //! - `POST   /api/v1/tasks` — создание; 201 + задача.
 //! - `GET    /api/v1/tasks/{id}` — задача; чужая/несуществующая → 404.
 //! - `PUT    /api/v1/tasks/{id}` — частичное обновление; `null` в
-//!   `description`/`dueAt` снимает значение.
+//!   `description`/`dueAt`/`startAt` снимает значение.
 //! - `PATCH  /api/v1/tasks/{id}/status` — смена статуса по машине переходов.
 //! - `DELETE /api/v1/tasks/{id}` — удаление; 204.
 //!

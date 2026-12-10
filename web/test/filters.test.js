@@ -8,83 +8,117 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
-import { buildQuery, defaultFilters, hasActiveFilters } from '../src/components/filters.js';
+import {
+  buildQuery,
+  defaultFilters,
+  filterCounts,
+  filterTasks,
+  hasActiveFilters,
+} from '../src/components/filters.js';
 
-const DAY_MS = 24 * 60 * 60 * 1000;
-
-test('defaultFilters возвращает значения по умолчанию', () => {
-  assert.deepEqual(defaultFilters(), { status: '', period: 'all', priority: '', q: '' });
+test('defaultFilters возвращает 📋 (невыполненные), поиск пуст', () => {
+  assert.deepEqual(defaultFilters(), { filter: 'all', q: '' });
 });
 
-test('buildQuery: период all не добавляет dueFrom/dueTo', () => {
-  const query = buildQuery({ ...defaultFilters(), period: 'all' }, new Date(2026, 9, 12, 15, 30));
-  assert.equal('dueFrom' in query, false);
-  assert.equal('dueTo' in query, false);
+test('buildQuery: 📋 — пустой запрос (всё невыполненное)', () => {
+  assert.deepEqual(buildQuery({ filter: 'all', q: '' }), {});
 });
 
-test('buildQuery: период today строится в локальном времени', () => {
-  const now = new Date(2026, 9, 12, 15, 30);
-  const query = buildQuery({ ...defaultFilters(), period: 'today' }, now);
-
-  // Граница — локальная полночь того же дня.
-  const localMidnight = new Date(now.getFullYear(), now.getMonth(), now.getDate());
-  assert.equal(Date.parse(query.dueFrom), localMidnight.getTime());
-
-  // Ширина окна ровно «сутки минус 1 мс».
-  assert.equal(Date.parse(query.dueTo) - Date.parse(query.dueFrom), 86_399_999);
+test('buildQuery: ✓ выполненные — status=done', () => {
+  assert.deepEqual(buildQuery({ filter: 'done', q: '' }), { status: 'done' });
 });
 
-test('buildQuery: период week — от сейчас до сейчас+7д', () => {
-  const now = new Date(2026, 9, 12, 15, 30);
-  const query = buildQuery({ ...defaultFilters(), period: 'week' }, now);
-  assert.equal(Date.parse(query.dueFrom), now.getTime());
-  assert.equal(Date.parse(query.dueTo), now.getTime() + 7 * DAY_MS);
+test('buildQuery: иконки 🔥/⚡/↑/⏳ → priority 0/1/2/3 строкой', () => {
+  assert.deepEqual(buildQuery({ filter: '0', q: '' }), { priority: '0' });
+  assert.deepEqual(buildQuery({ filter: '1', q: '' }), { priority: '1' });
+  assert.deepEqual(buildQuery({ filter: '2', q: '' }), { priority: '2' });
+  assert.deepEqual(buildQuery({ filter: '3', q: '' }), { priority: '3' });
 });
 
-test('buildQuery: период overdue — есть dueTo, нет dueFrom', () => {
-  const now = new Date(2026, 9, 12, 15, 30);
-  const query = buildQuery({ ...defaultFilters(), period: 'overdue' }, now);
-  assert.equal('dueFrom' in query, false);
-  assert.equal(Date.parse(query.dueTo), now.getTime());
-});
-
-test('buildQuery: пустые status и q не попадают в запрос', () => {
-  const query = buildQuery({ ...defaultFilters(), status: '', q: '   ' }, new Date(2026, 9, 12));
-  assert.equal('status' in query, false);
-  assert.equal('q' in query, false);
-});
-
-test('buildQuery: q с пробелами обрезается', () => {
-  const query = buildQuery({ ...defaultFilters(), q: '  hello  ' }, new Date(2026, 9, 12));
-  assert.equal(query.q, 'hello');
-});
-
-test('buildQuery: непустой status попадает в запрос', () => {
-  const query = buildQuery({ ...defaultFilters(), status: 'done' }, new Date(2026, 9, 12));
-  assert.equal(query.status, 'done');
-});
-
-test('buildQuery: priority 0 попадает строкой "0" (проверка !== "", а не truthy)', () => {
-  const query = buildQuery({ ...defaultFilters(), priority: 0 }, new Date(2026, 9, 12));
-  assert.equal(query.priority, '0');
-});
-
-test('buildQuery: priority "" не попадает', () => {
-  const query = buildQuery({ ...defaultFilters(), priority: '' }, new Date(2026, 9, 12));
-  assert.equal('priority' in query, false);
+test('buildQuery: искать по запросу на сервере не нужно — q не попадает в запрос', () => {
+  const query = buildQuery({ filter: 'all', q: '  мама  ' });
+  assert.deepEqual(query, {});
 });
 
 test('hasActiveFilters: false на значениях по умолчанию', () => {
   assert.equal(hasActiveFilters(defaultFilters()), false);
 });
 
-test('hasActiveFilters: true для каждого непустого фильтра', () => {
-  assert.equal(hasActiveFilters({ ...defaultFilters(), status: 'done' }), true);
-  assert.equal(hasActiveFilters({ ...defaultFilters(), priority: 1 }), true);
-  assert.equal(hasActiveFilters({ ...defaultFilters(), q: 'x' }), true);
-  assert.equal(hasActiveFilters({ ...defaultFilters(), period: 'today' }), true);
+test('hasActiveFilters: true для каждого выбранного фильтра-иконки', () => {
+  assert.equal(hasActiveFilters({ filter: '0', q: '' }), true);
+  assert.equal(hasActiveFilters({ filter: '1', q: '' }), true);
+  assert.equal(hasActiveFilters({ filter: '2', q: '' }), true);
+  assert.equal(hasActiveFilters({ filter: '3', q: '' }), true);
+  assert.equal(hasActiveFilters({ filter: 'done', q: '' }), true);
 });
 
-test('hasActiveFilters: priority 0 — активен', () => {
-  assert.equal(hasActiveFilters({ ...defaultFilters(), priority: 0 }), true);
+test('hasActiveFilters: true для непустого поиска', () => {
+  assert.equal(hasActiveFilters({ filter: 'all', q: 'x' }), true);
+  assert.equal(hasActiveFilters({ filter: 'all', q: '   ' }), false);
+});
+
+test('filterTasks: 📋 — невыполненные, без выполненных, без сортировки', () => {
+  const tasks = [
+    { id: '1', status: 'todo', priority: '0', title: 'a' },
+    { id: '2', status: 'done', priority: '1', title: 'b' },
+    { id: '3', status: 'todo', priority: '2', title: 'c' },
+  ];
+  const out = filterTasks(tasks, { filter: 'all', q: '' });
+  assert.deepEqual(out.map((t) => t.id), ['1', '3']);
+});
+
+test('filterTasks: ✓ — только выполненные', () => {
+  const tasks = [
+    { id: '1', status: 'todo', priority: '0', title: 'a' },
+    { id: '2', status: 'done', priority: '1', title: 'b' },
+    { id: '3', status: 'done', priority: '2', title: 'c' },
+  ];
+  assert.deepEqual(filterTasks(tasks, { filter: 'done', q: '' }).map((t) => t.id), ['2', '3']);
+});
+
+test('filterTasks: 🔥/⚡/↑/⏳ — по приоритету, без выполненных', () => {
+  const tasks = [
+    { id: '1', status: 'todo', priority: '0', title: 'a' },
+    { id: '2', status: 'done', priority: '0', title: 'b' },
+    { id: '3', status: 'todo', priority: '1', title: 'c' },
+  ];
+  assert.deepEqual(filterTasks(tasks, { filter: '0', q: '' }).map((t) => t.id), ['1']);
+  assert.deepEqual(filterTasks(tasks, { filter: '1', q: '' }).map((t) => t.id), ['3']);
+  assert.deepEqual(filterTasks(tasks, { filter: '2', q: '' }).map((t) => t.id), []);
+});
+
+test('filterTasks: поиск — по заголовку и тегам, нечувствителен к регистру', () => {
+  const tasks = [
+    { id: '1', status: 'todo', priority: '0', title: 'Купить молоко', tags: ['Дом'] },
+    { id: '2', status: 'todo', priority: '0', title: 'Сходить к врачу', tags: ['Здоровье'] },
+    { id: '3', status: 'done', priority: '1', title: 'Купить кофе', tags: ['Дом'] },
+  ];
+  assert.deepEqual(filterTasks(tasks, { filter: 'all', q: 'молоко' }).map((t) => t.id), ['1']);
+  assert.deepEqual(filterTasks(tasks, { filter: 'all', q: '#дом' }).map((t) => t.id), ['1']);
+  assert.deepEqual(filterTasks(tasks, { filter: 'all', q: 'дом' }).map((t) => t.id), ['1']);
+  assert.deepEqual(filterTasks(tasks, { filter: 'all', q: 'врач' }).map((t) => t.id), ['2']);
+  // поиск соседствует с фильтром: выполненный «Купить кофе» не найден,
+  // т.к. 📋 скрывает выполненные
+  assert.deepEqual(filterTasks(tasks, { filter: 'all', q: 'кофе' }).map((t) => t.id), []);
+  assert.deepEqual(filterTasks(tasks, { filter: 'done', q: 'кофе' }).map((t) => t.id), ['3']);
+});
+
+test('filterCounts: невыполненные — суммарно и по приоритетам; выполненные — счётчик ✓', () => {
+  const tasks = [
+    { status: 'todo', priority: '0' },
+    { status: 'todo', priority: '1' },
+    { status: 'todo', priority: '1' },
+    { status: 'done', priority: '0' },
+    { status: 'done', priority: '2' },
+    { status: 'done', priority: '2' },
+  ];
+  assert.deepEqual(filterCounts(tasks), { all: 3, done: 3, '0': 1, '1': 2, '2': 0, '3': 0 });
+});
+
+test('filterCounts: выполненные не считают в 📋 и в приоритетах', () => {
+  const tasks = [
+    { status: 'done', priority: '0' },
+    { status: 'done', priority: '1' },
+  ];
+  assert.deepEqual(filterCounts(tasks), { all: 0, done: 2, '0': 0, '1': 0, '2': 0, '3': 0 });
 });

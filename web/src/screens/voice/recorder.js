@@ -78,12 +78,15 @@ export function microphoneErrorText(error) {
  *
  * @param {object} [options]
  * @param {(seconds: number) => void} [options.onTick] тик секундомера (раз в 0.5 с).
+ * @param {(stream: MediaStream) => void} [options.onStream] поток только что
+ *   пошёл в работу MediaRecorder (до первого `finish`/`stop`). Нужен жестам
+ *   кнопки «+» (R6) для AnalyserNode над живым потоком.
  * @param {(result: {blob: Blob, mimeType: string, seconds: number}) => void} [options.onAutoStop]
  *   запись остановлена пределом длительности.
  * @returns {{start: Function, stop: Function, cancel: Function, seconds: Function,
  *   isActive: Function}}
  */
-export function createRecorder({ onTick = null, onAutoStop = null } = {}) {
+export function createRecorder({ onTick = null, onStream = null, onAutoStop = null } = {}) {
   let stream = null;
   let recorder = null;
   let chunks = [];
@@ -119,6 +122,8 @@ export function createRecorder({ onTick = null, onAutoStop = null } = {}) {
     const picked = pickMimeType();
     mimeType = picked;
     stream = await globalThis.navigator.mediaDevices.getUserMedia({ audio: true });
+    // Жесты кнопки «+» (R6) строят AnalyserNode поверх живого потока.
+    onStream?.(stream);
     try {
       recorder = picked ? new globalThis.MediaRecorder(stream, { mimeType: picked }) : new globalThis.MediaRecorder(stream);
     } catch {

@@ -355,6 +355,7 @@ impl Fixture {
         let clear = plannir::tasks::domain::TaskClear {
             description: false,
             due_at: true,
+            start_at: false,
         };
         let updated = tasks_repo::update_with_clear(
             &self.pool,

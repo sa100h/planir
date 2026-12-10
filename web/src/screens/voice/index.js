@@ -28,6 +28,7 @@ import {
   pollJob,
   startRecording,
   stopRecording,
+  uploadRecord,
 } from './flow.js';
 import {
   botFallbackView,
@@ -81,7 +82,7 @@ function viewForPhase(state, handlers, { onApproved, botUsername }) {
  * @param {() => void} [options.onApproved] позвать после создания задачи.
  * @param {string} [options.botUsername] имя бота для запасного пути.
  * @param {number} [options.pollIntervalMs] период опроса (испытания).
- * @returns {{mount: () => Promise<void>, reset: () => void}}
+ * @returns {{mount: () => Promise<void>, reset: () => void, feedRecording: (result: object) => Promise<void>}}
  */
 export function createVoiceScreen({
   client,
@@ -151,6 +152,20 @@ export function createVoiceScreen({
     render();
   }
 
+  /**
+   * Принять готовую запись, сделанную жестами кнопки «+» (R6), и прогнать её
+   * уже существующим потоком: upload → опрос → подтверждение.
+   *
+   * @param {{blob: Blob, mimeType: string, seconds: number}} result
+   */
+  async function feedRecording(result) {
+    flags.cancelled = false;
+    recorder?.cancel();
+    recorder = null;
+    Object.assign(state, initialState());
+    await uploadRecord(ctx, result);
+  }
+
   return {
     /** Показать экран. */
     async mount() {
@@ -169,5 +184,6 @@ export function createVoiceScreen({
       await pollJob(ctx, devJob);
     },
     reset,
+    feedRecording,
   };
 }
