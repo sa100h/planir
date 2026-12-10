@@ -171,6 +171,7 @@ pub async fn apply_edit(
     let fields = json!({
         "transcript": transcript,
         "title": extraction.task.title,
+        "description": extraction.task.description,
         "due_at": extraction.task.due_at.map(|due| due.to_rfc3339()),
         "remind_offset_min": extraction.task.remind_offset_min,
         "priority": extraction.task.priority,
@@ -237,9 +238,27 @@ pub(super) fn task_from_payload(payload: &Value) -> Result<NewTask, AppError> {
         })
         .unwrap_or_default();
 
+    // Описание задачи — дословный транскрипт или значение модели. Старые
+    // payload-ы подтверждения (без ключа `description`) оправляют на полный
+    // транскрипт: номер телефона в нём не должен теряться.
+    let description = payload
+        .get("description")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+        .map(str::to_owned)
+        .or_else(|| {
+            payload
+                .get("transcript")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|text| !text.is_empty())
+                .map(str::to_owned)
+        });
+
     Ok(NewTask {
         title: title.to_owned(),
-        description: None,
+        description,
         due_at,
         start_at: None,
         remind_at: None,
