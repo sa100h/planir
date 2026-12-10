@@ -340,7 +340,9 @@ fn build_extraction(fields: LlmFields, phrase: &str, parser: &DateParser) -> Opt
             .as_deref()
             .and_then(|raw| rfc3339_in_window(raw, parser))
     });
-    let due_has_time = parsed_due.map(|parsed| parsed.has_time).unwrap_or(due_at.is_some());
+    let due_has_time = parsed_due
+        .map(|parsed| parsed.has_time)
+        .unwrap_or(due_at.is_some());
     let remind_offset_min = parser.parse_remind_offset(phrase).or(fields
         .remind_offset_min
         .filter(|minutes| *minutes > 0)

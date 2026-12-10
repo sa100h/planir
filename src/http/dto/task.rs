@@ -565,7 +565,11 @@ mod tests {
             user_id: Uuid::nil(),
             title: "Срок с временем".to_owned(),
             description: None,
-            due_at: Some(DateTime::parse_from_rfc3339("2026-10-10T10:00:00+00:00").expect("дата разбирается").with_timezone(&Utc)),
+            due_at: Some(
+                DateTime::parse_from_rfc3339("2026-10-10T10:00:00+00:00")
+                    .expect("дата разбирается")
+                    .with_timezone(&Utc),
+            ),
             due_has_time: true,
             start_at: None,
             remind_at: None,
@@ -583,16 +587,18 @@ mod tests {
         date_only.due_has_time = false;
         let json = serde_json::to_value(&date_only).expect("задача сериализуется");
         assert_eq!(json["dueHasTime"], serde_json::json!(false));
-        assert!(json["dueAt"].is_string(), "дата без времени остаётся в сроке");
+        assert!(
+            json["dueAt"].is_string(),
+            "дата без времени остаётся в сроке"
+        );
     }
 
     #[test]
     fn create_request_defaults_due_has_time_to_timed_when_due_at_set() {
         // Явного флага нет — срок задан, время есть (как раньше).
-        let request: CreateTaskRequest = serde_json::from_str(
-            r#"{"title":"Тест","dueAt":"2026-10-10T10:00:00+00:00"}"#,
-        )
-        .expect("тело разбирается");
+        let request: CreateTaskRequest =
+            serde_json::from_str(r#"{"title":"Тест","dueAt":"2026-10-10T10:00:00+00:00"}"#)
+                .expect("тело разбирается");
         assert!(request.into_new_task().due_has_time);
         // Явный флаг "false" (дата без времени) не перезаписывается.
         let request: CreateTaskRequest = serde_json::from_str(

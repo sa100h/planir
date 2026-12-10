@@ -478,6 +478,40 @@ async fn create_returns_defaults_and_computed_reminder() -> Result<(), Box<dyn E
 }
 
 #[tokio::test]
+async fn create_task_without_time_sets_due_has_time_false() -> Result<(), Box<dyn Error>> {
+    // 0.3.0-1: срок без времени — dueHasTime = false (дата верна, время — нет).
+    let Some(app) = live_app().await? else {
+        return Ok(());
+    };
+    let uid = unique_uid();
+    app.consented_user(uid).await?;
+
+    // Срок = полночь (дата без времени), явный флаг false.
+    let date_only = (Utc::now() + ChronoDuration::hours(200))
+        .date_naive()
+        .and_hms_opt(0, 0, 0)
+        .unwrap()
+        .and_utc()
+        .to_rfc3339_opts(SecondsFormat::Micros, true);
+    let task = app
+        .create(
+            uid,
+            "Срок без времени",
+            json!({ "dueAt": date_only, "dueHasTime": false }),
+        )
+        .await?;
+    assert_eq!(task["dueHasTime"], json!(false), "срок без времени → dueHasTime = false");
+    assert!(ts_of(&task, "dueAt").timestamp() > 0, "срок сохранён");
+
+    // Срок с временем и без флага — dueHasTime = true (поведение v-1).
+    let timed = app
+        .create(uid, "Срок с временем", json!({ "dueAt": in_hours(5) }))
+        .await?;
+    assert_eq!(timed["dueHasTime"], json!(true), "срок с временем → dueHasTime = true");
+    Ok(())
+}
+
+#[tokio::test]
 async fn create_validation_returns_field_details() -> Result<(), Box<dyn Error>> {
     let Some(app) = live_app().await? else {
         return Ok(());
