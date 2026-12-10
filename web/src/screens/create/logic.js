@@ -40,6 +40,7 @@ export function checkForm(state, now) {
       title: state.title,
       description: state.description,
       dueAt,
+      dueTime: state.dueTime,
       startAt: state.startDate || null,
       priority: state.priority,
       tags: parseTags(state.tags),
