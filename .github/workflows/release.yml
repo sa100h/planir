@@ -44,7 +44,16 @@ jobs:
       - name: Заметки релиза из аннотированного тега
         run: |
           set -euo pipefail
+          # Checkout приносит тег как лёгкий ref (указатель на коммит), и тогда
+          # `%(contents)` отдаёт тело КОММИТА, а не аннотацию — измерено на v0.2.1:
+          # тело релиза вышло 80 байт вместо 3.4 КБ заметок. Поэтому тег-объект
+          # дотягиваем явно, а сообщение коммита держим только как fallback.
+          git fetch --force --no-tags origin \
+            "refs/tags/${GITHUB_REF_NAME}:refs/tags/${GITHUB_REF_NAME}" || true
           git for-each-ref "refs/tags/${GITHUB_REF_NAME}" --format='%(contents)' > release-notes.md
+          if [ ! -s release-notes.md ]; then
+            git log -1 --format='%B' > release-notes.md
+          fi
           if [ ! -s release-notes.md ]; then
             echo "Релиз ${GITHUB_REF_NAME}" > release-notes.md
           fi
