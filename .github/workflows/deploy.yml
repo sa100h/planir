@@ -1,7 +1,12 @@
 name: Deploy image
 
-# Публикация образа по тегу (шаг 6 карты P9-T1, ТЗ §15). Только ручной запуск:
-# `Run workflow` с указанием тега — автоматического деплоя нет.
+# Публикация образа в GHCR. Две точки входа:
+#   1) автоматически — из `release.yml` по тегу `v*`, ПОСЛЕ того как собрались
+#      бинарники и прошли гейты (`uses: ./.github/workflows/deploy.yml`).
+#      Это и есть «деплой после зелёного CI», но без второго прогона: тег →
+#      сборка релиза → образ, всё в одной цепочке (решение владельца, вариант А).
+#   2) вручную — `Run workflow` с указанием тега (пересборка образа для уже
+#      выпущенного релиза).
 #
 # Что делает джоба: собирает образ из Dockerfile (не меняется — зафиксирован
 # P10-T2), проверяет, что prod-compose остаётся валидным, публикует образ в
@@ -9,18 +14,27 @@ name: Deploy image
 # оператор подставляет в deploy/prod/compose.yaml (правило
 # `deploy/hardening.md:64`).
 #
-# Чего джоба НЕ делает: не разворачивает ничего на прод-хосте. Развёртывание
-# остаётся ручным и описано в docs/ops/deploy.md §4 — у GitHub-раннера нет
-# доступа к прод-хосту, а «деплой» из CI без подтверждения оператора
-# противоречил бы требованию ТЗ о ручном подтверждении.
-#
-# Подтверждение: `environment: production` — в настройках репозитория у него
-# должны быть required reviewers; без подтверждения джоба не начнётся.
+# Чего джоба НЕ делает: не разворачивает ничего на прод-хосте (решение
+# владельца: раскатка остаётся ручной, docs/ops/deploy.md §4) — у GitHub-раннера
+# нет доступа к прод-хосту.
 #
 # Реестр: GHCR (ghcr.io/sa100h/planner). Секреты не требуются: встроенный
 # GITHUB_TOKEN + `permissions: packages: write` (решение владельца 2026-12-09).
 
 on:
+  workflow_call:
+    inputs:
+      tag:
+        description: "Тег, который публикуется как версия образа"
+        required: true
+        type: string
+    outputs:
+      digest:
+        description: "sha256 digest опубликованного образа"
+        value: ${{ jobs.build-and-push.outputs.digest }}
+      sha_tag:
+        description: "Тег вида sha-<short>"
+        value: ${{ jobs.build-and-push.outputs.sha_tag }}
   workflow_dispatch:
     inputs:
       tag:
@@ -42,7 +56,9 @@ jobs:
     # GitHub-hosted: лимиты минут обновлены, а self-hosted на хосте закреплён за
     # другим репозиторием (см. комментарий в ci.yml).
     runs-on: ubuntu-latest
-    environment: production
+    # `environment` убран вместе с переводом на автоматику: в репозитории нет ни
+    # одного environment, защиты он не давал. Автоматический запуск из release.yml
+    # иначе упирался бы в required reviewers, если их однажды включат.
     permissions:
       contents: read
       packages: write
