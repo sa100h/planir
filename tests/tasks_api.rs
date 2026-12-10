@@ -500,14 +500,22 @@ async fn create_task_without_time_sets_due_has_time_false() -> Result<(), Box<dy
             json!({ "dueAt": date_only, "dueHasTime": false }),
         )
         .await?;
-    assert_eq!(task["dueHasTime"], json!(false), "срок без времени → dueHasTime = false");
+    assert_eq!(
+        task["dueHasTime"],
+        json!(false),
+        "срок без времени → dueHasTime = false"
+    );
     assert!(ts_of(&task, "dueAt").timestamp() > 0, "срок сохранён");
 
     // Срок с временем и без флага — dueHasTime = true (поведение v-1).
     let timed = app
         .create(uid, "Срок с временем", json!({ "dueAt": in_hours(5) }))
         .await?;
-    assert_eq!(timed["dueHasTime"], json!(true), "срок с временем → dueHasTime = true");
+    assert_eq!(
+        timed["dueHasTime"],
+        json!(true),
+        "срок с временем → dueHasTime = true"
+    );
     Ok(())
 }
 
