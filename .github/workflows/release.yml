@@ -41,23 +41,26 @@ jobs:
       # должен собираться тем же профилем, что и образ.
       - name: Собрать бинари (server, jobs, seed)
         run: cargo build --release --locked --bins
-      - name: Заметки релиза из аннотированного тега
+      - name: Заметки релиза
         run: |
           set -euo pipefail
-          # Checkout приносит тег как лёгкий ref (указатель на коммит), и тогда
-          # `%(contents)` отдаёт тело КОММИТА, а не аннотацию — измерено на v0.2.1:
-          # тело релиза вышло 80 байт вместо 3.4 КБ заметок. Поэтому тег-объект
-          # дотягиваем явно, а сообщение коммита держим только как fallback.
-          git fetch --force --no-tags origin \
-            "refs/tags/${GITHUB_REF_NAME}:refs/tags/${GITHUB_REF_NAME}" || true
-          git for-each-ref "refs/tags/${GITHUB_REF_NAME}" --format='%(contents)' > release-notes.md
+          # Источник истины — файл в репозитории: он версионируется вместе с
+          # bump'ом Cargo.toml и не зависит от того, как checkout привёз тег.
+          # Измерено на v0.2.1: `%(contents)` давал тело КОММИТА (80 байт вместо
+          # 3.5 КБ), потому что тег на раннере оказывался лёгким ref'ом.
+          if [ -s release-notes.md ]; then
+            echo "заметок из release-notes.md: $(wc -c < release-notes.md) байт"
+          else
+            git fetch --force --no-tags origin \
+              "refs/tags/${GITHUB_REF_NAME}:refs/tags/${GITHUB_REF_NAME}" || true
+            git for-each-ref "refs/tags/${GITHUB_REF_NAME}" --format='%(contents)' > release-notes.md
+          fi
           if [ ! -s release-notes.md ]; then
             git log -1 --format='%B' > release-notes.md
           fi
           if [ ! -s release-notes.md ]; then
             echo "Релиз ${GITHUB_REF_NAME}" > release-notes.md
           fi
-          echo "заметок: $(wc -c < release-notes.md) байт"
       - name: Пакет и контрольные суммы
         run: |
           set -euo pipefail
