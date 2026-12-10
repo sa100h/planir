@@ -65,7 +65,7 @@ export function createTaskCard({ task, onBack, onStatus, onDelete, busy = false,
       el('div', {
         className: 'card-fields',
         children: [
-          field('Срок', formatFull(task.dueAt)),
+          field('Срок', formatFull(task.dueAt, task.dueHasTime)),
           field('Напомнить', formatFull(task.remindAt)),
           field('Приоритет', priorityLabel(task.priority)),
           field('Теги', (task.tags ?? []).map((tag) => `#${tag}`).join(' ')),

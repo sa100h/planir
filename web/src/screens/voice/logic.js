@@ -81,7 +81,7 @@ export function confirmRows(fields, { formatFull, priorityLabel }) {
   const tags = Array.isArray(source.tags) ? source.tags : [];
   const rows = [
     { label: 'Заголовок', value: String(source.title ?? '—') },
-    { label: 'Срок', value: source.due_at ? formatFull(source.due_at) : 'без срока' },
+    { label: 'Срок', value: source.due_at ? formatFull(source.due_at, source.due_has_time !== false) : 'без срока' },
     {
       label: 'Напомнить',
       value: source.remind_at ? formatFull(source.remind_at) : 'по настройкам профиля',
