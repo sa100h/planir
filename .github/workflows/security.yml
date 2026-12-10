@@ -42,7 +42,7 @@ jobs:
     name: Секреты и ПДн
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - name: Форма токена бота в коде
         run: |
           # Ищем структуру токена (<цифры>:<base64url>), а не слово «initData».
@@ -82,7 +82,7 @@ jobs:
       ARCHIVE: /tmp/plansrv-sec-${{ github.run_id }}.tar
       ARCHIVE_HI: /tmp/plansrv-sec-hi-${{ github.run_id }}.tar
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - name: Собрать образ
         run: docker build -t "${IMAGE}" --file Dockerfile .
       - name: В образе именно сервер, а не заглушка cargo-chef
@@ -147,7 +147,7 @@ jobs:
       WEBHOOK_SECRET_TOKEN: "ci-webhook-secret"
       PII_SALT: "ci-salt"
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - name: Тулчейн (по rust-toolchain.toml)
         uses: actions-rust-lang/setup-rust-toolchain@v1
       - name: Кэш сборки
