@@ -106,8 +106,7 @@ services:
   jobs:
     image: ghcr.io/sa100h/planner@sha256:PLACEHOLDER_DIGEST_APP
     entrypoint: ["/app/jobs"]
-    environment:
-      # тот же Config, что и app — те же переменные из env_file.
+    # тот же Config, что и app — те же переменные из env_file.
     env_file:
       - /run/planner/app.env
     depends_on:
