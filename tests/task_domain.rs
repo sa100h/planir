@@ -285,6 +285,7 @@ fn task_json_uses_camel_case() {
         title: "Позвонить в банк".to_owned(),
         description: None,
         due_at: Some(now),
+        start_at: None,
         remind_at: Some(now - Duration::minutes(60)),
         status: TaskStatus::Backlog,
         priority: DEFAULT_PRIORITY,

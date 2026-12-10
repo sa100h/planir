@@ -25,6 +25,7 @@ fn task() -> Task {
                 .single()
                 .expect("срок образца существует"),
         ),
+        start_at: None,
         remind_at: Some(
             Utc.with_ymd_and_hms(2026, 10, 12, 14, 0, 0)
                 .single()

@@ -51,36 +51,57 @@ Alertmanager **не раскрывает переменные окружения
 ## 3. Фиксация образов по digest
 
 Тег — изменяемая ссылка, digest — нет (правило P8-T2, `deploy/hardening.md:64`).
-После публикации образа по тегу в реестр:
+После публикации образа по тегу в GHCR образ берётся по digest.
 
-```bash
-podman push plansrv:local registry.example/plansrv:0.1.0
-podman inspect --format '{{.Digest}}' registry.example/plansrv:0.1.0
-# → sha256:…; в deploy/prod/compose.yaml: image: registry.example/plansrv@sha256:<digest>
+Образ публикуется CI (`.github/workflows/deploy.yml`, ручной запуск с тегом).
+Джоба печатает digest в `GITHUB_STEP_SUMMARY` (и в outputs `digest`).
+Оператор подставляет его в `deploy/prod/compose.yaml`:
+
+```
+image: ghcr.io/sa100h/planner@sha256:<digest из GITHUB_STEP_SUMMARY>
 ```
 
-В шаблоне сейчас стоят `@sha256:PLACEHOLDER_DIGEST_*` — это заглушки, их
-заменяет оператор (12 ссылок, 10 разных образов). В `compose.yaml` есть
-комментарий «как получить».
+В `deploy/prod/compose.yaml` стоят заглушки `@sha256:PLACEHOLDER_DIGEST_*`
+(10 штук, 3 — приложение `migrate`/`app`/`jobs`, остальные — инфраструктурные
+образы). Публикация образа приложения даёт digest только ему; остальные образы
+фиксируются оператором отдельно:
 
-## 4. Деплой по тегу
+```bash
+podman pull postgres:18@sha256:<sha>   # или конкретный тег → inspect --format '{{.Digest}}'
+```
+
+**На прод-хосте:** `podman pull ghcr.io/sa100h/planner@sha256:<digest>`
+— образ скачивается по digest, не по тегу.
+
+## 4. Деплой по тегу: забор образа на прод-хост и откат
 
 1. Собрать и опубликовать образ (CI, `.github/workflows/deploy.yml`,
    ручной запуск с тегом; подтверждение через environment `production`).
-2. Получить digest по правилу из §3 и подставить в `deploy/prod/compose.yaml`.
-3. Применить миграции **до** старта новой версии — отдельным сервисом:
+   Джоба публикует оба тега (`<version>` и `sha-<short>`) и печатает digest
+   в `GITHUB_STEP_SUMMARY` (и outputs `digest`).
+2. Подставить digest в `deploy/prod/compose.yaml` (все три сервиса
+   `migrate`/`app`/`jobs`).
+3. На прод-хосте забрать образ **по digest**:
+   ```bash
+   podman pull ghcr.io/sa100h/planner@sha256:<digest>
+   ```
+   Digest — не тег: даже если кто-то переиспользует тег, образ не изменится.
+4. Применить миграции **до** старта новой версии — отдельным сервисом:
    ```bash
    podman-compose -f deploy/prod/compose.yaml run --rm migrate
    ```
    Миграции идемпотентны (`sqlx` пропускает применённые); сервис `app` стартует
    только после `service_completed_successfully` от `migrate`, поэтому сломанная
    схема не поднимается молча.
-4. Поднять контур:
+5. Поднять контур:
    ```bash
    podman-compose -f deploy/prod/compose.yaml up -d
    podman-compose --profile monitoring -f deploy/prod/compose.yaml up -d   # с мониторингом
    ```
    Порядок: `migrate` → `postgres/redis/minio` (healthcheck) → `app/jobs` → `caddy`.
+6. Проверка: `podman ps`, `podman logs prod_migrate_1` (exit 0), `podman logs
+   prod_app_1` (BIND_ADDR 0.0.0.0:8080), внешний `curl /healthz` — §6.
+   Откат — см. §7: возврат к предыдущему digest из истории compose.yaml.
 
 ## 5. Регистрация вебхука
 
@@ -135,7 +156,7 @@ podman exec prod_alertmanager_1 amtool alert query \
 
 ```bash
 # 1. взять digest прошлой версии (он зафиксирован в истории compose.yaml)
-git -C <репозиторий> log -p -1 -- deploy/prod/compose.yaml | grep -m1 'image: registry'
+git -C <репозиторий> log -p -1 -- deploy/prod/compose.yaml | grep -m1 'image: ghcr.io/sa100h/planner'
 # 2. подставить прошлый digest в deploy/prod/compose.yaml
 # 3. пересоздать сервисы приложения (БД и тома не трогаем)
 podman-compose -f deploy/prod/compose.yaml up -d --force-recreate app jobs
