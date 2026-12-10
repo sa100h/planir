@@ -29,6 +29,8 @@ pub use llm::{ExtractProviderKind, LlmExtractor};
 #[derive(Debug, Clone, PartialEq)]
 pub struct ExtractedTask {
     pub title: String,
+    /// Дословный транскрипт без изменений (номера телефонов, числа сохраняются).
+    pub description: Option<String>,
     /// Срок, UTC. `None` — дата в фразе не найдена (или неразборчива).
     pub due_at: Option<DateTime<Utc>>,
     /// Минуты до напоминания («за 30 минут»). `None` — не сказано.
@@ -79,6 +81,11 @@ pub fn from_transcript(text: &str) -> Extraction {
     Extraction {
         task: ExtractedTask {
             title,
+            description: if trimmed.is_empty() {
+                None
+            } else {
+                Some(trimmed.to_owned())
+            },
             due_at: None,
             remind_offset_min: None,
             priority: domain::DEFAULT_PRIORITY,
