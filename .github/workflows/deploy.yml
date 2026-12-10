@@ -3,9 +3,10 @@ name: Deploy image
 # Публикация образа по тегу (шаг 6 карты P9-T1, ТЗ §15). Только ручной запуск:
 # `Run workflow` с указанием тега — автоматического деплоя нет.
 #
-# Что делает джоба: собирает образ из Dockerfile, проверяет, что prod-compose
-# остаётся валидным, публикует образ в реестр по тегу и печатает digest —
-# именно его оператор подставляет в deploy/prod/compose.yaml (правило
+# Что делает джоба: собирает образ из Dockerfile (не меняется — зафиксирован
+# P10-T2), проверяет, что prod-compose остаётся валидным, публикует образ в
+# GHCR по тегам `<version>` и `sha-<short>` и печатает digest — именно его
+# оператор подставляет в deploy/prod/compose.yaml (правило
 # `deploy/hardening.md:64`).
 #
 # Чего джоба НЕ делает: не разворачивает ничего на прод-хосте. Развёртывание
@@ -16,14 +17,14 @@ name: Deploy image
 # Подтверждение: `environment: production` — в настройках репозитория у него
 # должны быть required reviewers; без подтверждения джоба не начнётся.
 #
-# Секреты реестра берутся из секретов репозитория (REGISTRY_USER, REGISTRY_TOKEN)
-# и в файле не хранятся.
+# Реестр: GHCR (ghcr.io/sa100h/planner). Секреты не требуются: встроенный
+# GITHUB_TOKEN + `permissions: packages: write` (решение владельца 2026-12-09).
 
 on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Тег образа (например 0.1.0 или v0.1.0)"
+        description: "Тег образа (например 0.2.0 или v0.2.0)"
         required: true
         type: string
 
@@ -32,8 +33,8 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  REGISTRY: registry.example
-  IMAGE_NAME: plansrv
+  REGISTRY: ghcr.io
+  IMAGE_NAME: ghcr.io/sa100h/planner
 
 jobs:
   build-and-push:
@@ -44,17 +45,37 @@ jobs:
     environment: production
     permissions:
       contents: read
+      packages: write
+    outputs:
+      digest: ${{ steps.digest.outputs.digest }}
+      sha_tag: ${{ steps.digest.outputs.sha_tag }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Собрать образ по тегу
+      - name: Определить тег и короткую sha
+        id: meta
         env:
           TAG: ${{ inputs.tag }}
         run: |
           set -euo pipefail
-          docker build -t "${REGISTRY}/${IMAGE_NAME}:${TAG}" --file Dockerfile .
-          docker image inspect "${REGISTRY}/${IMAGE_NAME}:${TAG}" \
+          # Тег нужен как `<version>` (0.2.0) и как `sha-<short>`;
+          # v-префикс допускаем, но в теге образа не оставляем.
+          VERSION="${TAG#v}"
+          SHORT="${GITHUB_SHA::7}"
+          echo "version=${VERSION}" >> "${GITHUB_OUTPUT}"
+          echo "sha_tag=sha-${SHORT}" >> "${GITHUB_OUTPUT}"
+
+      - name: Собрать образ
+        env:
+          VERSION: ${{ steps.meta.outputs.version }}
+          SHA_TAG: ${{ steps.meta.outputs.sha_tag }}
+        run: |
+          set -euo pipefail
+          docker build -t "${IMAGE_NAME}:${VERSION}" \
+                       -t "${IMAGE_NAME}:${SHA_TAG}" \
+                       --file Dockerfile .
+          docker image inspect "${IMAGE_NAME}:${VERSION}" \
             --format 'образ собран: {{.Id}}'
 
       - name: Prod-compose остаётся валидным (оба профиля)
@@ -63,11 +84,11 @@ jobs:
           # без значений останавливают рендер.
           WEBHOOK_DOMAIN: planner.example.com
           WEBHOOK_PATH: /webhook/abcdef123456
-          PG_URL: postgres://planner:placeholder@postgres:5432/planner
+          PG_URL: postgres://planner:***@postgres:5432/planner
           PG_PASSWORD: placeholder
           MINIO_ROOT_USER: placeholder
           MINIO_ROOT_PASSWORD: placeholder
-          PG_EXPORTER_DSN: postgresql://planner:placeholder@postgres:5432/planner?sslmode=disable
+          PG_EXPORTER_DSN: postgresql://planner:***@postgres:5432/planner?sslmode=disable
           GRAFANA_ADMIN_USER: placeholder
           GRAFANA_ADMIN_PASSWORD: placeholder
         run: |
@@ -76,37 +97,44 @@ jobs:
           docker compose --profile monitoring -f deploy/prod/compose.yaml config >/dev/null
           echo "prod-compose валиден в обоих профилях"
 
-      - name: Вход в реестр
+      - name: Вход в GHCR
         env:
-          REGISTRY_USER: ${{ secrets.REGISTRY_USER }}
-          REGISTRY_TOKEN: ${{ secrets.REGISTRY_TOKEN }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
-          echo "${REGISTRY_TOKEN}" | docker login "${REGISTRY}" \
-            --username "${REGISTRY_USER}" --password-stdin
+          echo "${GITHUB_TOKEN}" | docker login "${REGISTRY}" \
+            --username "${{ github.actor }}" --password-stdin
 
-      - name: Опубликовать образ по тегу
+      - name: Опубликовать образ (оба тега)
         env:
-          TAG: ${{ inputs.tag }}
+          VERSION: ${{ steps.meta.outputs.version }}
+          SHA_TAG: ${{ steps.meta.outputs.sha_tag }}
         run: |
           set -euo pipefail
-          docker push "${REGISTRY}/${IMAGE_NAME}:${TAG}"
+          docker push "${IMAGE_NAME}:${VERSION}"
+          docker push "${IMAGE_NAME}:${SHA_TAG}"
 
       - name: Напечатать digest для deploy/prod/compose.yaml
+        id: digest
         env:
-          TAG: ${{ inputs.tag }}
+          VERSION: ${{ steps.meta.outputs.version }}
+          SHA_TAG: ${{ steps.meta.outputs.sha_tag }}
         run: |
           set -euo pipefail
           # У docker digest берётся из RepoDigests: `{{.Digest}}` есть только у podman.
           DIGEST=$(docker image inspect --format '{{index .RepoDigests 0}}' \
-                     "${REGISTRY}/${IMAGE_NAME}:${TAG}" | sed 's/^.*@//')
-          echo "digest=${DIGEST}" >> "${GITHUB_OUTPUT:-/dev/null}"
+                     "${IMAGE_NAME}:${VERSION}" | sed 's/^.*@//')
+          echo "version=${VERSION}" >> "${GITHUB_OUTPUT}"
+          echo "sha_tag=${SHA_TAG}" >> "${GITHUB_OUTPUT}"
+          echo "digest=${DIGEST}" >> "${GITHUB_OUTPUT}"
           {
             echo "### Образ опубликован"
             echo
-            echo "Тег: \`${TAG}\`"
+            echo "Тег: \`${VERSION}\` (+ \`${SHA_TAG}\`)"
+            echo
+            echo "Digest: \`${DIGEST}\`"
             echo
             echo "Строка для deploy/prod/compose.yaml:"
             echo
-            echo "\`image: ${REGISTRY}/${IMAGE_NAME}@${DIGEST}\`"
+            echo "\`image: ${IMAGE_NAME}@${DIGEST}\`"
           } >> "${GITHUB_STEP_SUMMARY}"
