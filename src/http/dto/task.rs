@@ -561,6 +561,7 @@ mod tests {
             title: title.to_owned(),
             description: None,
             due_at: None,
+            due_has_time: false,
             start_at: None,
             remind_at: None,
             status: TaskStatus::Backlog,

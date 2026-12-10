@@ -286,6 +286,7 @@ mod tests {
             title: title.to_owned(),
             description: None,
             due_at: due,
+            due_has_time: due.is_some(),
             start_at: None,
             remind_at: None,
             status,
