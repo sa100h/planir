@@ -65,9 +65,9 @@ podman exec deploy_app_1 sh -c 'touch /probe 2>&1; touch /tmp/probe && echo tmp-
 нет. В прод-развёртывании фиксируется digest:
 
 ```bash
-podman push plansrv:local registry.example/plansrv:0.1.0
-podman inspect --format '{{.Digest}}' registry.example/plansrv:0.1.0
-# deploy/prod/compose.yaml: image: registry.example/plansrv@sha256:<digest>
+podman push plansrv:local ghcr.io/sa100h/planner:0.1.0
+podman inspect --format '{{.Digest}}' ghcr.io/sa100h/planner:0.1.0
+# deploy/prod/compose.yaml: image: ghcr.io/sa100h/planner@sha256:<digest>
 ```
 
 Прод-compose появится в P9-T1; здесь зафиксировано правило, а локальный стенд
