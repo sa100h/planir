@@ -80,6 +80,8 @@ impl CreateTaskRequest {
             title: self.title,
             description: self.description,
             due_at: self.due_at,
+            // Срок явно задан клиентом — время есть (0.3.0-1).
+            due_has_time: self.due_at.is_some(),
             start_at: self.start_at,
             remind_at: self.remind_at,
             priority: self.priority,

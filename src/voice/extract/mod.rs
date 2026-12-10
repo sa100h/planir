@@ -33,6 +33,10 @@ pub struct ExtractedTask {
     pub description: Option<String>,
     /// Срок, UTC. `None` — дата в фразе не найдена (или неразборчива).
     pub due_at: Option<DateTime<Utc>>,
+    /// Есть ли в сроке явное время. `false` — дата без времени (полночь
+    /// местного дня): UI скрывает время, а в БД хранится `due_has_time = false`.
+    /// У задачи без `due_at` — всегда `false`.
+    pub due_has_time: bool,
     /// Минуты до напоминания («за 30 минут»). `None` — не сказано.
     pub remind_offset_min: Option<i32>,
     /// Приоритет: доменное правило 0..3.
@@ -87,6 +91,7 @@ pub fn from_transcript(text: &str) -> Extraction {
                 Some(trimmed.to_owned())
             },
             due_at: None,
+            due_has_time: false,
             remind_offset_min: None,
             priority: domain::DEFAULT_PRIORITY,
             tags: Vec::new(),

@@ -330,12 +330,17 @@ fn build_extraction(fields: LlmFields, phrase: &str, parser: &DateParser) -> Opt
 
     // Даты и напоминание: парсер фразы приоритетнее модели; дата модели
     // принимается только в RFC-3339 и только в разумном окне будущего.
-    let due_at = parser.parse_due(phrase).or_else(|| {
+    // `due_has_time` берётся у парсера: дата без времени (полночь местного
+    // дня) ≠ дата с явным временем. Если парсер не разобрал фразу, флаг —
+    // из модели (дата модели всегда с временем).
+    let parsed_due = parser.parse_due_full(phrase);
+    let due_at = parsed_due.map(|parsed| parsed.moment).or_else(|| {
         fields
             .due_at
             .as_deref()
             .and_then(|raw| rfc3339_in_window(raw, parser))
     });
+    let due_has_time = parsed_due.map(|parsed| parsed.has_time).unwrap_or(due_at.is_some());
     let remind_offset_min = parser.parse_remind_offset(phrase).or(fields
         .remind_offset_min
         .filter(|minutes| *minutes > 0)
@@ -346,6 +351,7 @@ fn build_extraction(fields: LlmFields, phrase: &str, parser: &DateParser) -> Opt
             title,
             description: Some(description),
             due_at,
+            due_has_time,
             remind_offset_min,
             priority,
             tags,
