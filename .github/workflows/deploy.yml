@@ -94,8 +94,11 @@ jobs:
         run: |
           set -euo pipefail
           sudo mkdir -p /run/planner && sudo touch /run/planner/app.env
-          docker compose -f deploy/prod/compose.yaml config >/dev/null
-          docker compose --profile monitoring -f deploy/prod/compose.yaml config >/dev/null
+          sed -E 's/@sha256:PLACEHOLDER_[A-Z0-9_]+/@sha256:0000000000000000000000000000000000000000000000000000000000000000/g' \
+            deploy/prod/compose.yaml > deploy/prod/.compose.ci.yaml
+          trap 'rm -f deploy/prod/.compose.ci.yaml' EXIT
+          docker compose -f deploy/prod/.compose.ci.yaml config >/dev/null
+          docker compose --profile monitoring -f deploy/prod/.compose.ci.yaml config >/dev/null
           echo "prod-compose валиден в обоих профилях"
 
       - name: Вход в GHCR
