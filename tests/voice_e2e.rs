@@ -116,6 +116,8 @@ const USER_C: i64 = 910_500_003;
 const USER_D: i64 = 910_500_004;
 const USER_E: i64 = 910_500_005;
 const USER_F: i64 = 910_500_006;
+const USER_G: i64 = 910_500_007;
+const USER_H: i64 = 910_500_008;
 /// Второй пользователь для проверки чужой кнопки.
 const STRANGER: i64 = 910_500_099;
 
@@ -1119,6 +1121,113 @@ async fn mini_app_reports_state_and_confirms_idempotently() -> Result<(), Box<dy
         .send()
         .await?;
     assert_eq!(missing.status(), StatusCode::NOT_FOUND);
+    Ok(())
+}
+
+// --- P11-T4 · описание и номер телефона через голос → задача ─────────
+
+/// Фраза с номером телефона: подтверждение создаёт задачу с описанием,
+/// содержащим полный транскрипт (номер сохранён без искажений).
+#[tokio::test]
+async fn voice_confirm_saves_description_with_phone_number() -> Result<(), Box<dyn Error>> {
+    let Some(mut stand) = Stand::start(USER_G).await else {
+        return Ok(());
+    };
+    let user_id = stand.consented_user().await;
+    const PHONE_PHRASE: &str = "завтра срочно позвонить в суд по номеру 888";
+
+    let _stt = stand.stt_mock(PHONE_PHRASE);
+    let _llm = stand.llm_mock(PHONE_PHRASE, "позвонить в суд");
+    let _preview = stand.send_mock("Разобрал голосовое");
+
+    let (job_id, _upload_id) = stand.accept_voice().await;
+    let payload = stand.queued_payload(&job_id).await;
+    stand.run_pipeline(payload).await;
+
+    // Превью дошло до бота; description лежит в payload как полный транскрипт.
+    let (pending_id, pending) = stand
+        .pending(user_id)
+        .await
+        .expect("подтверждение вошло в БД");
+    assert_eq!(
+        pending["description"], PHONE_PHRASE,
+        "деградация LLM → description = полный транскрипт: {pending}"
+    );
+
+    let outcome = confirm::confirm_pending(&stand.pool, user_id, pending_id).await?;
+    let confirm::ConfirmOutcome::Created { task_id, .. } = outcome else {
+        panic!("ожидали Created, получили {outcome:?}");
+    };
+    let task_row = sqlx::query("SELECT title, description FROM tasks WHERE id = $1")
+        .bind(task_id)
+        .fetch_one(&stand.pool)
+        .await?;
+    let task_title: String = task_row.get("title");
+    let description: Option<String> = task_row.get("description");
+    let description = description.expect("описание сохранено");
+    assert_eq!(description, PHONE_PHRASE, "описание — дословный транскрипт");
+    assert!(
+        description.contains("888"),
+        "номер телефона в описании: {description}"
+    );
+    assert_eq!(task_title, "позвонить в суд");
+
+    // Повторное подтверждение не порождает вторую задачу.
+    let second = confirm::confirm_pending(&stand.pool, user_id, pending_id).await?;
+    assert!(matches!(
+        second,
+        confirm::ConfirmOutcome::AlreadyConfirmed { .. }
+    ));
+    Ok(())
+}
+
+/// Старый payload подтверждения (без ключа `description`) — описание
+/// оправляется на полный транскрипт, номер телефона не теряется.
+#[tokio::test]
+async fn old_pending_payload_without_description_falls_back_to_transcript()
+-> Result<(), Box<dyn Error>> {
+    let Some(mut stand) = Stand::start(USER_H).await else {
+        return Ok(());
+    };
+    let user_id = stand.consented_user().await;
+
+    // Старый формат — transcript/title/priority, без description.
+    let payload = json!({
+        "transcript": "завтра срочно позвонить в суд по номеру 888",
+        "title": "позвонить в суд",
+        "priority": 3,
+        "tags": [],
+    });
+    let pending = confirm::save_pending(
+        &stand.pool,
+        user_id,
+        stand.tg_user_id,
+        confirm::CHAT_TYPE_PRIVATE,
+        &payload,
+        confirm::PENDING_TTL_MINUTES,
+    )
+    .await?;
+
+    let outcome = confirm::confirm_pending(&stand.pool, user_id, pending.id).await?;
+    let confirm::ConfirmOutcome::Created { task_id, .. } = outcome else {
+        panic!("ожидали Created, получили {outcome:?}");
+    };
+    let description: Option<String> =
+        sqlx::query_scalar("SELECT description FROM tasks WHERE id = $1")
+            .bind(task_id)
+            .fetch_one(&stand.pool)
+            .await?;
+    assert_eq!(
+        description.as_deref(),
+        Some("завтра срочно позвонить в суд по номеру 888"),
+        "fallback на transcript: {description:?}"
+    );
+
+    // Чужая кнопка не подтверждает: строка чужая, задача не создаётся.
+    let other_tg = stand.tg_user_id + 2;
+    let other_user = users_repo::ensure_user(&stand.pool, other_tg).await?;
+    let outcome = confirm::confirm_pending(&stand.pool, other_user.id, pending.id).await?;
+    assert!(matches!(outcome, confirm::ConfirmOutcome::NotFound));
     Ok(())
 }
 
