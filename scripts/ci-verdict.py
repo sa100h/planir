@@ -78,7 +78,7 @@ def main() -> int:
     if build_ok:
         try:
             html = (web / "dist" / "index.html").read_text(encoding="utf-8")
-            inline = len(re.findall(r"<script(?![^>]*\\bsrc=)", html))
+            inline = len(re.findall(r"<script(?![^>]*\bsrc=)", html))
             blob = "".join(p.read_text(encoding="utf-8") for p in (list(web.glob("dist/assets/*.js"))))
             dev_hits = re.findall(r"(localhost|:5173|:3000)", blob)
             new_dev = [h for h in dev_hits if not base_hits or h not in base_hits]
@@ -87,7 +87,7 @@ def main() -> int:
             elif new_dev:
                 csp_ok, csp_detail = False, f"new dev hints {new_dev}"
             else:
-                csp_detail = (f"inline=0, dev-с链路 предсущ. ({len(dev_hits)})") if dev_hits else "inline=0, чисто"
+                csp_detail = (f"inline=0, dev-ссылки предсущ. ({len(dev_hits)})") if dev_hits else "inline=0, чисто"
         except FileNotFoundError:
             csp_ok, csp_detail = False, "dist/index.html не найден"
 
