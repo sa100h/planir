@@ -1,6 +1,6 @@
 // Жесты кнопки «+» (R6): тап → экран создания, удержание → запись с
-// вибросигналом и пульсацией, свайп вверх → фиксация записи (🔒),
-// свайп влево → отмена записи.
+// вибросигналом и пульсацией, свайп вверх → фиксация записи (замок),
+// свайп влево → отмена записи. Все значки — SVG 24×24 из icons.js (0.3.0-6).
 //
 // `createGestureCore` — чистая машина переходов (без DOM и таймеров), её
 // покрывают юнит-тесты в web/test/add-gesture.test.js. `attachAddGesture` —
@@ -10,6 +10,7 @@
 // отмена (свайп влево) не отправляет файл никуда.
 
 import { createRecorder, isRecordSupported } from '../screens/voice/recorder.js';
+import { renderIcon } from './icons.js';
 
 /** Удержание длиннее этого интервала — это запись, а не тап (ранг 2 ТЗ §4). */
 export const HOLD_MS = 500;
@@ -20,10 +21,10 @@ export const LOCK_DELTA_Y = 36;
 /** Сколько пикселей влево свайп отменяет запись (0.3.0-5: тот же порог, что фиксация). */
 export const CANCEL_DELTA_X = 36;
 
-/** Значки кнопки по состояниям. */
-export const ICON_PLUS = '+';
-export const ICON_MIC = '🎙';
-export const ICON_LOCK = '🔒';
+/** Значки кнопки по состояниям (id иконок из icons.js, 0.3.0-6). */
+export const ICON_PLUS = 'plus';
+export const ICON_MIC = 'mic';
+export const ICON_LOCK = 'lock';
 
 /**
  * Чистый автомат жестов без DOM и таймеров.
@@ -193,8 +194,15 @@ export function attachAddGesture(button, {
     }
   }
 
-  function setIcon(symbol) {
-    button.textContent = symbol;
+  function setIcon(icon) {
+    const node = renderIcon(icon);
+    if (typeof button.replaceChildren === 'function') {
+      button.replaceChildren(node);
+      return;
+    }
+    // Минимальная заглушка DOM (без replaceChildren): как раньше — текст.
+    button.textContent = '';
+    button.append?.(node);
   }
 
   function captionEl() {

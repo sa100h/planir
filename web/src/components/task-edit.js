@@ -7,6 +7,7 @@
 //! подписка на изменения черновика и intent'ы.
 
 import { el } from './dom.js';
+import { renderIcon } from './icons.js';
 import { errorBlock } from './states.js';
 import { statusChoices } from './statuses.js';
 
@@ -240,9 +241,9 @@ export function createTaskEditSheet({
           el('h2', { className: 'sheet-title', text: 'Редактировать' }),
           el('button', {
             className: 'sheet-close',
-            text: '×',
             attrs: { type: 'button', 'aria-label': 'Закрыть' },
             on: { click: close },
+            children: [renderIcon('cross')],
           }),
         ],
       }),

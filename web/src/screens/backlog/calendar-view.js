@@ -6,6 +6,7 @@
 //! `el()` (textContent).
 
 import { el } from '../../components/dom.js';
+import { renderIcon } from '../../components/icons.js';
 import { createTaskItem } from '../../components/task-item.js';
 import { noDateSection } from './no-date-section.js';
 import {
@@ -78,16 +79,16 @@ export function calendarView(state, { onOpen, onSelectDay, onMonthChange, now = 
     children: [
       el('button', {
         className: 'cal-nav',
-        text: '‹',
         attrs: { type: 'button', 'aria-label': 'Предыдущий месяц' },
         on: { click: () => onMonthChange(-1) },
+        children: [renderIcon('chevron-left')],
       }),
       el('div', { className: 'cal-title', text: monthLabel(year, month) }),
       el('button', {
         className: 'cal-nav',
-        text: '›',
         attrs: { type: 'button', 'aria-label': 'Следующий месяц' },
         on: { click: () => onMonthChange(1) },
+        children: [renderIcon('chevron-right')],
       }),
     ],
   });

@@ -5,19 +5,21 @@
 //! не знает, какой экран показан. Внешние данные сюда не попадают — разметка
 //! собирается через `el()` (textContent, без innerHTML).
 //!
-//! Кнопка ☰ — три полоски CSS-`<span>`: без текста и SVG, ровно как в эталоне
+//! Кнопка ☰ — SVG 24×24 из `icons.js` (0.3.0-6), как в эталоне
 //! (`sketches/miniapp-v2/007-final-hybrid/index.html`). Переключатель — чисто
 //! визуальный: переключение сохранено в `localStorage` и переживает перезагрузку
-//! (в R3+ появятся Matrix/Gantt — здесь переключатель уже хранит выбор).
+//! (в R3+ появятся Matrix/Gantt — здесь переключатель уже хранит выбор). Каждая
+//! кнопка вида — иконка (list/matrix/gantt/calendar) + подпись.
 
 import { el } from './dom.js';
+import { renderIcon } from './icons.js';
 
-/** Представления списка. Порядок — эталон R2 §4. */
+/** Представления списка. Порядок — эталон R2 §4. Иконки — SVG из icons.js. */
 export const VIEWS = [
-  { id: 'list', label: 'Список' },
-  { id: 'matrix', label: 'Матрица' },
-  { id: 'gantt', label: 'Гант' },
-  { id: 'cal', label: 'Календ.' },
+  { id: 'list', label: 'Список', icon: 'list' },
+  { id: 'matrix', label: 'Матрица', icon: 'matrix' },
+  { id: 'gantt', label: 'Гант', icon: 'gantt' },
+  { id: 'cal', label: 'Календ.', icon: 'calendar' },
 ];
 
 /**
@@ -39,19 +41,14 @@ export function createDock({ view = 'list', onMenu, onSelectView, onAdd } = {}) 
     className: 'sq-btn sq-menu',
     attrs: { type: 'button', 'aria-label': 'Меню', title: 'Меню', 'data-role': 'menu' },
     on: { click: () => onMenu?.() },
-    children: [
-      el('span', {
-        className: 'burger',
-        children: [el('span'), el('span'), el('span')],
-      }),
-    ],
+    children: [renderIcon('menu')],
   });
 
   const addBtn = el('button', {
     className: 'sq-btn sq-add',
-    text: '+',
     attrs: { type: 'button', 'aria-label': 'Создать задачу', title: 'Создать задачу', 'data-role': 'add' },
     on: { click: () => onAdd?.() },
+    children: [renderIcon('plus')],
   });
 
   // Тонкая подпись под кнопкой «+» — состояние жеста (0.3.0-5). Пустое
@@ -72,9 +69,9 @@ export function createDock({ view = 'list', onMenu, onSelectView, onAdd } = {}) 
   for (const v of VIEWS) {
     const btn = el('button', {
       className: 'v-btn',
-      text: v.label,
       attrs: { type: 'button', role: 'tab', 'data-view': v.id, 'aria-selected': 'false' },
       on: { click: () => onSelectView?.(v.id) },
+      children: [renderIcon(v.icon), el('span', { className: 'v-label', text: v.label })],
     });
     viewButtons.set(v.id, btn);
     seg.append(btn);
