@@ -67,7 +67,10 @@ pub fn router() -> Router<AppState> {
         .route("/api/v1/tasks/counts", get(count_tasks))
         .route(
             "/api/v1/tasks/{id}",
-            get(get_task).patch(update_task).put(update_task).delete(delete_task),
+            get(get_task)
+                .patch(update_task)
+                .put(update_task)
+                .delete(delete_task),
         )
         .route("/api/v1/tasks/{id}/status", patch(change_status))
 }
