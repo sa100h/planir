@@ -25,10 +25,10 @@ import {
 } from '@tma.js/sdk';
 import { createApiClient, DEFAULT_BASE_URL } from './api.js';
 import { el, mount } from './components/dom.js';
-import { createDock, VIEWS } from './components/nav.js';
+import { createDock } from './components/nav.js';
 import { createMenuSheet } from './components/menu-sheet.js';
 import { attachAddGesture } from './components/add-gesture.js';
-import { createBacklogScreen } from './screens/backlog/index.js';
+import { createBacklogScreen, VIEW_IDS } from './screens/backlog/index.js';
 import { createCreateScreen } from './screens/create/index.js';
 import { createVoiceScreen } from './screens/voice/index.js';
 import { createCalendarScreen } from './screens/calendar/index.js';
@@ -239,7 +239,8 @@ function applyTheme(mode) {
 }
 
 function isValidView(id) {
-  return VIEWS.some((v) => v.id === id);
+  // Единый источник правды — VIEW_IDS из экрана «Задачи» (nav.js лишь рисует кнопки).
+  return VIEW_IDS.includes(id);
 }
 
 /** Показать состояние запуска на странице каркаса. */
