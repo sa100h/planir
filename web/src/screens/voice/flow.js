@@ -219,6 +219,8 @@ export async function pollJob(ctx, jobId) {
         await transition(ctx, 'transcript');
       }
       await transition(ctx, 'done');
+      // Подтверждение показано — повторной отправки больше нет, память освобождаем.
+      ctx.clearLastResult?.();
       return;
     }
     state.jobStatus = payload?.status ?? 'unknown';
@@ -247,6 +249,7 @@ export async function confirmTask(ctx) {
   render();
   try {
     const result = await client.post(`/confirmations/${state.pendingId}/confirm`);
+    ctx.clearLastResult?.();
     state.created = {
       taskId: result?.taskId,
       title: state.fields?.title,
