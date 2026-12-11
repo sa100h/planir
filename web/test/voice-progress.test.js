@@ -9,6 +9,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
 import {
+  initialState,
   nextStage,
   stageForPayload,
   stageHoldMs,
@@ -186,4 +187,115 @@ test('progressView: каждый этап содержит спиннер и т�
     assert.equal(buttons.length, 1, `одна заблокированная кнопка для ${phase}`);
     assert.equal(buttons[0].getAttribute('disabled'), 'disabled');
   }
+});
+
+// --- Поток upload → poll → confirm и повторная отправка ──────────────────────────
+
+function makeTestCtx({ now = 0, pollIntervalMs = 800 } = {}) {
+  let time = now;
+  const events = [];
+  const ctx = {
+    state: { ...initialState(), phase: 'idle', elapsedSec: 0 },
+    events,
+    now: () => time,
+    pause: async (ms) => { time += ms; },
+    pollIntervalMs,
+    stageSince: null,
+    render: () => events.push(`render:${ctx.state.phase}`),
+    failWith: (error) => {
+      ctx.state.error = error;
+      ctx.state.phase = 'failed';
+      events.push('failWith');
+    },
+    isCancelled: () => false,
+    setCancelled: () => {},
+    getRecorder: () => null,
+    setRecorder: () => {},
+    setLastResult: (r) => { ctx.lastResult = r; },
+    getLastResult: () => ctx.lastResult,
+    clearLastResult: () => { ctx.lastResult = null; },
+    lastResult: null,
+    _time: () => time,
+  };
+  return ctx;
+}
+
+/** Заглушка client: [upload, get], где get отдаёт последовательные ответы. */
+function makeClient({ uploads = [], getResponses = [] }) {
+  const calls = { upload: 0, get: 0 };
+  const queue = [...getResponses];
+  return {
+    calls,
+    upload: async (path, form) => {
+      calls.upload += 1;
+      const next = uploads[calls.upload - 1];
+      if (next instanceof Error) throw next;
+      return next ?? { id: 'job-1' };
+    },
+    get: async (path) => {
+      calls.get += 1;
+      const next = queue.shift();
+      return next ?? { status: 'running' };
+    },
+  };
+}
+
+test('12 секунд обработки: опрос повторяется, UI не замирает', async () => {
+  const { pollJob } = await import('../src/screens/voice/flow.js');
+  const ctx = makeTestCtx();
+  // Как uploadRecord оставляет после себя: этап уже в recognizing.
+  ctx.state.phase = 'recognizing';
+  let getCalls = 0;
+  const client = makeClient({ getResponses: Array(20).fill({ status: 'running' }) });
+  const origGet = client.get;
+  client.get = async (path) => {
+    getCalls += 1;
+    const next = await origGet(path);
+    // после 15 опросов «остановить» — ровно 12 секунд при 0.8 с интервале
+    if (getCalls >= 15) { ctx.isCancelled = () => true; }
+    return next;
+  };
+  ctx.client = client;
+  await pollJob(ctx, 'job-1');
+  assert.equal(getCalls, 15, `ожидаемо 15 опросов, было ${getCalls}`);
+  assert.ok(ctx._time() >= 12_000, `фейковое время: ${ctx._time()} мс`);
+  assert.equal(ctx.state.phase, 'recognizing', 'UI не замирает');
+});
+
+test('завершённый разбор: recognizing → parsing (с холдом) → confirm', async () => {
+  const { pollJob } = await import('../src/screens/voice/flow.js');
+  const ctx = makeTestCtx();
+  ctx.state.phase = 'recognizing';
+  const client = makeClient({
+    getResponses: [{ status: 'running' }, { status: 'done', pendingId: 'pending-7', fields: { transcript: 'перенести встречу' } }],
+  });
+  ctx.client = client;
+  await pollJob(ctx, 'job-1');
+  assert.equal(ctx.state.phase, 'confirm');
+  assert.equal(client.calls.get, 2);
+  // этап parsing должен появиться перед confirm (с холдом ≥ MIN_STAGE_MS)
+  const rendering = ctx.events.filter((e) => e === 'render:parsing');
+  assert.ok(rendering.length >= 1, 'этап parsing должен появиться перед confirm');
+});
+
+test('ошибка загрузки → failed, запись остаётся в памяти; retry → uploading → confirm', async () => {
+  const { uploadRecord } = await import('../src/screens/voice/flow.js');
+  const ctx = makeTestCtx();
+  ctx.state.phase = 'recording';
+  const client = makeClient({
+    uploads: [new Error('network'), { id: 'job-1' }],
+    getResponses: [{ status: 'done', pendingId: 'pending-7', fields: { transcript: 'x' } }],
+  });
+  ctx.client = client;
+
+  const result = { blob: new Blob(['x'], { type: 'audio/webm' }), mimeType: 'audio/webm', seconds: 1 };
+  await uploadRecord(ctx, result); // первый заход — ошибка загрузки
+  assert.equal(ctx.state.phase, 'failed');
+  assert.equal(ctx.getLastResult(), result, 'запись сохранена для Повторить');
+  assert.equal(client.calls.upload, 1);
+
+  // Повторный заход с той же записью — отправка снова → confirm
+  await uploadRecord(ctx, ctx.getLastResult());
+  assert.equal(client.calls.upload, 2);
+  assert.equal(ctx.state.phase, 'confirm');
 });
