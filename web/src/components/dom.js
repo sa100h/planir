@@ -61,15 +61,16 @@ const fullFormatter = new Intl.DateTimeFormat('ru-RU', { day: '2-digit', month: 
 
 /**
  * Срок задачи человеческим языком (R3, ТЗ §3.2):
- *   сегодня  → «14:30 сегодня»
+ *   сегодня  → «14:30 сегодня» (или «сегодня» — без времени)
  *   не сегодня, с временем → «10 дек., 11:00»
- *   не сегодня, полночь → «10 дек., чт» (без времени — только день недели)
+ *   не сегодня, без времени → «10 дек., чт» (только день недели)
  *
  * @param {string|null} iso метка ISO-8601 из API.
  * @param {Date} [now] текущая дата (для испытаний).
+ * @param {boolean} [hasTime=true] есть ли явное время (0.3.0-1).
  * @returns {string} пустая строка, если срока нет или он не разобран.
  */
-export function formatDue(iso, now = new Date()) {
+export function formatDue(iso, now = new Date(), hasTime = true) {
   if (!iso) {
     return '';
   }
@@ -82,22 +83,32 @@ export function formatDue(iso, now = new Date()) {
     date.getMonth() === now.getMonth() &&
     date.getDate() === now.getDate();
   if (sameDay) {
-    return `${timeFormatter.format(date)} сегодня`;
+    return hasTime ? `${timeFormatter.format(date)} сегодня` : 'сегодня';
   }
   const day = dateFormatter.format(date);
-  const sameMidnight = date.getHours() === 0 && date.getMinutes() === 0;
-  return sameMidnight
-    ? `${day}, ${weekdayFormatter.format(date)}`
-    : `${day}, ${timeFormatter.format(date)}`;
+  if (!hasTime) {
+    return `${day}, ${weekdayFormatter.format(date)}`;
+  }
+  return `${day}, ${timeFormatter.format(date)}`;
 }
 
-/** Полная дата (для карточки задачи). */
-export function formatFull(iso) {
+/**
+ * Полная дата (для карточки задачи).
+ *
+ * @param {string|null} iso метка ISO-8601 из API.
+ * @param {boolean} [hasTime=true] есть ли явное время (0.3.0-1).
+ * @returns {string} пустая строка, если срока нет или он не разобран.
+ */
+export function formatFull(iso, hasTime = true) {
   if (!iso) {
     return '';
   }
   const date = new Date(iso);
-  return Number.isNaN(date.getTime()) ? '' : `${fullFormatter.format(date)} ${timeFormatter.format(date)}`;
+  if (Number.isNaN(date.getTime())) {
+    return '';
+  }
+  const datePart = fullFormatter.format(date);
+  return hasTime ? `${datePart} ${timeFormatter.format(date)}` : datePart;
 }
 
 /**

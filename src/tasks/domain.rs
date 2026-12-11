@@ -185,6 +185,8 @@ pub struct Task {
     pub description: Option<String>,
     /// Срок.
     pub due_at: Option<DateTime<Utc>>,
+    /// Есть ли в `due_at` время (`false` — только дата, полночь).
+    pub due_has_time: bool,
     /// Старт («когда начнём»); `None` — не задан.
     pub start_at: Option<DateTime<Utc>>,
     /// Когда напомнить (`due_at − offset` по умолчанию).
@@ -201,6 +203,11 @@ pub struct Task {
     pub updated_at: DateTime<Utc>,
 }
 
+/// Дефолт флага времени срока — `true` (явное время по умолчанию).
+fn default_due_has_time() -> bool {
+    true
+}
+
 /// Данные новой задачи (то, что приходит из HTTP-слоя).
 #[derive(Debug, Clone, Validate, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -214,6 +221,11 @@ pub struct NewTask {
     /// Срок.
     #[serde(default)]
     pub due_at: Option<DateTime<Utc>>,
+    /// Есть ли в `due_at` время (`false` — только дата). Сырцу/флагу доверия нет:
+    /// значение валидируется `taskrepo` договорами до БД. Флаг применяется
+    /// только когда срок есть.
+    #[serde(default = "default_due_has_time")]
+    pub due_has_time: bool,
     /// Старт («когда начнём»).
     #[serde(default)]
     pub start_at: Option<DateTime<Utc>>,
@@ -238,6 +250,7 @@ impl NewTask {
             title: title.into(),
             description: None,
             due_at: None,
+            due_has_time: true,
             start_at: None,
             remind_at: None,
             priority: DEFAULT_PRIORITY,

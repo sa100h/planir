@@ -142,6 +142,7 @@ impl Stand {
             title: title.to_owned(),
             description: None,
             due_at: due_in_days.map(|days| chrono::Utc::now() + chrono::Duration::days(days)),
+            due_has_time: true,
             start_at: None,
             remind_at: None,
             priority: 0,

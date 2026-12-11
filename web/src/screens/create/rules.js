@@ -46,7 +46,8 @@ export function parseTags(raw) {
  * Проверить форму и собрать тело `POST /api/v1/tasks`.
  *
  * @param {object} value поля формы (`title`, `description`, `dueAt`, `startAt`,
- *   `priority`, `tags`).
+ *   `priority`, `tags`) и `dueTime` (`HH:MM`, пусто — срок без времени,
+ *   0.3.0-1).
  * @param {Date} [now] момент проверки (для окна срока).
  * @returns {{errors: Record<string, string>, payload: object|null, valid: boolean}}
  */
@@ -130,6 +131,9 @@ export function validateForm(value, now = new Date()) {
   }
   if (dueAt) {
     payload.dueAt = dueAt.toISOString();
+    // Дата без времени — срок без времени (0.3.0-1): UI покажет его без
+    // времени, а не как «00:00» вместе с временем.
+    payload.dueHasTime = Boolean(String(value.dueTime ?? '').trim());
   }
   if (startAt) {
     payload.startAt = startAt.toISOString();

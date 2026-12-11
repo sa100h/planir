@@ -173,6 +173,7 @@ pub async fn apply_edit(
         "title": extraction.task.title,
         "description": extraction.task.description,
         "due_at": extraction.task.due_at.map(|due| due.to_rfc3339()),
+        "due_has_time": extraction.task.due_has_time,
         "remind_offset_min": extraction.task.remind_offset_min,
         "priority": extraction.task.priority,
         "tags": extraction.task.tags,
@@ -256,10 +257,18 @@ pub(super) fn task_from_payload(payload: &Value) -> Result<NewTask, AppError> {
                 .map(str::to_owned)
         });
 
+    // Время в сроке — явно или по умолчанию. Старые payload без флага —
+    // поведение v-1: время было (время подразумевалось).
+    let due_has_time = payload
+        .get("due_has_time")
+        .and_then(Value::as_bool)
+        .unwrap_or(due_at.is_some());
+
     Ok(NewTask {
         title: title.to_owned(),
         description,
         due_at,
+        due_has_time,
         start_at: None,
         remind_at: None,
         priority,

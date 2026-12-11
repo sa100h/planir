@@ -60,15 +60,16 @@ pub async fn insert(
         .or_else(|| default_remind_at(task.due_at, remind_offset_min));
 
     let row = sqlx::query(
-        "INSERT INTO tasks (user_id, title, description, due_at, start_at, remind_at, status, priority, tags) \
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) \
-         RETURNING id, user_id, title, description, due_at, start_at, remind_at, status, priority, tags, \
+        "INSERT INTO tasks (user_id, title, description, due_at, due_has_time, start_at, remind_at, status, priority, tags) \
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) \
+         RETURNING id, user_id, title, description, due_at, due_has_time, start_at, remind_at, status, priority, tags, \
          created_at, updated_at",
     )
     .bind(user_id)
     .bind(&task.title)
     .bind(task.description.as_deref())
     .bind(task.due_at.map(to_db))
+    .bind(task.due_has_time)
     .bind(task.start_at.map(to_db))
     .bind(remind_at.map(to_db))
     .bind(task.status.as_str())
@@ -90,7 +91,7 @@ pub async fn get(
     task_id: Uuid,
 ) -> Result<Option<Task>, TaskRepoError> {
     let row = sqlx::query(
-        "SELECT id, user_id, title, description, due_at, start_at, remind_at, status, priority, tags, \
+        "SELECT id, user_id, title, description, due_at, due_has_time, start_at, remind_at, status, priority, tags, \
          created_at, updated_at \
          FROM tasks WHERE user_id = $1 AND id = $2",
     )
@@ -112,7 +113,7 @@ pub async fn get(
 /// `TaskRepoError::Database` — сбой БД.
 pub async fn list_by_user(pool: &PgPool, user_id: Uuid) -> Result<Vec<Task>, TaskRepoError> {
     let rows = sqlx::query(
-        "SELECT id, user_id, title, description, due_at, start_at, remind_at, status, priority, tags, \
+        "SELECT id, user_id, title, description, due_at, due_has_time, start_at, remind_at, status, priority, tags, \
          created_at, updated_at \
          FROM tasks WHERE user_id = $1 \
          ORDER BY array_position(ARRAY['backlog','todo','doing','done','canceled'], status), \
@@ -223,7 +224,7 @@ pub async fn list(
 
     let rows = match tsquery {
         Some(tsquery) => sqlx::query(
-            "SELECT id, user_id, title, description, due_at, start_at, remind_at, status, priority, tags, \
+            "SELECT id, user_id, title, description, due_at, due_has_time, start_at, remind_at, status, priority, tags, \
              created_at, updated_at \
              FROM tasks \
              WHERE user_id = $1 \
@@ -257,7 +258,7 @@ pub async fn list(
         .fetch_all(pool)
         .await?,
         None => sqlx::query(
-            "SELECT id, user_id, title, description, due_at, start_at, remind_at, status, priority, tags, \
+            "SELECT id, user_id, title, description, due_at, due_has_time, start_at, remind_at, status, priority, tags, \
              created_at, updated_at \
              FROM tasks \
              WHERE user_id = $1 \
@@ -470,6 +471,7 @@ pub async fn update_with_clear(
          title = COALESCE($3, title), \
          description = CASE WHEN $4 THEN NULL ELSE COALESCE($5, description) END, \
          due_at = CASE WHEN $6 THEN NULL ELSE COALESCE($7, due_at) END, \
+         due_has_time = CASE WHEN $6 THEN false ELSE due_has_time END, \
          start_at = CASE WHEN $14 THEN NULL ELSE COALESCE($10, start_at) END, \
          remind_at = CASE WHEN $6 THEN NULL ELSE COALESCE($8, remind_at) END, \
          priority = COALESCE($9, priority), \
@@ -477,7 +479,7 @@ pub async fn update_with_clear(
          status = COALESCE($12, status), \
          updated_at = now() \
          WHERE user_id = $1 AND id = $2 AND status = $13 \
-         RETURNING id, user_id, title, description, due_at, start_at, remind_at, status, priority, tags, \
+         RETURNING id, user_id, title, description, due_at, due_has_time, start_at, remind_at, status, priority, tags, \
          created_at, updated_at",
     )
     .bind(user_id)
@@ -573,6 +575,7 @@ fn task_from_row(row: &PgRow) -> Result<Task, TaskRepoError> {
         title: row.try_get("title")?,
         description: row.try_get("description")?,
         due_at: row.try_get("due_at")?,
+        due_has_time: row.try_get("due_has_time")?,
         start_at: row.try_get("start_at")?,
         remind_at: row.try_get("remind_at")?,
         status: status.parse()?,
