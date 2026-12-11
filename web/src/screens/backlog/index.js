@@ -31,6 +31,14 @@ import {
 } from './logic.js';
 import { changeSelectedStatus, loadPage, removeSelectedTask } from './flow.js';
 
+/** Допустимые представления экрана «Задачи» — единый источник правды (переключатель в tma.js/nav.js ссылается на этот список). */
+export const VIEW_IDS = ['list', 'gantt', 'cal', 'matrix'];
+
+/** Нормализовать id представления к допустимому; неподдерживаемое значение — список. */
+export function normalizeView(id) {
+  return VIEW_IDS.includes(id) ? id : 'list';
+}
+
 /** Разметка строки поиска (шапка, выпадающая панель). */
 function searchDrawer(state, { onSearchInput }) {
   const input = el('input', {
@@ -156,9 +164,9 @@ function focusSearchInput(container) {
  */
 export function createBacklogScreen({ client, container, view = 'list', now = () => new Date() } = {}) {
   const state = initialState();
-  // Поддерживаемые экраном раскладки — list/gantt/cal/matrix; любой другой id
-  // (например сохранённый ещё не реализованный) — список. Это же правило здесь и в tma.js.
-  state.view = view === 'gantt' || view === 'cal' || view === 'matrix' ? view : 'list';
+  // Поддерживаемые экраном раскладки — VIEW_IDS; любой другой id
+  // (например сохранённый ещё не реализованный) — список.
+  state.view = normalizeView(view);
   {
     const today = now();
     state.calYear = today.getFullYear();
@@ -226,9 +234,9 @@ export function createBacklogScreen({ client, container, view = 'list', now = ()
 
   let listEl = null;
 
-  /** Смена представления (list/gantt/cal); остальные id — список. */
+  /** Смена представления; неподдерживаемые id — список. */
   function setView(id) {
-    const next = id === 'gantt' || id === 'cal' ? id : 'list';
+    const next = normalizeView(id);
     if (next === state.view) {
       return;
     }
@@ -277,11 +285,8 @@ export function createBacklogScreen({ client, container, view = 'list', now = ()
   }
 
   return {
-    /** Переключить вид ('list' | 'matrix'); неподдерживаемые значения — список. */
-    setView(id) {
-      state.view = id === 'matrix' ? 'matrix' : 'list';
-      render();
-    },
+    /** Переключить вид ('list' | 'gantt' | 'cal' | 'matrix'); неподдерживаемые значения — список. */
+    setView,
     /** Показать экран и загрузить первую страницу. */
     async mount() {
       render();
@@ -291,8 +296,6 @@ export function createBacklogScreen({ client, container, view = 'list', now = ()
     async reload() {
       await loadPage(ctx, { reset: true });
     },
-    /** Переключить представление (list/gantt/cal); остальные id — список. */
-    setView,
     /** Текущий календарный отчёт (для тестов). */
     get view() { return state.view; },
   };
