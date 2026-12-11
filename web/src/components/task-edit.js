@@ -8,6 +8,7 @@
 
 import { el } from './dom.js';
 import { errorBlock } from './states.js';
+import { statusChoices } from './statuses.js';
 
 export const DEFAULT_PRIORITY = 1;
 export const PRIORITY_MAX = 3;
@@ -189,6 +190,10 @@ export function createTaskEditSheet({
       change: (event) => {
         setField('noTime', event.target.checked);
         if (event.target.checked) setField('dueTime', '');
+        // Скрываем/показываем время живьём, без перерисовки листа.
+        if (timeInput.style) {
+          timeInput.style.display = event.target.checked ? 'none' : '';
+        }
       },
     },
   });
@@ -215,7 +220,7 @@ export function createTaskEditSheet({
   });
 
   // Статус: только разрешённые переходы (зеркало домена — как в statuses.js).
-  const statusButtons = statusButtonsFor(task.status).map((choice) =>
+  const statusButtons = statusChoices(task.status).map((choice) =>
     el('button', {
       className: 'button button-status',
       text: choice.label,
@@ -371,24 +376,4 @@ function positionErrors(fieldErrors) {
       el('p', { className: 'sheet-field-error', text: `${name}: ${message}` }),
     ),
   });
-}
-
-/** Кнопки статуса по доменному зеркалу (тот же набор, что в card). */
-function statusButtonsFor(status) {
-  // Импорт — локальный, чтобы не тянуть циклически.
-  const labels = { backlog: 'Беклог', todo: 'К выполнению', doing: 'В работу', done: 'Выполнено', canceled: 'Отменено' };
-  const rank = { backlog: 0, todo: 1, doing: 2, done: 3 };
-  const allowed = (from, to) => {
-    if (from === to) return false;
-    if (['backlog', 'todo', 'doing'].includes(from) && to === 'canceled') return true;
-    if (from === 'canceled' && to === 'backlog') return true;
-    if (from === 'done' && to === 'todo') return true;
-    const rankFrom = rank[from];
-    const rankTo = rank[to];
-    if (rankFrom === undefined || rankTo === undefined) return false;
-    return rankTo > rankFrom;
-  };
-  return ['backlog', 'todo', 'doing', 'done', 'canceled']
-    .filter((candidate) => candidate !== status && allowed(status, candidate))
-    .map((candidate) => ({ status: candidate, label: labels[candidate] ?? candidate }));
 }
