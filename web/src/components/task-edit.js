@@ -68,15 +68,13 @@ function parseDateInput(date, time = '') {
 export function checkEditDraft(draft, now = new Date()) {
   const errors = {};
   const title = String(draft.title ?? '').trim();
-  if (title.length < TITLE_MIN_LEN) {
-    errors.title = `Название короче ${TITLE_MIN_LEN} символов.`;
-  } else if (title.length > TITLE_MAX_LEN) {
-    errors.title = `Название длиннее ${TITLE_MAX_LEN} символов.`;
+  if (title.length < TITLE_MIN_LEN || title.length > TITLE_MAX_LEN) {
+    errors.title = `Заголовок должен быть от ${TITLE_MIN_LEN} до ${TITLE_MAX_LEN} символов.`;
   }
 
   const description = String(draft.description ?? '').trim();
   if (description.length > DESCRIPTION_MAX_LEN) {
-    errors.description = `Описание длиннее ${DESCRIPTION_MAX_LEN} символов.`;
+    errors.description = `Описание не должно превышать ${DESCRIPTION_MAX_LEN} символов.`;
   }
 
   const startAt = parseDateInput(draft.startDate);
@@ -84,8 +82,6 @@ export function checkEditDraft(draft, now = new Date()) {
   const dueAt = parseDateInput(draft.dueDate, draft.dueTime);
   if (draft.dueDate && !dueAt) {
     errors.dueAt = 'Не удалось разобрать срок.';
-  } else if (dueAt && dueAt.getTime() < now.getTime() - 24 * 3_600_000) {
-    errors.dueAt = 'Срок не должен быть раньше чем за 24 часа назад.';
   } else if (dueAt && dueAt.getTime() > now.getTime() + 3650 * 86_400_000) {
     errors.dueAt = 'Срок отдален более чем на 10 лет.';
   }
@@ -99,7 +95,7 @@ export function checkEditDraft(draft, now = new Date()) {
   }
 
   const payload = { title, description: description || null };
-  if (dueAt) {
+  if (draft.dueDate || dueAt) {
     payload.dueAt = dueAt.toISOString();
     payload.dueHasTime = Boolean(draft.dueTime && !draft.noTime);
   } else {
