@@ -346,10 +346,10 @@ test('createTaskItem: unknown status/priority показывают исходн�
 test('VIEWS: состав, порядок и подписи закреплены литералами', () => {
   // Находка 5 ревью t_af17e8b3: состав не должен дрейфовать на молчаливой правке.
   assert.deepEqual(VIEWS, [
-    { id: 'list', label: 'Список' },
-    { id: 'matrix', label: 'Матрица' },
-    { id: 'gantt', label: 'Гант' },
-    { id: 'cal', label: 'Календ.' },
+    { id: 'list', label: 'Список', icon: 'list' },
+    { id: 'matrix', label: 'Матрица', icon: 'matrix' },
+    { id: 'gantt', label: 'Гант', icon: 'gantt' },
+    { id: 'cal', label: 'Календ.', icon: 'calendar' },
   ]);
 });
 
@@ -364,13 +364,14 @@ test('createDock: root — nav, в нём 4 кнопки представлен�
   assert.ok(menu, 'квадратная кнопка ☰ present');
 });
 
-test('createDock: ☰ — три полоски без текста', () => {
+test('createDock: кнопка меню — SVG 24×24 без текста', () => {
   const { root } = createDock({ view: 'list', onMenu: () => {}, onSelectView: () => {}, onAdd: () => {} });
   const menu = byAttrAll(root, 'data-role').find((b) => b.getAttribute('data-role') === 'menu');
   assert.equal(menu.textContent.trim(), '');
-  const burger = byClass(menu, 'burger');
-  assert.ok(burger, 'burger present');
-  assert.deepEqual(burger.childNodes.length, 3);
+  const svg = (menu.childNodes ?? []).find((n) => n && n.tag === 'svg');
+  assert.ok(svg, 'кнопка меню должна содержать SVG');
+  assert.equal(svg.getAttribute('viewBox'), '0 0 24 24');
+  assert.equal(svg.getAttribute('data-icon'), 'menu');
 });
 
 test('createDock: активный вид отмечен классом и aria-selected', () => {
