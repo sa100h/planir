@@ -1,29 +1,29 @@
-# Планир 0.3.5 — каркас: без отладочной статус-строки
+# Планир 0.3.6 — кнопка «+»: свайп влево отменяет запись
 
-0.3.5 — релиз поверх v0.3.4: уборка отладочной статус-строки из каркаса Mini App
-(экраны показывают свои заголовки, диагностика — `globalThis.plannir.diag`).
+0.3.6 — релиз поверх v0.3.5: жест кнопки «+» отдаёт отмену записи свайпу влево,
+баннер над кнопкой убран, подпись у кнопки — тихая.
 
-## Что вошло (сборка из `v0.3.4..HEAD`)
+## Что вошло (сборка из `v0.3.5..HEAD`)
 
-**0.3.0-9 · Убрать отладочную статус-строку из каркаса (t_aa027afb)**
-- `index.html`: удалены `<h1>Планир</h1>` и `<p id="app-status">` (дубликат/дебаг — у каждого экрана свой заголовок).
-- `tma.js`: диагностика — `globalThis.plannir.diag` + `console.debug` (dev), без записи в DOM; критические состояния отрисовывает `errorBlock` из `states.js`.
-- `calendar/index.js`: добавлен заголовок `<h2>Календарь</h2>`.
-- `styles.css`: удалены стили `#app-status`.
-- `CSP.md`: уточнена ссылка на `textContent`.
-- Новый тест `tma-shell.test.js` (5 тестов).
-- `docs/tasks/0.3.5.md` — отчёт (51 строчка).
+**0.3.0-5 · Свайп влево отменяет запись (t_07b090aa, ревью t_42010a11, приёмка t_f08984d0)**
+- `web/src/components/add-gesture.js`: свайп влево ≥ 36 px во время записи — отмена (`cancel → idle`),
+  ничего не отправляется; свайп вверх по-прежнему фиксирует запись (`locked`), свайп вниз не действует.
+- Защита `beginRecording` от отмены во время `pending start`: рекордер и пульс гасятся,
+  `recordingStarted` не выставляется (гонка, найдена приёмкой).
+- Баннер над кнопкой убран; вместо него тихая подпись под кнопкой.
+- `web/test/add-gesture.test.js`: +регресс-тесты (отмена в pending start, повторные циклы).
 
 ## Проверка
 
-- CI на `main` @ 785542e — зелёный: CI `main` success (16:37:38, id 48827072331) и Security `main` success (16:37:38, id 48827072298);
-- 8/8 CI-джоб зелёные: fmt, deny, web, clippy, audit, test, build-release, stand (handoff t_385cc185); 2/2 Security джоба green;
-- `cargo test --workspace` 538 passed / 0 failed (handoff t_385cc185); `npm test` 238 passed / 0 failed; `npm run build` exit 0 (html 1.35 kB / css 18.91 kB / js 129.25 kB);
-- В собранном `dist/index.html` нет `#app-status`, `grep app-status` по `web/` пуст (только test-строки); `globalThis.plannir={diag:a}` присутствует в бандле;
-- `cargo deny` ok (advisories/bans/licenses/sources);
-- джоб «Стенд / k6 500 RPS / restore drill» в прогоне НЕ выполнялся (skipped, green run, not executed);
-- CI Release по тегу `v0.3.5` — см. финал релиза.
+- Локальные гейты на `main` @ 0d36820: `npm test` — **246/246**; `vite build` — успешно
+  (`dist/assets/index-CtvmEF8E.js`, 129.33 kB / gzip 38.76 kB); `cargo fmt --check` — чисто;
+  `cargo deny check` — advisories/bans/licenses/sources ok; `cargo test --lib` — **235/235**;
+  `cargo test --test admin_access` — **7/7**.
+- GitHub-hosted CI на этой голове не прогонялся: квота бесплатных минут Actions исчерпана
+  (волна мгновенных `failure` без шагов). Перепроверка — после восстановления минут
+  или перевода workflow на self-hosted раннер.
 
 ## Раскатка
 
-Образ публикуется автоматически (`release.yml` → `publish-image`). Развёртывание на прод-хост — вручную, по `docs/ops/deploy.md` §4. Откат — предыдущий digest (v0.3.4).
+Образ публикуется автоматически по тегу (`release.yml` → `publish-image`), прод обновляется
+`podman auto-update` по `:latest`. Откат — предыдущий digest (v0.3.5).
