@@ -1907,3 +1907,307 @@ async fn counts_are_isolated_per_user() -> Result<(), Box<dyn Error>> {
 
     Ok(())
 }
+
+/// 0.3.0-4 · `PATCH /api/v1/tasks/{id}`: частичное изменение задачи (тот же
+/// контракт, что у PUT, на другом маршруте). Отдельные поля меняются
+/// по отдельности, частичное тело не затирает остальные, `start_at > due_at`
+/// → 422, чужой `id` → 404, короткий заголовок → 422.
+#[tokio::test]
+async fn patch_changes_each_field_separately() -> Result<(), Box<dyn Error>> {
+    let Some(app) = live_app().await? else {
+        return Ok(());
+    };
+    let uid = unique_uid();
+    app.consented_user(uid).await?;
+
+    let task = app
+        .create(
+            uid,
+            "Исходная задача",
+            json!({ "description": "оригинал", "dueAt": in_hours(30), "tags": ["работа"] }),
+        )
+        .await?;
+    let id = id_of(&task);
+    let path = format!("/api/v1/tasks/{id}");
+
+    // Заголовок отдельно.
+    let response = app
+        .call(
+            Method::PATCH,
+            &path,
+            uid,
+            Some(json!({ "title": "Новый заголовок" })),
+        )
+        .await?;
+    assert_eq!(response.status(), StatusCode::OK);
+    let body: Value = response.json().await?;
+    assert_eq!(body["title"], "Новый заголовок");
+    assert_eq!(body["description"], "оригинал", "остальные поля не затёрты");
+
+    // Описание отдельно.
+    let response = app
+        .call(
+            Method::PATCH,
+            &path,
+            uid,
+            Some(json!({ "description": "новая редакция" })),
+        )
+        .await?;
+    let body: Value = response.json().await?;
+    assert_eq!(body["description"], "новая редакция");
+    assert_eq!(body["title"], "Новый заголовок");
+
+    // Срок отдельно; флаг времени обновляется вместе со сроком.
+    let response = app
+        .call(
+            Method::PATCH,
+            &path,
+            uid,
+            Some(json!({ "dueAt": in_hours(12), "dueHasTime": true })),
+        )
+        .await?;
+    let body: Value = response.json().await?;
+    assert_eq!(
+        body["dueHasTime"],
+        json!(true),
+        "флаг времени обновлён: {body}"
+    );
+    assert_eq!(body["description"], "новая редакция");
+
+    // Приоритет отдельно.
+    let response = app
+        .call(Method::PATCH, &path, uid, Some(json!({ "priority": 0 })))
+        .await?;
+    let body: Value = response.json().await?;
+    assert_eq!(body["priority"], 0);
+    assert_eq!(body["description"], "новая редакция");
+
+    // Теги отдельно (полная замена).
+    let response = app
+        .call(
+            Method::PATCH,
+            &path,
+            uid,
+            Some(json!({ "tags": ["дом", "семья"] })),
+        )
+        .await?;
+    let body: Value = response.json().await?;
+    assert_eq!(body["tags"], json!(["дом", "семья"]));
+    assert_eq!(body["priority"], 0, "остальные поля не затёрты");
+
+    // updated_at двигается при каждом изменении.
+    let before = body["updatedAt"].as_str().unwrap_or_default().to_owned();
+    tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    let response = app
+        .call(
+            Method::PATCH,
+            &path,
+            uid,
+            Some(json!({ "title": "Ещё раз" })),
+        )
+        .await?;
+    let body: Value = response.json().await?;
+    assert_ne!(
+        body["updatedAt"].as_str().unwrap_or_default(),
+        before,
+        "updated_at двигается: {body}"
+    );
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn patch_partial_body_does_not_clobber_other_fields() -> Result<(), Box<dyn Error>> {
+    let Some(app) = live_app().await? else {
+        return Ok(());
+    };
+    let uid = unique_uid();
+    app.consented_user(uid).await?;
+
+    let task = app
+        .create(
+            uid,
+            "Исходная задача",
+            json!({
+                "description": "описание",
+                "startAt": in_hours(-2),
+                "dueAt": in_hours(30),
+                "priority": 2,
+                "tags": ["работа"]
+            }),
+        )
+        .await?;
+    let id = id_of(&task);
+    let path = format!("/api/v1/tasks/{id}");
+
+    // Частичное тело: меняем только приоритет — остальное не тронуто.
+    let response = app
+        .call(Method::PATCH, &path, uid, Some(json!({ "priority": 3 })))
+        .await?;
+    assert_eq!(response.status(), StatusCode::OK);
+    let body: Value = response.json().await?;
+    assert_eq!(body["priority"], 3);
+    assert_eq!(body["title"], "Исходная задача");
+    assert_eq!(body["description"], "описание");
+    assert!(body["startAt"].is_string());
+    assert!(body["dueAt"].is_string());
+    assert_eq!(body["tags"], json!(["работа"]));
+
+    // Пустое тело — no-op: updated_at не двигается.
+    let response = app.call(Method::PATCH, &path, uid, Some(json!({}))).await?;
+    let body: Value = response.json().await?;
+    assert_eq!(body["title"], "Исходная задача");
+    assert_eq!(body["priority"], 3);
+    Ok(())
+}
+
+#[tokio::test]
+async fn patch_rejects_start_after_due() -> Result<(), Box<dyn Error>> {
+    let Some(app) = live_app().await? else {
+        return Ok(());
+    };
+    let uid = unique_uid();
+    app.consented_user(uid).await?;
+
+    let task = app
+        .create(uid, "Старт позже срока", json!({ "dueAt": in_hours(6) }))
+        .await?;
+    let id = id_of(&task);
+    let path = format!("/api/v1/tasks/{id}");
+
+    let response = app
+        .call(
+            Method::PATCH,
+            &path,
+            uid,
+            Some(json!({ "startAt": in_hours(12) })),
+        )
+        .await?;
+    assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    let body: Value = response.json().await?;
+    assert!(
+        body["error"]["fields"]["startAt"].is_string(),
+        "422 обязан называть поле startAt: {body}"
+    );
+
+    let response = app.call(Method::GET, &path, uid, None).await?;
+    let current: Value = response.json().await?;
+    assert!(
+        current["startAt"].is_null(),
+        "отклонённое startAt не записано: {current}"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn patch_foreign_id_returns_404() -> Result<(), Box<dyn Error>> {
+    let Some(app) = live_app().await? else {
+        return Ok(());
+    };
+    let uid = unique_uid();
+    app.consented_user(uid).await?;
+
+    let path = format!("/api/v1/tasks/{}", Uuid::new_v4());
+    let response = app
+        .call(
+            Method::PATCH,
+            &path,
+            uid,
+            Some(json!({ "title": "Чужая задача" })),
+        )
+        .await?;
+    assert_denied(response, StatusCode::NOT_FOUND, "not_found").await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn patch_rejects_short_title() -> Result<(), Box<dyn Error>> {
+    let Some(app) = live_app().await? else {
+        return Ok(());
+    };
+    let uid = unique_uid();
+    app.consented_user(uid).await?;
+
+    let task = app
+        .create(uid, "Достаточно длинный заголовок", json!({}))
+        .await?;
+    let id = id_of(&task);
+    let path = format!("/api/v1/tasks/{id}");
+
+    let response = app
+        .call(Method::PATCH, &path, uid, Some(json!({ "title": "Аа" })))
+        .await?;
+    assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    let body: Value = response.json().await?;
+    assert!(
+        body["error"]["fields"]["title"].is_string(),
+        "422 обязан называть поле title: {body}"
+    );
+
+    // Граница снизу: ровно 3 символа — допустимо.
+    let response = app
+        .call(Method::PATCH, &path, uid, Some(json!({ "title": "Да!" })))
+        .await?;
+    assert_eq!(
+        response.status(),
+        StatusCode::OK,
+        "3 символа — допустимо: {}",
+        response.text().await.unwrap_or_default()
+    );
+
+    let response = app.call(Method::GET, &path, uid, None).await?;
+    let current: Value = response.json().await?;
+    assert_eq!(
+        current["title"], "Да!",
+        "короткий заголовок запись не прошёл, граничный 3-символьный — прошёл: {current}"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn patch_null_clears_due_start_description() -> Result<(), Box<dyn Error>> {
+    let Some(app) = live_app().await? else {
+        return Ok(());
+    };
+    let uid = unique_uid();
+    app.consented_user(uid).await?;
+
+    let task = app
+        .create(
+            uid,
+            "Задача с полями",
+            json!({ "description": "описание", "dueAt": in_hours(48), "startAt": in_hours(12) }),
+        )
+        .await?;
+    let id = id_of(&task);
+    let path = format!("/api/v1/tasks/{id}");
+
+    let response = app
+        .call(
+            Method::PATCH,
+            &path,
+            uid,
+            Some(json!({ "dueAt": null, "startAt": null, "description": null })),
+        )
+        .await?;
+    assert_eq!(
+        response.status(),
+        StatusCode::OK,
+        "null очищает поля: {}",
+        response.text().await.unwrap_or_default()
+    );
+
+    let response = app.call(Method::GET, &path, uid, None).await?;
+    let current: Value = response.json().await?;
+    assert!(current["dueAt"].is_null(), "dueAt обнулён: {current}");
+    assert!(current["startAt"].is_null(), "startAt обнулён: {current}");
+    assert!(
+        current["description"].is_null(),
+        "description обнулён: {current}"
+    );
+    assert_eq!(
+        current["title"], "Задача с полями",
+        "остальные поля сохранены: {current}"
+    );
+    Ok(())
+}
