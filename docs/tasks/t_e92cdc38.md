@@ -6,7 +6,7 @@
 ## Что было
 
 CI ветки `planner/t_8a39ca57-p5-t3-caldav-provider` @ `01958bf`, задание `test`
-([run 38169284379](https://github.com/sa100h/planner/actions/runs/38169284379)):
+([run 38169284379](https://github.com/sa100h/planir/actions/runs/38169284379)):
 
 ```
 test chat_window_delays_second_send_by_a_second ... FAILED

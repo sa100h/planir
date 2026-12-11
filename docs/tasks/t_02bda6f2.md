@@ -40,14 +40,14 @@
   Стенд, k6 500 RPS, restore drill — SKIP (пропущено раннером — назовём явно)
 
 ## Шаг 7 — образ и бинарники
-- `ssh prod-host` → `podman pull -q ghcr.io/sa100h/planner:0.3.3` → ID b3fdc722882b46b7bbcd23efa9eb8b513a123d33e6176ec6c608fcc0ff8d356c
-- digest: `ghcr.io/sa100h/planner@sha256:08e35fc6345fc5d5ae2444cc88bcbda4f3b01eb39c3f59fadabbaab84190b42a`
-- `podman run --rm ghcr.io/sa100h/planner:0.3.3 --version` → `plannir 0.3.3`
-- `podman run --rm --entrypoint /app/jobs ghcr.io/sa100h/planner:0.3.3 --version` → `plannir 0.3.3`
+- `ssh prod-host` → `podman pull -q ghcr.io/sa100h/planir:0.3.3` → ID b3fdc722882b46b7bbcd23efa9eb8b513a123d33e6176ec6c608fcc0ff8d356c
+- digest: `ghcr.io/sa100h/planir@sha256:08e35fc6345fc5d5ae2444cc88bcbda4f3b01eb39c3f59fadabbaab84190b42a`
+- `podman run --rm ghcr.io/sa100h/planir:0.3.3 --version` → `plannir 0.3.3`
+- `podman run --rm --entrypoint /app/jobs ghcr.io/sa100h/planir:0.3.3 --version` → `plannir 0.3.3`
 
 ## Итоги
 - Версия: 0.3.3; тег: v0.3.3 (аннотированный, --cleanup=verbatim); коммит: 5c016c0
-- Ссылка: github.com/sa100h/planner/releases/tag/v0.3.3
+- Ссылка: github.com/sa100h/planir/releases/tag/v0.3.3
 - Размер архива: dist/plannir-0.3.3-linux-x86_64.tar.gz = 23,489,404 байт (SHA256SUMS = 102 байт, 2 артефакта)
 - Digest образа: sha256:08e35fc6…b42a (полный: 08e35fc6345fc5d5ae2444cc88bcbda4f3b01eb39c3f59fadabbaab84190b42a)
 - --version server / jobs → 0.3.3, 0.3.3
