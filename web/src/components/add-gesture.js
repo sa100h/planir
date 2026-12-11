@@ -276,25 +276,38 @@ export function attachAddGesture(button, {
       return;
     }
 
-    recorder = createRecorder({
+    const current = createRecorder({
       onStream: (s) => {
         stream = s;
         startPulse();
       },
     });
+    recorder = current;
     try {
-      await recorder.start();
-      recordingStarted = true;
+      await current.start();
     } catch {
-      recorder?.cancel();
-      recorder = null;
-      stream = null;
-      recordingStarted = false;
-      core.reset();
-      stopPulse();
-      restoreButton();
-      onUnsupported?.();
+      current.cancel();
+      if (recorder === current) {
+        recorder = null;
+        stream = null;
+        recordingStarted = false;
+        core.reset();
+        stopPulse();
+        restoreButton();
+        onUnsupported?.();
+      }
+      return;
     }
+    // cancelRecording() мог сработать, пока start() был в ожидании
+    // getUserMedia. Тогда внешний recorder уже очищен — гасим пульс и
+    // внутренний рекордер/поток, и не выставляем recordingStarted.
+    if (recorder !== current) {
+      current.cancel();
+      stream = null;
+      stopPulse();
+      return;
+    }
+    recordingStarted = true;
   }
 
   function stopRecording() {
