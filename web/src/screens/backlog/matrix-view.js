@@ -59,7 +59,7 @@ function quad(quadDef, items, { onOpen, now }) {
         className: 'q-list',
         children: items.length
           ? items.map((task) => quadItem(task, { onOpen, now }))
-          : [el('div', { className: 'q-empty', text: 'Пусто' })],
+          : [el('div', { className: 'q-empty', text: 'нет задач в категории' })],
       }),
     ],
   });
