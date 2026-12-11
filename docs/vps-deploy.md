@@ -80,7 +80,7 @@ Encrypt проверяет домен по HTTP-01, и без открытого
 
 ```bash
 sudo mkdir -p /srv && sudo chown "$USER" /srv && cd /srv
-git clone git@github.com:sa100h/planner.git && cd planner
+git clone git@github.com:sa100h/planir.git && cd planner
 git checkout <тег-релиза>     # пока контура деплоя по тегу нет — main или конкретный коммит
 ```
 

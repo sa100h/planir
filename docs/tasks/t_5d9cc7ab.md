@@ -2,20 +2,20 @@
 
 ## Что сделано
 
-1. **deploy.yml** — реестр GHCR (`ghcr.io/sa100h/planner`, решение владельца
+1. **deploy.yml** — реестр GHCR (`ghcr.io/sa100h/planir`, решение владельца
    2026-12-09):
    - `permissions: packages: write` (+ `contents: read`);
    - login в GHCR встроенным `GITHUB_TOKEN` (`docker login ghcr.io -u ${{ github.actor }} --password-stdin`), секретов `REGISTRY_USER`/`REGISTRY_TOKEN` не нужно;
    - теги `<version>` (без `v`-префикса, например `0.2.0`) и `sha-<short>` (`GITHUB_SHA::7`);
    - digest печатается в `GITHUB_STEP_SUMMARY` и outputs (`digest`, `sha_tag`).
 2. **deploy/prod/compose.yaml** — `registry.example/plansrv` →
-   `ghcr.io/sa100h/planner` (3 сервиса `migrate`/`app`/`jobs`, строка 32/47/107).
+   `ghcr.io/sa100h/planir` (3 сервиса `migrate`/`app`/`jobs`, строка 32/47/107).
    Digest остаётся заглушкой `@sha256:PLACEHOLDER_DIGEST_APP` — реальный
    digest появляется только после успешного workflow-прогона по тегу (см. ниже).
 3. **docs/ops/deploy.md** — §3 переписан: digest из `GITHUB_STEP_SUMMARY`,
-   забор образа на прод-хосте `podman pull ghcr.io/sa100h/planner@sha256:<digest>`;
+   забор образа на прод-хосте `podman pull ghcr.io/sa100h/planir@sha256:<digest>`;
    §4 переписан: забор по digest → migrate → up → проверка; §7 (откат) —
-   grep теперь по `image: ghcr.io/sa100h/planner`.
+   grep теперь по `image: ghcr.io/sa100h/planir`.
 4. **deploy/hardening.md** — примеры `podman push/inspect` обновлены до GHCR
    (правило digest-фиксации без изменений).
 

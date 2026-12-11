@@ -18,7 +18,7 @@ name: Deploy image
 # владельца: раскатка остаётся ручной, docs/ops/deploy.md §4) — у GitHub-раннера
 # нет доступа к прод-хосту.
 #
-# Реестр: GHCR (ghcr.io/sa100h/planner). Секреты не требуются: встроенный
+# Реестр: GHCR (ghcr.io/sa100h/planir). Секреты не требуются: встроенный
 # GITHUB_TOKEN + `permissions: packages: write` (решение владельца 2026-12-09).
 
 on:
@@ -48,7 +48,7 @@ concurrency:
 
 env:
   REGISTRY: ghcr.io
-  IMAGE_NAME: ghcr.io/sa100h/planner
+  IMAGE_NAME: ghcr.io/sa100h/planir
 
 jobs:
   build-and-push:

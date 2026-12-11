@@ -31,7 +31,7 @@ async fn all_tables_and_indexes_exist() {
 
 ## Итоговое состояние (после слияния в main)
 
-- `main` = `336de22`, прогон https://github.com/sa100h/planner/actions/runs/37682235756 — **все 8 джоб зелёные**
+- `main` = `336de22`, прогон https://github.com/sa100h/planir/actions/runs/37682235756 — **все 8 джоб зелёные**
   (`fmt`, `clippy`, `test`, `audit`, `deny`, `build-release`, `docker`, check-run «Security audit»).
 - Ветка `wt/t_112fb890` (`bbb1a75`): прогон `37679240585` **3 раза подряд success** (attempts 1, 2, 3) —
   фикс гонки подтверждён повторяемостью, а не одним удачным прогоном.
@@ -40,7 +40,7 @@ async fn all_tables_and_indexes_exist() {
 ## Что сделано
 
 `.github/workflows/ci.yml` и `.github/workflows/audit.yml` валидны и дают **полностью зелёный прогон**:
-запуск https://github.com/sa100h/planner/actions/runs/37675581232 (SHA `61b20f6`, ветка `wt/t_112fb890`).
+запуск https://github.com/sa100h/planir/actions/runs/37675581232 (SHA `61b20f6`, ветка `wt/t_112fb890`).
 Статусы джоб: `fmt` ✅, `clippy` ✅, `test` ✅, `audit` ✅, `deny` ✅, `build-release` ✅, `docker` ✅ (без `Dockerfile`),
 плюс check-run «Security audit» ✅ (его публикует `rustsec/audit-check`).
 

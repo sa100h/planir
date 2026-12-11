@@ -22,7 +22,7 @@ check` (`38205852793`) прошёл на раннере `ci-host-planner` пол
 
 - `~/actions-runner` — раннер `actions/runner` v2.338.0 (tarball 217 МБ,
   контрольная сумма сверена с текстом релиза: `af4b794c…41d32` для linux-x64).
-- Регистрация: репозиторий `sa100h/planner`, имя `ci-host-planner`,
+- Регистрация: репозиторий `sa100h/planir`, имя `ci-host-planner`,
   ярлыки `self-hosted, linux, x64, planner`, рабочий каталог `_work`.
 - `~/actions-runner/.env` — окружение джоб:
   `PATH` с `~/.cargo/bin` и `~/.local/bin`, `CARGO_TARGET_DIR`, `CARGO_INCREMENTAL=0`.
@@ -48,7 +48,7 @@ cd ~/actions-runner && nohup ./run.sh >/tmp/runner.log 2>&1 &
 Снять регистрацию (например, перед переносом на другую машину):
 
 ```bash
-./config.sh remove --token <removal-token>   # токен: POST /repos/sa100h/planner/actions/runners/remove-token
+./config.sh remove --token <removal-token>   # токен: POST /repos/sa100h/planir/actions/runners/remove-token
 ```
 
 Проверить, что раннер виден и свободен:
@@ -57,7 +57,7 @@ cd ~/actions-runner && nohup ./run.sh >/tmp/runner.log 2>&1 &
 python3 - <<'PY'
 import json, os, urllib.request
 tok = ...  # токен из ~/.hermes/.env (GITHUB_TOKEN)
-req = urllib.request.Request("https://api.github.com/repos/sa100h/planner/actions/runners",
+req = urllib.request.Request("https://api.github.com/repos/sa100h/planir/actions/runners",
     headers={"Authorization": f"Bearer {tok}", "User-Agent": "hermes"})
 print(json.load(urllib.request.urlopen(req))["runners"])
 PY
