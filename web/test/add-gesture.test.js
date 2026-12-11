@@ -476,15 +476,19 @@ test('свайп влево во время pending start: рекордер и �
     resolveMedia = resolve;
   });
   const state = { getUserMediaCalls: 0, cancelRafCalls: 0, rafScheduled: 0 };
-  globalThis.navigator = {
-    mediaDevices: {
-      getUserMedia: async () => {
-        state.getUserMediaCalls++;
-        return getUserMediaPromise;
+  Object.defineProperty(globalThis, 'navigator', {
+    value: {
+      mediaDevices: {
+        getUserMedia: async () => {
+          state.getUserMediaCalls++;
+          return getUserMediaPromise;
+        },
       },
+      vibrate() {},
     },
-    vibrate() {},
-  };
+    configurable: true,
+    writable: true,
+  });
   class FakeRecorder {
     constructor() {
       this.state = 'inactive';
