@@ -4,8 +4,10 @@
 //! через `el()` (textContent, без innerHTML): заголовок задачи с `<script>`
 //! остаётся текстом. Как и список, матрица уважает активные фильтры сверху —
 //! берёт задачи от `visibleTasks(state)`, а не сырые.
+//! Значок квадранта — SVG 24×24 из `icons.js` (0.3.0-6).
 
 import { el, formatDue } from '../../components/dom.js';
+import { renderIcon } from '../../components/icons.js';
 import { MATRIX_QUADRANTS, groupMatrix, visibleTasks } from './logic.js';
 
 /** Одна мини-карточка задачи в квадранте. */
@@ -51,7 +53,10 @@ function quad(quadDef, items, { onOpen, now }) {
       el('div', {
         className: 'quad-h',
         children: [
-          el('span', { text: `${quadDef.icon} ${quadDef.title}` }),
+          el('span', {
+            className: 'quad-ico',
+            children: [renderIcon(quadDef.icon), el('span', { text: quadDef.title })],
+          }),
           el('span', { className: 'quad-cnt', text: String(items.length) }),
         ],
       }),

@@ -167,11 +167,16 @@ h3 {
   border: 1px solid var(--border);
   background: var(--bg-secondary);
   color: var(--text);
-  font-size: 17px;
   display: flex;
   align-items: center;
   justify-content: center;
   cursor: pointer;
+}
+
+.icon-search-btn svg {
+  width: 17px;
+  height: 17px;
+  display: block;
 }
 
 .icon-search-btn:focus-visible {
@@ -209,12 +214,23 @@ h3 {
   border-radius: 10px;
   background: var(--bg-secondary);
   color: var(--text);
-  font-size: 17px;
-  line-height: 1;
   display: flex;
   align-items: center;
   justify-content: center;
   cursor: pointer;
+}
+
+/* Иконка фильтра — SVG 24×24 в 16px */
+.chip-ico .i {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.chip-ico svg {
+  width: 16px;
+  height: 16px;
+  display: block;
 }
 
 .chip-ico:focus-visible {
@@ -614,31 +630,24 @@ a {
   background: var(--bg);
   color: var(--text);
   font: inherit;
-  font-size: 22px;
-  line-height: 1;
   cursor: pointer;
   display: flex;
   align-items: center;
   justify-content: center;
 }
 
-.sq-menu {
-  font-size: 0;
-}
-
-.burger {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  align-items: center;
-}
-
-.burger span {
+/* Иконки в квадратных кнопках док — фиксированный размер, без текста */
+.sq-btn svg {
+  width: 20px;
+  height: 20px;
   display: block;
-  width: 18px;
-  height: 2px;
-  border-radius: 1px;
-  background: currentColor;
+  flex-shrink: 0;
+}
+
+/* Кнопка «+»: тот же размер иконки во всех состояниях (+/mic/lock) */
+.sq-btn.sq-add svg {
+  width: 20px;
+  height: 20px;
 }
 
 .view-seg {
@@ -667,6 +676,23 @@ a {
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 1px;
+}
+
+.v-btn svg {
+  width: 15px;
+  height: 15px;
+  display: block;
+  flex-shrink: 0;
+}
+
+.v-btn .v-label {
+  font-size: 10px;
+  line-height: 1.1;
 }
 
 .v-btn.active {
@@ -755,6 +781,20 @@ a {
   justify-content: space-between;
   align-items: center;
   gap: 8px;
+}
+
+.pop-chevron {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--hint);
+  flex: 0 0 auto;
+}
+
+.pop-chevron svg {
+  width: 13px;
+  height: 13px;
+  display: block;
 }
 
 .pop-row-static {
@@ -853,12 +893,27 @@ a {
 
 .quad-h {
   display: flex;
-  align-items: baseline;
+  align-items: center;
   justify-content: space-between;
   gap: 8px;
   font-size: 12.5px;
   letter-spacing: 0.2px;
   color: var(--text);
+}
+
+/* Значок квадранта — SVG 24×24 в 14px + подпись */
+.quad-ico {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.quad-ico svg {
+  width: 14px;
+  height: 14px;
+  flex: 0 0 auto;
+  display: block;
 }
 
 .quad-cnt {
@@ -1028,13 +1083,20 @@ a {
 .cal-nav {
   width: 36px;
   height: 36px;
-  font-size: 22px;
-  line-height: 1;
   border: 1px solid var(--border);
   border-radius: var(--radius);
   background: var(--elevated);
   color: var(--text);
   cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.cal-nav svg {
+  width: 18px;
+  height: 18px;
+  display: block;
 }
 
 .cal-weekdays,
@@ -1226,10 +1288,6 @@ body.compact .gantt-label { font-size: 12px; }
   -webkit-user-select: none;
   -webkit-touch-callout: none;
   position: relative;
-  /* +, микрофон и замок — одного размера: маленький значок, не эмодзи-«лица» */
-  font-size: 18px;
-  line-height: 1;
-  font-weight: 700;
 }
 
 .sq-btn.recording {
@@ -1296,9 +1354,16 @@ body.compact .gantt-label { font-size: 12px; }
   border-radius: 50%;
   background: transparent;
   color: var(--hint);
-  font-size: 22px;
-  line-height: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
   cursor: pointer;
+}
+
+.sheet-edit .sheet-close svg {
+  width: 20px;
+  height: 20px;
+  display: block;
 }
 
 .sheet-edit .sheet-body {
