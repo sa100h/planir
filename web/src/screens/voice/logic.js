@@ -5,10 +5,13 @@
 // Отрисовка — `views.js`, связывание с API — `index.js`.
 
 /** Как часто спрашиваем состояние разбора. */
-export const POLL_INTERVAL_MS = 2_000;
+export const POLL_INTERVAL_MS = 800;
 
 /** Сколько раз спрашиваем, прежде чем сдаться (≈2 минуты). */
-export const POLL_ATTEMPTS = 60;
+export const POLL_ATTEMPTS = 150;
+
+/** Минимальная длительность этапа: состояния не мелькают быстрее этой. */
+export const MIN_STAGE_MS = 300;
 
 /** Сколько подряд ответов `unknown` считаем «задачи разбора нет». */
 export const UNKNOWN_ATTEMPTS = 5;
@@ -210,15 +213,81 @@ export function isNearLimit(seconds, warningAtSecs) {
   return seconds >= warningAtSecs;
 }
 
-/** Текст хода разбора: «Загружаю запись (…)…» / «Распознаю запись…». */
-export function progressText(phase, { size = 0, jobStatus = null } = {}) {
-  if (phase === 'uploading') {
-    return `Загружаю запись (${Math.round(size / 1024)} КБ)…`;
+/**
+ * Машина состояний этапов разбора голосового (ТЗ 0.3.0-7, пункт 5).
+ *
+ * Состояния: `idle → recording → uploading → recognizing → parsing → done`,
+ * с откатом в `failed → retry → uploading`. Переход зафиксирован таблицей,
+ * не строками в коде: тест обходит все переходы и проверяет запрещённые.
+ *
+ * События:
+ *  - `start` — начать запись;
+ *  - `send` — остановить запись и начать загрузку;
+ *  - `upload-ok` — сервер принял загрузку (задание создано);
+ *  - `transcript` — появились поля с транскриптом (разбор идёт);
+ *  - `done` — разбор завершён (подтверждение доступно);
+ *  - `error` — ошибка (upload либо polling);
+ *  - `retry` — повторить разбор;
+ *  - `cancel` — отменить запись.
+ */
+export const STAGE_TRANSITIONS = {
+  'idle:start': 'recording',
+  'recording:send': 'uploading',
+  'recording:cancel': 'idle',
+  'uploading:upload-ok': 'recognizing',
+  'uploading:error': 'failed',
+  'recognizing:transcript': 'parsing',
+  'recognizing:done': 'parsing', // hold ≥ MIN_STAGE_MS перед подтверждением
+  'parsing:done': 'done',
+  'recognizing:error': 'failed',
+  'parsing:error': 'failed',
+  'recognizing:timeout': 'failed',
+  'parsing:timeout': 'failed',
+  'failed:retry': 'uploading',
+};
+
+/** Обрабатываемые фазы (экран «Разбор», спиннер и таймер). */
+export const PROCESSING_STAGES = ['uploading', 'recognizing', 'parsing'];
+
+/** Следующее состояние по событию; null — переход запрещён. */
+export function nextStage(current, event) {
+  return STAGE_TRANSITIONS[`${current}:${event}`] ?? null;
+}
+
+/** Экран «Голос» не может переключиться раньше, чем за MIN_STAGE_MS. */
+export function stageHoldMs(now, stageSince, minMs = MIN_STAGE_MS) {
+  const elapsed = Math.max(0, now - stageSince);
+  return Math.max(0, minMs - elapsed);
+}
+
+/** Текст этапа для экрана прогресса. */
+export function stageText(phase, { size = 0 } = {}) {
+  switch (phase) {
+    case 'recording':
+      return 'Записываю…';
+    case 'uploading':
+      return `Отправляю запись (${Math.round(size / 1024)} КБ)…`;
+    case 'recognizing':
+      return 'Распознаю речь…';
+    case 'parsing':
+      return 'Разбираю задачу…';
+    default:
+      return 'Обрабатываю…';
   }
-  if (phase === 'processing') {
-    return jobStatus === 'running' ? 'Распознаю запись…' : 'Разбор в очереди…';
+}
+
+/**
+ * Этап по ответу опроса. Транскрипт появляется в `fields` — это и есть
+ * «распознаю речь» → «разбираю задачу».
+ */
+export function stageForPayload({ status = 'unknown', transcript = null } = {}) {
+  if (status === 'done') {
+    return 'parsing'; // холд ≥ MIN_STAGE_MS перед подтверждением
   }
-  return 'Обрабатываю…';
+  if (transcript) {
+    return 'parsing';
+  }
+  return 'recognizing';
 }
 
 /** Подпись счётчика оставшихся попыток правки. */

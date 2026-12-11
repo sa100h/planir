@@ -14,7 +14,7 @@ import {
   confirmRows,
   idleHint,
   isNearLimit,
-  progressText,
+  stageText,
 } from './logic.js';
 
 /** Экран для клиента без `MediaDevices`: разбор делает бот. */
@@ -100,17 +100,36 @@ export function recordingView(state, { onStop, onCancel }) {
   });
 }
 
-/** Загрузка/разбор: только тексты. */
+/**
+ * Этап загрузки/разбора: спиннер, текст этапа, таймер увёл и кнопки заблокированы.
+ * Текст таймера (`.processing-elapsed`) обновляется без перерисовки — см. index.js.
+ */
 export function progressView(state) {
+  const elapsed = state.elapsedSec ?? 0;
   return el('div', {
     className: 'screen',
+    attrs: { role: 'status', 'aria-busy': 'true' },
     children: [
       el('h2', { className: 'screen-title', text: 'Голосовая задача' }),
-      el('p', { className: 'state-hint', text: progressText(state.phase, state) }),
-      el('p', {
-        className: 'state-hint',
-        text: 'Можно не закрывать экран — обычно это занимает несколько секунд.',
+      el('div', {
+        className: 'spinner',
+        attrs: { role: 'img', 'aria-label': 'Обрабатываем', 'aria-hidden': 'true' },
       }),
+      el('p', {
+        className: 'state-hint processing-stage',
+        text: stageText(state.phase, state),
+      }),
+      el('p', {
+        className: 'state-hint processing-elapsed',
+        text: `Уже идёт ${elapsed} с…`,
+      }),
+      el('div', { className: 'actions', children: [
+        el('button', {
+          className: 'button',
+          text: 'Обрабатываю…',
+          attrs: { type: 'button', disabled: 'disabled' },
+        }),
+      ] }),
     ],
   });
 }
