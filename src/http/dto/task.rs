@@ -33,7 +33,7 @@ use crate::tasks::domain::{
     DEFAULT_PRIORITY, NewTask, PRIORITY_MAX, PRIORITY_MIN, TAGS_MAX_COUNT, Task, TaskClear,
     TaskPatch, TaskStatus,
 };
-use crate::tasks::repo::{MAX_LIST_LIMIT, TaskFilter, TaskSlice};
+use crate::tasks::repo::{MAX_LIST_LIMIT, TaskCounts, TaskFilter, TaskSlice};
 
 /// Размер страницы по умолчанию, если `limit` не передан.
 pub const DEFAULT_LIST_LIMIT: i64 = 50;
@@ -356,6 +356,43 @@ impl TaskListResponse {
             tasks: slice.tasks,
             cursor,
             has_more: slice.has_more,
+        }
+    }
+}
+
+/// Ответ `GET /api/v1/tasks/counts` — агрегат по всем задачам пользователя
+/// (0.3.0-2).
+///
+/// `all` = все задачи; `done` = выполненные; `p0..p3` = **невыполненные**
+/// задачи с приоритетом 0..=3. Инвариант: `p0 + p1 + p2 + p3 + done == all` —
+/// каждая задача либо выполнена, либо попадает в один из бакетов приоритетов.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TaskCountsResponse {
+    /// Все задачи пользователя (включая выполненные).
+    pub all: i64,
+    /// Выполненные.
+    pub done: i64,
+    /// Невыполненные с приоритетом 0.
+    pub p0: i64,
+    /// Невыполненные с приоритетом 1.
+    pub p1: i64,
+    /// Невыполненные с приоритетом 2.
+    pub p2: i64,
+    /// Невыполненные с приоритетом 3.
+    pub p3: i64,
+}
+
+impl TaskCountsResponse {
+    /// Собрать ответ по репозиторному агрегату.
+    pub fn new(counts: TaskCounts) -> Self {
+        Self {
+            all: counts.all,
+            done: counts.done,
+            p0: counts.p0,
+            p1: counts.p1,
+            p2: counts.p2,
+            p3: counts.p3,
         }
     }
 }
