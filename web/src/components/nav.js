@@ -54,6 +54,16 @@ export function createDock({ view = 'list', onMenu, onSelectView, onAdd } = {}) 
     on: { click: () => onAdd?.() },
   });
 
+  // Тонкая подпись под кнопкой «+» — состояние жеста (0.3.0-5). Пустое
+  // значение скрывается CSS (`.add-caption:empty { display: none }`),
+  // поэтому док не перерисовывается при каждой смене состояния.
+  const addCaption = el('span', {
+    className: 'add-caption',
+    text: '',
+    attrs: { 'aria-live': 'polite' },
+  });
+  const addCell = el('div', { className: 'add-cell', children: [addBtn, addCaption] });
+
   const seg = el('div', {
     className: 'view-seg',
     attrs: { role: 'tablist', 'aria-label': 'Представление списка' },
@@ -82,7 +92,7 @@ export function createDock({ view = 'list', onMenu, onSelectView, onAdd } = {}) 
   const root = el('nav', {
     className: 'bottom-dock',
     attrs: { 'aria-label': 'Нижний док' },
-    children: [menuBtn, seg, addBtn],
+    children: [menuBtn, seg, addCell],
   });
 
   return { root, refresh };
