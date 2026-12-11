@@ -90,6 +90,7 @@ jobs:
           set -euo pipefail
           docker build -t "${IMAGE_NAME}:${VERSION}" \
                        -t "${IMAGE_NAME}:${SHA_TAG}" \
+                       -t "${IMAGE_NAME}:latest" \
                        --file Dockerfile .
           docker image inspect "${IMAGE_NAME}:${VERSION}" \
             --format 'образ собран: {{.Id}}'
@@ -125,7 +126,7 @@ jobs:
           echo "${GITHUB_TOKEN}" | docker login "${REGISTRY}" \
             --username "${{ github.actor }}" --password-stdin
 
-      - name: Опубликовать образ (оба тега)
+      - name: Опубликовать образ (оба тега + latest для auto-update)
         env:
           VERSION: ${{ steps.meta.outputs.version }}
           SHA_TAG: ${{ steps.meta.outputs.sha_tag }}
@@ -133,6 +134,7 @@ jobs:
           set -euo pipefail
           docker push "${IMAGE_NAME}:${VERSION}"
           docker push "${IMAGE_NAME}:${SHA_TAG}"
+          docker push "${IMAGE_NAME}:latest"
 
       - name: Напечатать digest для deploy/prod/compose.yaml
         id: digest
