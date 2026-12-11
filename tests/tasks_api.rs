@@ -1932,7 +1932,12 @@ async fn patch_changes_each_field_separately() -> Result<(), Box<dyn Error>> {
 
     // Заголовок отдельно.
     let response = app
-        .call(Method::PATCH, &path, uid, Some(json!({ "title": "Новый заголовок" })))
+        .call(
+            Method::PATCH,
+            &path,
+            uid,
+            Some(json!({ "title": "Новый заголовок" })),
+        )
         .await?;
     assert_eq!(response.status(), StatusCode::OK);
     let body: Value = response.json().await?;
@@ -1962,7 +1967,11 @@ async fn patch_changes_each_field_separately() -> Result<(), Box<dyn Error>> {
         )
         .await?;
     let body: Value = response.json().await?;
-    assert_eq!(body["dueHasTime"], json!(true), "флаг времени обновлён: {body}");
+    assert_eq!(
+        body["dueHasTime"],
+        json!(true),
+        "флаг времени обновлён: {body}"
+    );
     assert_eq!(body["description"], "новая редакция");
 
     // Приоритет отдельно.
@@ -1990,7 +1999,12 @@ async fn patch_changes_each_field_separately() -> Result<(), Box<dyn Error>> {
     let before = body["updatedAt"].as_str().unwrap_or_default().to_owned();
     tokio::time::sleep(std::time::Duration::from_millis(5)).await;
     let response = app
-        .call(Method::PATCH, &path, uid, Some(json!({ "title": "Ещё раз" })))
+        .call(
+            Method::PATCH,
+            &path,
+            uid,
+            Some(json!({ "title": "Ещё раз" })),
+        )
         .await?;
     let body: Value = response.json().await?;
     assert_ne!(
@@ -2114,7 +2128,9 @@ async fn patch_rejects_short_title() -> Result<(), Box<dyn Error>> {
     let uid = unique_uid();
     app.consented_user(uid).await?;
 
-    let task = app.create(uid, "Достаточно длинный заголовок", json!({})).await?;
+    let task = app
+        .create(uid, "Достаточно длинный заголовок", json!({}))
+        .await?;
     let id = id_of(&task);
     let path = format!("/api/v1/tasks/{id}");
 
