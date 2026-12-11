@@ -4,7 +4,7 @@
 //! Ниже — 6 кнопок-фильтров без текста с счётчиком в правом верхнем углу
 //! (📋 все задачи — по умолчанию / 🔥 P0 / ⚡ P1 / ↑ P2 / ⏳ P3 / ✓ выполненные).
 //! Счётчики приходят с сервера (0.3.0-2) — агрегат по всем задачам пользователя. Список — цветные кнопки задач с датами; выполнение — серые
-//! с зачёркиванием. Тап по задаче открывает карточку `task-card.js`.
+//! с зачёркиванием. Тап по задаче открывает bottom-sheet редактирования `task-edit.js`.
 //!
 //! Разделение (карта t_5c4354b1): решения — `logic.js`, шаги потока — `flow.js`,
 //! разметка — ниже; здесь связывание. Поиск работает только на клиенте (`filterTasks`),
@@ -15,8 +15,8 @@ import { el, mount } from '../../components/dom.js';
 import { createFilterBar, toBarCounts } from '../../components/filters.js';
 import { emptyBlock, errorBlock, loadingBlock } from '../../components/states.js';
 import { createTaskItem } from '../../components/task-item.js';
+import { createTaskEditSheet, draftFromTask } from '../../components/task-edit.js';
 import { matrixView } from './matrix-view.js';
-import { createTaskCard } from './task-card.js';
 import { ganttView } from './gantt-view.js';
 import { calendarView } from './calendar-view.js';
 import {
@@ -29,7 +29,7 @@ import {
   toLocalDay,
   visibleTasks,
 } from './logic.js';
-import { changeSelectedStatus, loadPage, removeSelectedTask } from './flow.js';
+import { editSelectedTask, loadPage, removeSelectedTask, setSelectedStatus } from './flow.js';
 
 /** Допустимые представления экрана «Задачи» — единый источник правды (переключатель в tma.js/nav.js ссылается на этот список). */
 export const VIEW_IDS = ['list', 'gantt', 'cal', 'matrix'];
@@ -135,18 +135,6 @@ export function listView(state, { onOpen, onMore, onRetry, onSelectDay, onMonthC
   return el('div', { children: [body, el('div', { className: 'list-tail', children: tail })] });
 }
 
-/** Карточка выбранной задачи. */
-export function cardView(state, { onBack, onStatus, onDelete }) {
-  return createTaskCard({
-    task: state.selected,
-    onBack,
-    onStatus,
-    onDelete,
-    busy: state.busy,
-    error: state.cardError,
-  });
-}
-
 function focusSearchInput(container) {
   // Stub-DOM в испытаниях не предоставляет focus — реальный DOM делает фокус.
   const input = container.querySelector?.('input.search-input');
@@ -182,18 +170,15 @@ export function createBacklogScreen({ client, container, view = 'list', now = ()
   const handlers = {
     onOpen: (opened) => {
       state.selected = opened;
+      state.editDraft = draftFromTask(opened);
       state.cardError = null;
+      state.fieldErrors = {};
       render();
     },
     onMore: () => loadPage(ctx, { reset: false }),
     onRetry: () => loadPage(ctx, { reset: true }),
     onRefresh: () => loadPage(ctx, { reset: true }),
-    onBack: () => {
-      state.selected = null;
-      state.cardError = null;
-      render();
-    },
-    onStatus: (status) => changeSelectedStatus(ctx, status),
+    onStatus: (status) => setSelectedStatus(ctx, status),
     onDelete: () => removeSelectedTask(ctx),
     onSearchToggle: () => {
       state.searchOpen = !state.searchOpen;
@@ -247,12 +232,29 @@ export function createBacklogScreen({ client, container, view = 'list', now = ()
   function render() {
     if (state.selected) {
       listEl = null;
+      const sheet = createTaskEditSheet({
+        task: state.selected,
+        draft: state.editDraft ?? draftFromTask(state.selected),
+        saving: state.busy,
+        errorMessage: state.cardError,
+        fieldErrors: state.fieldErrors ?? {},
+        onClose: () => {
+          state.selected = null;
+          state.editDraft = null;
+          state.cardError = null;
+          state.fieldErrors = {};
+          render();
+        },
+        onSave: (draft) => editSelectedTask(ctx, draft),
+        onStatus: (status) => setSelectedStatus(ctx, status),
+        onDelete: () => removeSelectedTask(ctx),
+        onDraftChange: (draft) => {
+          state.editDraft = draft;
+        },
+      });
       mount(
         container,
-        el('div', {
-          className: 'screen',
-          children: [headerView(state, handlers), cardView(state, handlers)],
-        }),
+        el('div', { className: 'screen', children: [sheet] }),
       );
       return;
     }
