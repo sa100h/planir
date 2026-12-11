@@ -1,8 +1,9 @@
 //! Экран «Задачи» (backlog) Mini App — P7-T2 + R3.
 //!
-//! Шапка: «Планир» слева, кнопка 🔍 справа; по тапу раскрывается строка поиска.
+//! Шапка: «Планир» слева, кнопка поиска справа (SVG 24×24 из icons.js, 0.3.0-6);
+//! по тапу раскрывается строка поиска.
 //! Ниже — 6 кнопок-фильтров без текста с счётчиком в правом верхнем углу
-//! (📋 все задачи — по умолчанию / 🔥 P0 / ⚡ P1 / ↑ P2 / ⏳ P3 / ✓ выполненные).
+//! (слайды: список все / пламя P0 / молния P1 / стрелка вверх P2 / часы P3 / галочка).
 //! Счётчики приходят с сервера (0.3.0-2) — агрегат по всем задачам пользователя. Список — цветные кнопки задач с датами; выполнение — серые
 //! с зачёркиванием. Тап по задаче открывает bottom-sheet редактирования `task-edit.js`.
 //!
@@ -12,6 +13,7 @@
 //! только список, инпут сохраняет фокус.
 
 import { el, mount } from '../../components/dom.js';
+import { renderIcon } from '../../components/icons.js';
 import { createFilterBar, toBarCounts } from '../../components/filters.js';
 import { emptyBlock, errorBlock, loadingBlock } from '../../components/states.js';
 import { createTaskItem } from '../../components/task-item.js';
@@ -69,13 +71,13 @@ export function headerView(state, { onSearchToggle, onSearchInput }) {
           el('h2', { className: 'screen-title', text: 'Планир' }),
           el('button', {
             className: 'icon-search-btn',
-            text: '🔍',
             attrs: {
               type: 'button',
               'aria-label': state.searchOpen ? 'Скрыть поиск' : 'Поиск',
               'aria-expanded': state.searchOpen ? 'true' : 'false',
             },
             on: { click: onSearchToggle },
+            children: [renderIcon('search')],
           }),
         ],
       }),

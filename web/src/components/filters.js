@@ -1,21 +1,23 @@
 //! Шапка + панель фильтров-иконок (R3, ТЗ §2 и §3.2).
 //!
 //! Шапка: заголовок «Планир» слева, кнопка «🔍» справа; по тапу раскрывается
-//! строка поиска. Ниже — 6 кнопок-фильтров без текста с счётчиком в правом
-//! верхнем углу: 📋 все (по умолчанию), 🔥 P0, ⚡ P1, зелёная стрелка вверх ↑
-//! (P2), ⏳ P3, ✓ выполненные. Счётчики приходят с сервера (0.3.0-2) —
-//! агрегат по всем задачам; перерасчёт на клиенте убран.
+//! строка поиска (кнопка — SVG 24×24 из icons.js, 0.3.0-6). Ниже — 6 кнопок-
+//! фильтров без текста с счётчиком в правом верхнем углу: список все (по
+//! умолчанию), пламя P0, молния P1, зелёная стрелка вверх P2, песочные часы
+//! P3, галочка выполненные. Счётчики приходят с сервера (0.3.0-2) — агрегат
+//! по всем задачам; перерасчёт на клиенте убран.
 
 import { el } from './dom.js';
+import { renderIcon } from './icons.js';
 
-/** Определения 6 фильтров-иконок в порядке отображения. */
+/** Определения 6 фильтров-иконок в порядке отображения (иконки — SVG из icons.js). */
 export const FILTERS = [
-  { id: 'all', icon: '📋', label: 'Все задачи' },
-  { id: '0', icon: '🔥', label: 'P0 · Срочно' },
-  { id: '1', icon: '⚡', label: 'P1 · Обычно' },
-  { id: '2', icon: '↑', label: 'P2 · Позже', green: true },
-  { id: '3', icon: '⏳', label: 'P3 · Низкий' },
-  { id: 'done', icon: '✓', label: 'Выполненные' },
+  { id: 'all', icon: 'list', label: 'Все задачи' },
+  { id: '0', icon: 'flame', label: 'P0 · Срочно' },
+  { id: '1', icon: 'bolt', label: 'P1 · Обычно' },
+  { id: '2', icon: 'arrow-up', label: 'P2 · Позже', green: true },
+  { id: '3', icon: 'hourglass', label: 'P3 · Низкий' },
+  { id: 'done', icon: 'check', label: 'Выполненные' },
 ];
 
 /** Значения фильтров по умолчанию — 📋 «невыполненные». */
@@ -120,7 +122,7 @@ export function createFilterBar({ value, onChange, counts = null }) {
   const resolved = counts ?? { all: 0, done: 0, '0': 0, '1': 0, '2': 0, '3': 0 };
   const buttons = FILTERS.map((def) => {
     const counter = el('span', { className: 'b', text: String(resolved[def.id] ?? 0) });
-    const icon = el('span', { className: 'i', text: def.icon });
+    const icon = el('span', { className: 'i', children: [renderIcon(def.icon)] });
     const btn = el('button', {
       className: `chip-ico${def.green ? ' chip-ico-green' : ''}${value.filter === def.id ? ' active' : ''}`,
       attrs: {
