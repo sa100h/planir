@@ -20,6 +20,60 @@ import {
   ICON_LOCK,
 } from '../src/components/add-gesture.js';
 
+// --- Минимальная модель DOM (как в components.test.js): renderIcon собирает
+// --- SVG через el()/createElementNS, нужен глобальный document.
+class TestNode {
+  constructor(tag) {
+    this.tag = tag;
+    this.className = '';
+    this.attributes = new Map();
+    this.childNodes = [];
+    this._text = null;
+  }
+  get firstChild() {
+    return this.childNodes[0] ?? null;
+  }
+  append(...nodes) {
+    for (const node of nodes) {
+      if (node) this.childNodes.push(node);
+    }
+    return this;
+  }
+  removeChild(child) {
+    const i = this.childNodes.indexOf(child);
+    if (i !== -1) this.childNodes.splice(i, 1);
+    return child;
+  }
+  setAttribute(name, value) {
+    this.attributes.set(name, String(value));
+  }
+  getAttribute(name) {
+    return this.attributes.get(name);
+  }
+  addEventListener() {}
+  removeEventListener() {}
+  set textContent(v) {
+    this._text = String(v);
+    this.childNodes = [];
+  }
+  get textContent() {
+    let out = this._text ?? '';
+    for (const child of this.childNodes) out += child.textContent;
+    return out;
+  }
+}
+
+globalThis.document ??= { createElement: (tag) => new TestNode(tag) };
+
+/** Элемент кнопки + иконка внутри: { btn, svg(id) } */
+function assertSvgIcon(btn, expectedId) {
+  const svg = (btn._children ?? []).find((n) => n && n.tag === 'svg');
+  assert.ok(svg, 'кнопка должна содержать SVG-иконку');
+  assert.equal(svg.getAttribute('viewBox'), '0 0 24 24');
+  assert.equal(svg.getAttribute('data-icon'), expectedId);
+  return svg;
+}
+
 const X0 = 200;
 const Y0 = 300;
 
@@ -27,9 +81,9 @@ test('константы ТЗ: 500 мс удержание, 36 px свайп, з
   assert.equal(HOLD_MS, 500);
   assert.equal(LOCK_DELTA_Y, 36);
   assert.equal(CANCEL_DELTA_X, 36);
-  assert.equal(ICON_PLUS, '+');
-  assert.equal(ICON_MIC, '🎙');
-  assert.equal(ICON_LOCK, '🔒');
+  assert.equal(ICON_PLUS, 'plus');
+  assert.equal(ICON_MIC, 'mic');
+  assert.equal(ICON_LOCK, 'lock');
 });
 
 test('тап (< 500 мс): down → up в holding, возвращаемся в idle', () => {
@@ -290,7 +344,7 @@ function fakeButton() {
   const btn = {
     classList: fakeClassList(),
     style: {},
-    textContent: '+',
+    textContent: '',
     parentElement: cell,
     setPointerCapture() {},
     addEventListener(t, h) {
@@ -299,6 +353,11 @@ function fakeButton() {
     removeEventListener(t, h) {
       listeners[t] = (listeners[t] ?? []).filter((x) => x !== h);
     },
+    replaceChildren(...nodes) {
+      btn._children = nodes;
+      btn.textContent = '';
+    },
+    _children: [],
     _listeners: listeners,
     _caption: caption,
   };
@@ -398,14 +457,14 @@ test('свайп влево: запись отменена — ничего не
       await flush();
 
       assert.equal(fake.state.getUserMediaCalls, 1, 'микрофон должен открыться');
-      assert.equal(btn.textContent, ICON_MIC);
+      assertSvgIcon(btn, ICON_MIC);
       assert.equal(btn._caption.textContent, 'Запись…');
 
       // Свайп влево 40 px — отмена.
       emit(btn, 'pointermove', { clientX: X0 - 40, clientY: Y0 });
       await flush();
 
-      assert.equal(btn.textContent, ICON_PLUS);
+      assertSvgIcon(btn, ICON_PLUS);
       assert.equal(btn._caption.textContent, '');
       assert.deepEqual(sent, [], 'файл НЕ отправляется');
       assert.deepEqual(unsupported, []);
@@ -423,7 +482,7 @@ test('свайп влево: запись отменена — ничего не
   }
 });
 
-test('фиксация свайпом вверх: 🔒; палец отпускается — запись остаётся; повторное нажатие отправляет файл', async () => {
+test('фиксация свайпом вверх: замок; палец отпускается — запись остаётся; повторное нажатие отправляет файл', async () => {
   const fake = installFakeMedia();
   try {
     const btn = fakeButton();
@@ -442,7 +501,7 @@ test('фиксация свайпом вверх: 🔒; палец отпуск�
       // Свайп вверх 40 px — фиксация.
       emit(btn, 'pointermove', { clientX: X0, clientY: Y0 - 40 });
       await flush();
-      assert.equal(btn.textContent, ICON_LOCK);
+      assertSvgIcon(btn, ICON_LOCK);
       assert.equal(btn._caption.textContent, 'Зафиксировано');
 
       // Подъём пальца — запись остаётся (ничего не отправляется).
@@ -454,7 +513,7 @@ test('фиксация свайпом вверх: 🔒; палец отпуск�
       emit(btn, 'pointerdown', { clientX: X0, clientY: Y0 - 60 });
       await flush();
       assert.equal(sent.length, 1, 'зафиксированная запись отправляется при остановке');
-      assert.equal(btn.textContent, ICON_PLUS);
+      assertSvgIcon(btn, ICON_PLUS);
     } finally {
       mock.timers.reset();
     }
@@ -552,7 +611,7 @@ test('свайп влево во время pending start: рекордер и �
       // Свайп влево, пока getUserMedia ещё не разрешился.
       emit(btn, 'pointermove', { clientX: X0 - 40, clientY: Y0 });
       await flush();
-      assert.equal(btn.textContent, ICON_PLUS, 'кнопка вернулась к «+» сразу');
+      assertSvgIcon(btn, ICON_PLUS);
       assert.equal(btn._caption.textContent, '');
 
       // Микрофон наконец открылся — пульс создаётся и тут же гасится.
@@ -560,7 +619,7 @@ test('свайп влево во время pending start: рекордер и �
       await flush();
       await flush();
 
-      assert.equal(btn.textContent, ICON_PLUS, 'иконка остаётся «+»');
+      assertSvgIcon(btn, ICON_PLUS);
       assert.deepEqual(sent, [], 'файл не отправляется');
       assert.equal(state.cancelRafCalls, 1, 'RAF-пульса должен быть отменён');
     } finally {

@@ -118,10 +118,10 @@ export function visibleTasks(state) {
  * приоритетам P0..P3. Порядок и подписи — эталон `007-final-hybrid`.
  */
 export const MATRIX_QUADRANTS = [
-  { id: '0', icon: '🔥', title: 'Срочно + Важно' },
-  { id: '1', icon: '⚡', title: 'Важно, не срочно' },
-  { id: '2', icon: '↑', title: 'Срочно, менее' },
-  { id: '3', icon: '⏳', title: 'Позже / Делег.' },
+  { id: '0', icon: 'flame', title: 'Срочно + Важно' },
+  { id: '1', icon: 'bolt', title: 'Важно, не срочно' },
+  { id: '2', icon: 'arrow-up', title: 'Срочно, менее' },
+  { id: '3', icon: 'hourglass', title: 'Позже / Делег.' },
 ];
 
 /**

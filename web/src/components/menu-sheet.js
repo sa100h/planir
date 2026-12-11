@@ -10,6 +10,7 @@
 //! знают (оболочка — через tma.js, который и вызывает эти колбэки).
 
 import { el } from './dom.js';
+import { renderIcon } from './icons.js';
 
 /** Три варианта вида/темы. Порядок — эталон R2 §4 (seg-3). */
 export const THEMES = [
@@ -74,7 +75,7 @@ export function createMenuSheet({ theme = 'dark', onTheme, onProfile, onEmail, o
               el('div', { className: 'pop-sub', text: 'Напоминания · уведомления · 152-ФЗ' }),
             ],
           }),
-          el('span', { text: '›' }),
+          el('span', { className: 'pop-chevron', children: [renderIcon('chevron-right')] }),
         ],
       }),
       el('button', {
@@ -88,7 +89,7 @@ export function createMenuSheet({ theme = 'dark', onTheme, onProfile, onEmail, o
               el('div', { className: 'pop-sub', text: 'iCloud CalDAV · дайджест в 09:00' }),
             ],
           }),
-          el('span', { text: '›' }),
+          el('span', { className: 'pop-chevron', children: [renderIcon('chevron-right')] }),
         ],
       }),
     ],
