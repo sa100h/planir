@@ -28,7 +28,7 @@ Security (2 ok + 1 skip): «Секреты и ПДн», «Скан образа 
 Итог: 8 джоб, 7 выполнено ok, 1 skipped по политике репо, 0 fail.
 
 ## Критерий «Node.js 20 is deprecated» — ПРОВЕРЕНО В ЛОГЕ
-Скачан архив логов джоб (`GET /repos/sa100h/planner/actions/runs/<id>/logs`, zip, 96 файлов,
+Скачан архив логов джоб (`GET /repos/sa100h/planir/actions/runs/<id>/logs`, zip, 96 файлов,
 ~1.5M символов) и поиск по нему:
 - точная строка `Node.js 20 is deprecated` — **отсутствует**;
 - `Node.js 20` / `20 is deprecated` / runner-notice «… 20 is deprecated, use …» — **везде absent**;

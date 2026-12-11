@@ -1,7 +1,7 @@
 # t_0c93cb3a — Релиз 0.3.1
 
 Версия: 0.3.1 (0.2.1 → 0.3.1). Тег v0.3.1 на коммите c00df9f.
-URL релиза: https://github.com/sa100h/planner/releases/tag/v0.3.1
+URL релиза: https://github.com/sa100h/planir/releases/tag/v0.3.1
 
 ## Шаг 0 · Чистка диска и веток
 - `df -h /` до: 77G total / 63G used / **15G avail**
@@ -39,12 +39,12 @@ URL релиза: https://github.com/sa100h/planner/releases/tag/v0.3.1
   Стенд/k6/restore — skipped (ожидаемо на push run). ВЕРДИКТ: ЗЕЛЕНО.
 
 ## Шаг 7 · артефакты
-- `podman pull -q ghcr.io/sa100h/planner:0.3.1` (на prod-host) → ок.
-- digest (RepoDigests): `ghcr.io/sa100h/planner@sha256:418283abfd146a2afab3e70ef0b751342c259e8799cff4c9065fcfccb13cf8d7`
-- `podman run --rm ghcr.io/sa100h/planner:0.3.1 --version` → `plannir 0.3.1`
+- `podman pull -q ghcr.io/sa100h/planir:0.3.1` (на prod-host) → ок.
+- digest (RepoDigests): `ghcr.io/sa100h/planir@sha256:418283abfd146a2afab3e70ef0b751342c259e8799cff4c9065fcfccb13cf8d7`
+- `podman run --rm ghcr.io/sa100h/planir:0.3.1 --version` → `plannir 0.3.1`
 - GitHub release v0.3.1 (не draft, не prerelease):
   `plannir-0.3.1-linux-x86_64.tar.gz` — 23 526 240 байт (~22.4 МБ), SHA256SUMS — 102 байт.
-- URL: https://github.com/sa100h/planner/releases/tag/v0.3.1
+- URL: https://github.com/sa100h/planir/releases/tag/v0.3.1
 
 ## Ограничения / незакрытые
 - `seed --version` не поддерживается (ожидаемо: seed — CLI-уйти-на-пол, только `--help`).

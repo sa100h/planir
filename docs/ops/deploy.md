@@ -58,7 +58,7 @@ Alertmanager **не раскрывает переменные окружения
 Оператор подставляет его в `deploy/prod/compose.yaml`:
 
 ```
-image: ghcr.io/sa100h/planner@sha256:<digest из GITHUB_STEP_SUMMARY>
+image: ghcr.io/sa100h/planir@sha256:<digest из GITHUB_STEP_SUMMARY>
 ```
 
 В `deploy/prod/compose.yaml` стоят заглушки `@sha256:PLACEHOLDER_DIGEST_*`
@@ -70,7 +70,7 @@ image: ghcr.io/sa100h/planner@sha256:<digest из GITHUB_STEP_SUMMARY>
 podman pull postgres:18@sha256:<sha>   # или конкретный тег → inspect --format '{{.Digest}}'
 ```
 
-**На прод-хосте:** `podman pull ghcr.io/sa100h/planner@sha256:<digest>`
+**На прод-хосте:** `podman pull ghcr.io/sa100h/planir@sha256:<digest>`
 — образ скачивается по digest, не по тегу.
 
 ## 4. Деплой по тегу: забор образа на прод-хост и откат
@@ -83,7 +83,7 @@ podman pull postgres:18@sha256:<sha>   # или конкретный тег → 
    `migrate`/`app`/`jobs`).
 3. На прод-хосте забрать образ **по digest**:
    ```bash
-   podman pull ghcr.io/sa100h/planner@sha256:<digest>
+   podman pull ghcr.io/sa100h/planir@sha256:<digest>
    ```
    Digest — не тег: даже если кто-то переиспользует тег, образ не изменится.
 4. Применить миграции **до** старта новой версии — отдельным сервисом:
@@ -156,7 +156,7 @@ podman exec prod_alertmanager_1 amtool alert query \
 
 ```bash
 # 1. взять digest прошлой версии (он зафиксирован в истории compose.yaml)
-git -C <репозиторий> log -p -1 -- deploy/prod/compose.yaml | grep -m1 'image: ghcr.io/sa100h/planner'
+git -C <репозиторий> log -p -1 -- deploy/prod/compose.yaml | grep -m1 'image: ghcr.io/sa100h/planir'
 # 2. подставить прошлый digest в deploy/prod/compose.yaml
 # 3. пересоздать сервисы приложения (БД и тома не трогаем)
 podman-compose -f deploy/prod/compose.yaml up -d --force-recreate app jobs
