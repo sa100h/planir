@@ -15,7 +15,7 @@
 
 ```bash
 # 1. Стенд: БД, Redis и сервер (пример для локального прогона)
-export DATABASE_URL='postgres:///planner_load?host=/var/run/postgresql&user=planner'
+export DATABASE_URL='postgres:///planner_load?host=/var/run/postgresql&user=$USER'
 export REDIS_URL='redis://127.0.0.1:6379/3'        # своя база Redis, чтобы не мешать гейту
 export BIND_ADDR=127.0.0.1:18080                   # 8080 на хосте занят SearXNG
 export TELEGRAM_BOT_TOKEN='123456:TEST-FIXTURE-TOKEN'   # фикстура, не секрет

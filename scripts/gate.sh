@@ -21,7 +21,7 @@ set -uo pipefail
 
 cd "$(dirname "$0")/.." || exit 2
 
-export DATABASE_URL="${DATABASE_URL:-postgres:///planner?host=/var/run/postgresql&user=planner}"
+export DATABASE_URL="${DATABASE_URL:-postgres:///planner?host=/var/run/postgresql&user=$(id -un)}"
 export REDIS_URL="${REDIS_URL:-redis://127.0.0.1:6379}"
 
 # Каталог сборки — общий с основным чекаутом.
