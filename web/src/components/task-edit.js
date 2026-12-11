@@ -227,7 +227,7 @@ export function createTaskEditSheet({
 
   const errorBlockEl = errorMessage
     ? errorBlock({ userMessage: errorMessage }, { title: 'Не удалось сохранить' })
-    : positionErrors(fieldErrors);
+    : null;
 
   const sheet = el('div', {
     className: 'sheet sheet-edit',
@@ -362,14 +362,3 @@ function noTimeCheckboxWrapper(checkbox) {
   });
 }
 
-function positionErrors(fieldErrors) {
-  const entries = Object.entries(fieldErrors ?? {});
-  if (entries.length === 0) return null;
-  return el('div', {
-    className: 'sheet-field-error-block',
-    attrs: { role: 'alert' },
-    children: entries.map(([name, message]) =>
-      el('p', { className: 'sheet-field-error', text: `${name}: ${message}` }),
-    ),
-  });
-}
