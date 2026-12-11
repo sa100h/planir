@@ -471,7 +471,7 @@ pub async fn update_with_clear(
          title = COALESCE($3, title), \
          description = CASE WHEN $4 THEN NULL ELSE COALESCE($5, description) END, \
          due_at = CASE WHEN $6 THEN NULL ELSE COALESCE($7, due_at) END, \
-         due_has_time = CASE WHEN $6 THEN false ELSE due_has_time END, \
+         due_has_time = CASE WHEN $6 THEN false WHEN $15 IS NOT NULL THEN $15 ELSE due_has_time END, \
          start_at = CASE WHEN $14 THEN NULL ELSE COALESCE($10, start_at) END, \
          remind_at = CASE WHEN $6 THEN NULL ELSE COALESCE($8, remind_at) END, \
          priority = COALESCE($9, priority), \
@@ -496,6 +496,7 @@ pub async fn update_with_clear(
     .bind(patch.status.map(TaskStatus::as_str))
     .bind(current.status.as_str())
     .bind(clear.start_at)
+    .bind(patch.due_has_time)
     .fetch_optional(pool)
     .await?;
 

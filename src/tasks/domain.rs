@@ -292,6 +292,9 @@ pub struct TaskPatch {
     /// Новый срок.
     #[serde(default)]
     pub due_at: Option<DateTime<Utc>>,
+    /// Есть ли в сроке время. `None` — не менять; `Some(bool)` — установить флаг.
+    #[serde(default)]
+    pub due_has_time: Option<bool>,
     /// Новый старт.
     #[serde(default)]
     pub start_at: Option<DateTime<Utc>>,
@@ -314,6 +317,7 @@ impl TaskPatch {
         self.title.is_none()
             && self.description.is_none()
             && self.due_at.is_none()
+            && self.due_has_time.is_none()
             && self.start_at.is_none()
             && self.remind_at.is_none()
             && self.priority.is_none()
