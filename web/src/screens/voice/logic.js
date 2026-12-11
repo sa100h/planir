@@ -191,6 +191,8 @@ export function initialState() {
     seconds: 0,
     size: 0,
     jobId: null,
+    elapsedSec: 0,
+    processingStartedAt: null,
     jobStatus: null,
     pendingId: null,
     fields: null,
@@ -237,7 +239,7 @@ export const STAGE_TRANSITIONS = {
   'uploading:upload-ok': 'recognizing',
   'uploading:error': 'failed',
   'recognizing:transcript': 'parsing',
-  'recognizing:done': 'parsing', // hold ≥ MIN_STAGE_MS перед подтверждением
+  'recognizing:done': 'done',
   'parsing:done': 'done',
   'recognizing:error': 'failed',
   'parsing:error': 'failed',
