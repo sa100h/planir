@@ -4,6 +4,7 @@
 // Конструктор в `index.js` только связывает их с состоянием и разметкой.
 
 import { confirmAction } from '../../components/confirm.js';
+import { checkEditDraft } from '../../components/task-edit.js';
 import { applyLoadError, applyPage, pageQuery } from './logic.js';
 
 /**
@@ -50,8 +51,34 @@ export async function loadPage(ctx, { reset }) {
   }
 }
 
-/** Сменить статус выбранной задачи и перечитать список. */
-export async function changeSelectedStatus(ctx, status) {
+/**
+ * Оптимистически применить частичное обновление к списку.
+ * Возвращает функцию отката, если запрос упал.
+ */
+function optimisticUpdate(state, taskId, patch) {
+  const index = state.tasks.findIndex((item) => item.id === taskId);
+  const original = index >= 0 ? state.tasks[index] : null;
+  if (original) {
+    const optimistic = { ...original, ...patch };
+    state.tasks[index] = optimistic;
+  }
+  // Собственно выбранная задача — тоже.
+  if (state.selected && state.selected.id === taskId) {
+    state.selected = { ...state.selected, ...patch };
+  }
+  const rollback = () => {
+    if (original) {
+      state.tasks[index] = original;
+    }
+    if (state.selected && state.selected.id === taskId) {
+      state.selected = original;
+    }
+  };
+  return rollback;
+}
+
+/** Сменить статус выбранной задачи: оптимистично, без перезагрузки. */
+export async function setSelectedStatus(ctx, status) {
   const { client, state, render } = ctx;
   const task = state.selected;
   if (!task || state.busy) {
@@ -59,12 +86,59 @@ export async function changeSelectedStatus(ctx, status) {
   }
   state.busy = true;
   state.cardError = null;
+  state.fieldErrors = {};
+  const rollback = optimisticUpdate(state, task.id, { status });
   render();
   try {
-    state.selected = await client.patch(`/tasks/${task.id}/status`, { status });
-    await loadPage(ctx, { reset: true });
+    const saved = await client.patch(`/tasks/${task.id}/status`, { status });
+    Object.assign(state.tasks[state.tasks.findIndex((item) => item.id === task.id)], saved);
+    state.selected = saved;
   } catch (error) {
-    state.cardError = error;
+    rollback();
+    state.cardError = error?.userMessage ?? error?.message ?? String(error);
+  } finally {
+    state.busy = false;
+    render();
+  }
+}
+
+/** Сохранить изменения задачи (PATCH): оптимистично, с откатом при ошибке. */
+export async function editSelectedTask(ctx, draft) {
+  const { client, state, render } = ctx;
+  const task = state.selected;
+  if (!task || state.busy) {
+    return;
+  }
+  const { valid, errors, payload } = checkEditDraft(draft);
+  if (!valid) {
+    state.fieldErrors = errors;
+    state.cardError = null;
+    render();
+    return;
+  }
+  state.busy = true;
+  state.cardError = null;
+  state.fieldErrors = {};
+  const optimisticPatch = {};
+  if (payload.title !== task.title) optimisticPatch.title = payload.title;
+  if (payload.description !== task.description) optimisticPatch.description = payload.description;
+  if (payload.dueAt !== (task.dueAt ?? null)) optimisticPatch.dueAt = payload.dueAt;
+  if (payload.dueHasTime !== undefined) optimisticPatch.dueHasTime = payload.dueHasTime;
+  if (payload.startAt !== (task.startAt ?? null)) optimisticPatch.startAt = payload.startAt;
+  if (payload.priority !== task.priority) optimisticPatch.priority = payload.priority;
+  const rollback = optimisticUpdate(state, task.id, optimisticPatch);
+  render();
+  try {
+    const saved = await client.patch(`/tasks/${task.id}`, payload);
+    const index = state.tasks.findIndex((item) => item.id === task.id);
+    if (index >= 0) {
+      state.tasks[index] = saved;
+    }
+    state.selected = null;
+    state.editDraft = null;
+  } catch (error) {
+    rollback();
+    state.cardError = error?.userMessage ?? error?.message ?? String(error);
   } finally {
     state.busy = false;
     render();
@@ -88,13 +162,21 @@ export async function removeSelectedTask(ctx) {
   }
   state.busy = true;
   state.cardError = null;
+  state.fieldErrors = {};
+  const index = state.tasks.findIndex((item) => item.id === task.id);
+  const original = index >= 0 ? state.tasks[index] : task;
+  const originalSelected = state.selected;
+  state.tasks.splice(index >= 0 ? index : 0, 1);
+  state.selected = null;
+  state.editDraft = null;
   render();
   try {
     await client.del(`/tasks/${task.id}`);
-    state.selected = null;
-    await loadPage(ctx, { reset: true });
   } catch (error) {
-    state.cardError = error;
+    state.tasks.splice(index >= 0 ? index : 0, 0, original);
+    state.selected = originalSelected;
+    state.editDraft = null;
+    state.cardError = error?.userMessage ?? error?.message ?? String(error);
   } finally {
     state.busy = false;
     render();
