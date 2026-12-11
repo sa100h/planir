@@ -338,13 +338,21 @@ function installFakeMedia() {
     constructor() {
       this.state = 'inactive';
       this.mimeType = 'audio/webm';
+      this._listeners = {};
     }
-    addEventListener() {}
+    addEventListener(type, handler) {
+      (this._listeners[type] ??= []).push(handler);
+    }
     start() {
       this.state = 'recording';
     }
     stop() {
       this.state = 'inactive';
+      const listeners = this._listeners.stop ?? [];
+      this._listeners.stop = [];
+      for (const h of listeners) {
+        h();
+      }
     }
   }
   globalThis.MediaRecorder = FakeRecorder;
@@ -383,7 +391,7 @@ test('свайп влево: запись отменена — ничего не
       onUnsupported: () => unsupported.push(true),
     });
 
-    mock.timers.enable({ apis: ['setTimeout'] });
+    mock.timers.enable({ apis: ['setTimeout', 'setInterval'] });
     try {
       emit(btn, 'pointerdown', { clientX: X0, clientY: Y0 });
       mock.timers.tick(HOLD_MS);
@@ -425,7 +433,7 @@ test('фиксация свайпом вверх: 🔒; палец отпуск�
       onVoiceRecorded: (r) => sent.push(r),
     });
 
-    mock.timers.enable({ apis: ['setTimeout'] });
+    mock.timers.enable({ apis: ['setTimeout', 'setInterval'] });
     try {
       emit(btn, 'pointerdown', { clientX: X0, clientY: Y0 });
       mock.timers.tick(HOLD_MS);
