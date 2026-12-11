@@ -1795,7 +1795,9 @@ async fn counts_aggregate_all_tasks() -> Result<(), Box<dyn Error>> {
         );
     }
 
-    let response = app.call(Method::GET, "/api/v1/tasks/counts", uid, None).await?;
+    let response = app
+        .call(Method::GET, "/api/v1/tasks/counts", uid, None)
+        .await?;
     assert_eq!(
         response.status(),
         StatusCode::OK,
@@ -1806,10 +1808,26 @@ async fn counts_aggregate_all_tasks() -> Result<(), Box<dyn Error>> {
 
     assert_eq!(body["all"], json!(120), "all — все задачи: {body}");
     assert_eq!(body["done"], json!(2), "done — закрытые задачи: {body}");
-    assert_eq!(body["p0"], json!(29), "p0 — невыполненные приоритет 0: {body}");
-    assert_eq!(body["p1"], json!(29), "p1 — невыполненные приоритет 1: {body}");
-    assert_eq!(body["p2"], json!(30), "p2 — невыполненные приоритет 2: {body}");
-    assert_eq!(body["p3"], json!(30), "p3 — невыполненные приоритет 3: {body}");
+    assert_eq!(
+        body["p0"],
+        json!(29),
+        "p0 — невыполненные приоритет 0: {body}"
+    );
+    assert_eq!(
+        body["p1"],
+        json!(29),
+        "p1 — невыполненные приоритет 1: {body}"
+    );
+    assert_eq!(
+        body["p2"],
+        json!(30),
+        "p2 — невыполненные приоритет 2: {body}"
+    );
+    assert_eq!(
+        body["p3"],
+        json!(30),
+        "p3 — невыполненные приоритет 3: {body}"
+    );
 
     let buckets = body["p0"].as_i64().unwrap_or_default()
         + body["p1"].as_i64().unwrap_or_default()
@@ -1836,13 +1854,20 @@ async fn counts_are_isolated_per_user() -> Result<(), Box<dyn Error>> {
     app.consented_user(uid).await?;
     app.consented_user(other_uid).await?;
 
-    app.create(uid, "Моя задача", json!({ "priority": 2 })).await?;
+    app.create(uid, "Моя задача", json!({ "priority": 2 }))
+        .await?;
     for i in 0..5 {
-        app.create(other_uid, &format!("Чужая задача {i}"), json!({ "priority": 1 }))
-            .await?;
+        app.create(
+            other_uid,
+            &format!("Чужая задача {i}"),
+            json!({ "priority": 1 }),
+        )
+        .await?;
     }
 
-    let response = app.call(Method::GET, "/api/v1/tasks/counts", uid, None).await?;
+    let response = app
+        .call(Method::GET, "/api/v1/tasks/counts", uid, None)
+        .await?;
     assert_eq!(
         response.status(),
         StatusCode::OK,
@@ -1850,18 +1875,34 @@ async fn counts_are_isolated_per_user() -> Result<(), Box<dyn Error>> {
         response.text().await?
     );
     let body: Value = response.json().await?;
-    assert_eq!(body["all"], json!(1), "все задачи только своего пользователя: {body}");
+    assert_eq!(
+        body["all"],
+        json!(1),
+        "все задачи только своего пользователя: {body}"
+    );
     assert_eq!(body["done"], json!(0), "{body}");
-    assert_eq!(body["p2"], json!(1), "свой приоритет в своём бакете: {body}");
+    assert_eq!(
+        body["p2"],
+        json!(1),
+        "свой приоритет в своём бакете: {body}"
+    );
 
-    let response = app.call(Method::GET, "/api/v1/tasks/counts", other_uid, None).await?;
+    let response = app
+        .call(Method::GET, "/api/v1/tasks/counts", other_uid, None)
+        .await?;
     assert_eq!(response.status(), StatusCode::OK);
     let body: Value = response.json().await?;
     assert_eq!(body["all"], json!(5), "чужой набор целиком: {body}");
-    assert_eq!(body["p1"], json!(5), "чужие задачи не утекают в свой набор: {body}");
+    assert_eq!(
+        body["p1"],
+        json!(5),
+        "чужие задачи не утекают в свой набор: {body}"
+    );
 
     // Без аутентификации — 401, как у GET /tasks.
-    let response = app.call_anonymous(Method::GET, "/api/v1/tasks/counts").await?;
+    let response = app
+        .call_anonymous(Method::GET, "/api/v1/tasks/counts")
+        .await?;
     assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
 
     Ok(())

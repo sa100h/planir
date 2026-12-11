@@ -11,16 +11,16 @@ import assert from 'node:assert/strict';
 import {
   buildQuery,
   defaultFilters,
-  filterCounts,
   filterTasks,
   hasActiveFilters,
+  toBarCounts,
 } from '../src/components/filters.js';
 
-test('defaultFilters возвращает 📋 (невыполненные), поиск пуст', () => {
+test('defaultFilters возвращает 📋 (все задачи), поиск пуст', () => {
   assert.deepEqual(defaultFilters(), { filter: 'all', q: '' });
 });
 
-test('buildQuery: 📋 — пустой запрос (всё невыполненное)', () => {
+test('buildQuery: 📋 — пустой запрос (все задачи)', () => {
   assert.deepEqual(buildQuery({ filter: 'all', q: '' }), {});
 });
 
@@ -57,7 +57,7 @@ test('hasActiveFilters: true для непустого поиска', () => {
   assert.equal(hasActiveFilters({ filter: 'all', q: '   ' }), false);
 });
 
-test('filterTasks: 📋 — невыполненные, без выполненных, без сортировки', () => {
+test('filterTasks: 📋 — невыполненные (список), без выполненных, без сортировки', () => {
   const tasks = [
     { id: '1', status: 'todo', priority: '0', title: 'a' },
     { id: '2', status: 'done', priority: '1', title: 'b' },
@@ -103,22 +103,24 @@ test('filterTasks: поиск — по заголовку и тегам, неч�
   assert.deepEqual(filterTasks(tasks, { filter: 'done', q: 'кофе' }).map((t) => t.id), ['3']);
 });
 
-test('filterCounts: невыполненные — суммарно и по приоритетам; выполненные — счётчик ✓', () => {
-  const tasks = [
-    { status: 'todo', priority: '0' },
-    { status: 'todo', priority: '1' },
-    { status: 'todo', priority: '1' },
-    { status: 'done', priority: '0' },
-    { status: 'done', priority: '2' },
-    { status: 'done', priority: '2' },
-  ];
-  assert.deepEqual(filterCounts(tasks), { all: 3, done: 3, '0': 1, '1': 2, '2': 0, '3': 0 });
+test('toBarCounts: сводит агрегат сервера к формату кнопок панели', () => {
+  assert.deepEqual(toBarCounts({ all: 120, done: 2, p0: 29, p1: 29, p2: 30, p3: 30 }), {
+    all: 120,
+    done: 2,
+    '0': 29,
+    '1': 29,
+    '2': 30,
+    '3': 30,
+  });
 });
 
-test('filterCounts: выполненные не считают в 📋 и в приоритетах', () => {
-  const tasks = [
-    { status: 'done', priority: '0' },
-    { status: 'done', priority: '1' },
-  ];
-  assert.deepEqual(filterCounts(tasks), { all: 0, done: 2, '0': 0, '1': 0, '2': 0, '3': 0 });
+test('toBarCounts: нет цифры — 0; пустой набор — null (панель без счётчиков)', () => {
+  assert.deepEqual(toBarCounts({ all: 1 }), { all: 1, done: 0, '0': 0, '1': 0, '2': 0, '3': 0 });
+  assert.equal(toBarCounts(null), null);
+});
+
+test('toBarCounts: инвариант p0+p1+p2+p3+done == all (как на сервере)', () => {
+  const api = { all: 120, done: 2, p0: 29, p1: 29, p2: 30, p3: 30 };
+  const bar = toBarCounts(api);
+  assert.equal(bar['0'] + bar['1'] + bar['2'] + bar['3'] + bar.done, bar.all);
 });
