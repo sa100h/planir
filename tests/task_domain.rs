@@ -12,7 +12,7 @@
 //! Локально (см. `docs/tasks/P2-T1.md`):
 //!
 //! ```text
-//! $ DATABASE_URL='postgres:///planner?host=/var/run/postgresql&user=planner' cargo test --test task_domain
+//! $ DATABASE_URL='postgres:///planner?host=/var/run/postgresql&user=$USER' cargo test --test task_domain
 //! ```
 //!
 //! Каждое испытание работает со своим пользователем (отрицательный
@@ -353,7 +353,8 @@ fn database_url() -> String {
     if let Ok(url) = std::env::var("DATABASE_URL") {
         return url;
     }
-    let user = std::env::var("PG_USER").unwrap_or_else(|_| "planner".to_string());
+    let user = std::env::var("PG_USER")
+        .unwrap_or_else(|_| std::env::var("USER").unwrap_or_else(|_| "postgres".to_string()));
     let password = std::env::var("PG_PASSWORD").unwrap_or_default();
     format!("postgres://{user}:{password}@127.0.0.1:5432/planner")
 }

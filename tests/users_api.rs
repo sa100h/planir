@@ -12,7 +12,7 @@
 //! `DATABASE_URL` (фоллбек — `PG_USER`/`PG_PASSWORD`, как в `tests/db_schema.rs`):
 //!
 //! ```text
-//! $ DATABASE_URL='postgres:///planner?host=/var/run/postgresql&user=planner' cargo test --test users_api
+//! $ DATABASE_URL='postgres:///planner?host=/var/run/postgresql&user=$USER' cargo test --test users_api
 //! ```
 //!
 //! В CI сервисы поднимает сама джоба `test` (`.github/workflows/ci.yml`).
@@ -49,7 +49,8 @@ fn database_url() -> String {
     if let Ok(url) = std::env::var("DATABASE_URL") {
         return url;
     }
-    let user = std::env::var("PG_USER").unwrap_or_else(|_| "planner".to_string());
+    let user = std::env::var("PG_USER")
+        .unwrap_or_else(|_| std::env::var("USER").unwrap_or_else(|_| "postgres".to_string()));
     let password = std::env::var("PG_PASSWORD").unwrap_or_default();
     format!("postgres://{user}:{password}@127.0.0.1:5432/planner")
 }
