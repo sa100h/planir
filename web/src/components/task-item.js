@@ -18,7 +18,7 @@ import { STATUS_LABELS, priorityLabel } from './statuses.js';
  */
 export function createTaskItem(task, { onOpen, now = new Date() }) {
   const done = task.status === 'done';
-  const due = formatDue(task.dueAt, now);
+  const due = formatDue(task.dueAt, now, task.dueHasTime);
   const overdue = isOverdue(task, now);
 
   const row = el('div', {

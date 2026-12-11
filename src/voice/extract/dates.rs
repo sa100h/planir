@@ -4,9 +4,14 @@
 //! - даты: `ДД.ММ.ГГГГ [ЧЧ:ММ]`, `ГГГГ-ММ-ДД`, «завтра», «послезавтра»,
 //!   «через N дней/недель» (цифры и русские слова), «в <день недели>»
 //!   (ближайший день недели, включая сегодняшний);
-//! - время: «в ЧЧ:ММ» (явное — приоритет), «утром» = 09:00, «днём» = 13:00,
-//!   «вечером» = 18:00 (местное); ни даты, ни времени — `None` (срок не определён);
-//! - «в ЧЧ:ММ» без даты → сегодня; если момент уже прошёл — завтра
+//! - время: «в ЧЧ:ММ» / «к ЧЧ:ММ» (явное — приоритет), «в 13», «в 13 часов»,
+//!   «к 13», «в час дня», «в два часа дня», «в полдень», «в полночь»,
+//!   «в 9 утра», «в 9 вечера», «в 21 час», «утром» = 09:00, «днём» = 13:00,
+//!   «вечером» = 18:00 (местное); слова «утра/дня/вечера/ночи» корректируют
+//!   12-часовые значения («вечера/ночи» + часы < 12 → +12);
+//!   ни даты, ни времени — `None` (срок не определён);
+//! - дата без времени → полночь местного дня, `due_has_time = false`;
+//!   «в ЧЧ:ММ» / названое время без даты → сегодня; если момент уже прошёл — завтра
 //!   (голосовые сообщения о будущем);
 //! - местное время считается через `FixedOffset::east_opt(tz_offset_minutes * 60)`;
 //!   `tz_offset_minutes` — сдвиг из настроек пользователя (P4-T4b), дефолт —
@@ -24,6 +29,16 @@ use chrono::{Datelike, Duration, FixedOffset, NaiveDate, NaiveDateTime, TimeZone
 /// считается по этому сдвигу — как в v1 P4-T4. Живёт рядом с парсером, который
 /// единственный его использует.
 pub const DEFAULT_TZ_OFFSET_MINUTES: i32 = 180;
+
+/// Разобранный срок: момент в UTC и есть ли в нём явное время.
+///
+/// `has_time = false` — дата без времени (полночь местного дня): `due_has_time`
+/// в БД пишется как `false`, чтобы UI мог скрыть время (0.3.0-1).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DueParsed {
+    pub moment: chrono::DateTime<Utc>,
+    pub has_time: bool,
+}
 
 /// Детерминированный парсер дат: `now` — «сейчас» (инъекция),
 /// `tz_offset_minutes` — сдвиг таймзоны пользователя (настройки; дефолт
@@ -53,14 +68,14 @@ impl DateParser {
         FixedOffset::east_opt(self.tz_offset_minutes * 60).expect("сдвиг таймзоны в ±18 ч")
     }
 
-    /// Разобрать срок фразы → момент, UTC. `None` — дата не найдена
+    /// Разобрать срок фразы → `(moment, has_time)`. `None` — дата не найдена
     /// (ни явной, ни относительной формы; «на следующей неделе» в v1
     /// не поддерживается — тоже `None`).
     ///
-    /// Время: явное «ЧЧ:ММ» → сегодня (завтра, если момент прошёл);
-    /// «утром/днём/вечером» → 09:00/13:00/18:00 местного дня; при явной дате
-    /// без времени — 09:00 местного дня; ни даты, ни времени — `None`.
-    pub fn parse_due(&self, phrase: &str) -> Option<chrono::DateTime<Utc>> {
+    /// `has_time` — есть ли в фразе явное время: названные часы/минуты или слова
+    /// времени («утром/днём/вечером/полдень/полночь/9 утра» …) → `true`; дата без
+    /// времени → `false` и момент = полночь местного дня.
+    pub fn parse_due_full(&self, phrase: &str) -> Option<DueParsed> {
         let offset = self.offset();
         let local_now = self.now.with_timezone(&offset);
         let today = local_now.date_naive();
@@ -72,24 +87,32 @@ impl DateParser {
         let local_date =
             explicit_local_date(&tokens).or_else(|| relative_local_date(&tokens, today));
 
+        let explicit_time = time_phrase(&tokens);
+
         let local_date = match local_date {
             Some(date) => date,
             None => {
-                // Никакой явной/относительной даты: явное время «ЧЧ:ММ»
-                // (и слова «утром/днём/вечером») дают сегодня — если момент
-                // прошёл, то завтра; совсем без времени → `None`.
-                let (hour, minute) = time_phrase(&tokens)?;
+                // Никакой явной/относительной даты: время «произвольной формы»
+                // дают сегодня — если момент прошёл, то завтра; совсем без
+                // времени → `None`.
+                let (hour, minute) = explicit_time?;
                 let naive =
                     NaiveDateTime::new(today, chrono::NaiveTime::from_hms_opt(hour, minute, 0)?);
                 let mut moment = offset.from_local_datetime(&naive).single()?;
                 if moment <= self.now {
                     moment += Duration::days(1);
                 }
-                return Some(moment.with_timezone(&Utc));
+                return Some(DueParsed {
+                    moment: moment.with_timezone(&Utc),
+                    has_time: true,
+                });
             }
         };
 
-        let (hour, minute) = time_phrase(&tokens).unwrap_or((9, 0));
+        let (hour, minute, has_time) = match explicit_time {
+            Some((h, m)) => (h, m, true),
+            None => (0, 0, false),
+        };
 
         let naive = NaiveDateTime::new(
             local_date,
@@ -98,12 +121,22 @@ impl DateParser {
         let moment = offset.from_local_datetime(&naive).single()?;
 
         // Момент уже прошёл (явная дата «сегодня» до текущего момента) —
-        // переносим на то же время следующего дня: будущее подразумевается.
+        // переносим на то же время (или полночь) следующего дня: будущее
+        // подразумевается.
         let mut due = moment;
         if due <= self.now {
             due += Duration::days(1);
         }
-        Some(due.with_timezone(&Utc))
+        Some(DueParsed {
+            moment: due.with_timezone(&Utc),
+            has_time,
+        })
+    }
+
+    /// Разобрать срок фразы → момент, UTC. `None` — дата не найдена.
+    /// `has_time` отбрасывается: время-флаг смотрите в [`parse_due_full`].
+    pub fn parse_due(&self, phrase: &str) -> Option<chrono::DateTime<Utc>> {
+        self.parse_due_full(phrase).map(|parsed| parsed.moment)
     }
 
     /// Разобрать «напоминание»: «за N минут/часов», «за час» → минуты до
@@ -187,20 +220,159 @@ fn relative_local_date(tokens: &[&str], today: NaiveDate) -> Option<NaiveDate> {
         })
 }
 
-/// Время в фразе: явное «ЧЧ:ММ» приоритетнее слов («утром/днём/вечером»).
+/// Время в фразе: явное «ЧЧ:ММ» приоритетнее всего, затем слова-метки
+/// («в полдень», «в полночь»), потом слова периода («утром/днём/вечером»),
+/// затем «в/к» + число + опциональное «час(а/ов)» + опциональный суффикс
+/// «утра/дня/вечера/ночи» («в 13», «в 13 часов», «к 13:30», «в час дня»,
+/// «в два часа дня», «в 9 утра», «в 9 вечера», «в 21 час»).
+///
+/// Суффиксы «утра/дня/вечера/ночи» корректируют 12-часовое значение:
+/// «утра» — как есть, «дня/вечера/ночи» — при часах < 12 часы +12.
+/// Возвращает `None`, если в фразе нет ни одного названного времени.
 fn time_phrase(tokens: &[&str]) -> Option<(u32, u32)> {
     if let Some(hm) = tokens.iter().find_map(|token| clock_word(token)) {
         return Some(hm);
     }
-    tokens.iter().find_map(|token| {
+
+    // Слова-метки периодов дня.
+    if tokens.iter().any(|token| {
+        token
+            .trim_matches(|c: char| !c.is_alphanumeric())
+            .starts_with("полден")
+    }) {
+        return Some((12, 0));
+    }
+    if tokens.iter().any(|token| {
+        token
+            .trim_matches(|c: char| !c.is_alphanumeric())
+            .starts_with("полноч")
+    }) {
+        return Some((0, 0));
+    }
+
+    tokens
+        .iter()
+        .find_map(|token| {
+            let cleaned = token.trim_matches(|c: char| !c.is_alphanumeric());
+            match cleaned {
+                "утром" => Some((9, 0)),
+                "днём" | "днем" => Some((13, 0)),
+                "вечером" => Some((18, 0)),
+                _ => None,
+            }
+        })
+        .or_else(|| time_phrase_with_hours(tokens))
+}
+
+/// Время в форме «в/к» + число + [«час»] + [суффикс]:
+/// «в 13», «в 13 часов», «к 13», «в час дня», «в два часа дня»,
+/// «в 9 утра», «в 9 вечера», «в 21 час».
+fn time_phrase_with_hours(tokens: &[&str]) -> Option<(u32, u32)> {
+    for (i, token) in tokens.iter().enumerate() {
         let cleaned = token.trim_matches(|c: char| !c.is_alphanumeric());
-        match cleaned {
-            "утром" => Some((9, 0)),
-            "днём" | "днем" => Some((13, 0)),
-            "вечером" => Some((18, 0)),
-            _ => None,
+        if cleaned != "в" && cleaned != "к" {
+            continue;
         }
-    })
+        let next_idx = i + 1;
+        let next = tokens.get(next_idx).copied().unwrap_or("");
+        let next_cleaned = next.trim_matches(|c: char| !c.is_alphanumeric());
+        // «в час …» / «в часа …» / «в часов …» — час = 1 («в час дня»).
+        let hour_is_word_hour = next_cleaned.starts_with("час");
+        let number = if hour_is_word_hour {
+            1u32
+        } else {
+            match word_number(next_cleaned).or_else(|| parse_u16(next_cleaned).map(u32::from)) {
+                Some(n) if (1..=23).contains(&n) => n,
+                _ => continue,
+            }
+        };
+        // Правильные токены после числа: «час»/«часа»/«часов» (необязательно),
+        // после которого — суффикс «утра/дня/вечера/ночи». Или «в 9 утра» —
+        // суффикс сразу после числа без слова «час».
+        let after_number = tokens.get(next_idx + 1).copied().unwrap_or("");
+        let after_cleaned = after_number.trim_matches(|c: char| !c.is_alphanumeric());
+        let has_hour_word = after_cleaned.starts_with("час");
+        let (suffix, valid) = if has_hour_word {
+            // Слова «час(а/ов)» — необязательный контейнер числа-часа:
+            // за ним может стоять суффикс «утра/дня/вечера/ночи» — а если
+            // впереди следующее слово не суффикс («позвонить в суд»), он
+            // просто не используется, а время всё равно валидно.
+            let suffix = tokens
+                .get(next_idx + 2)
+                .copied()
+                .unwrap_or("")
+                .trim_matches(|c: char| !c.is_alphanumeric())
+                .to_owned();
+            let suffix = if suffix.is_empty()
+                || suffix.starts_with("утра")
+                || suffix.starts_with("утро")
+                || suffix.starts_with("дня")
+                || suffix.starts_with("день")
+                || suffix.starts_with("вечера")
+                || suffix.starts_with("вечер")
+                || suffix.starts_with("ночи")
+                || suffix.starts_with("ночь")
+            {
+                suffix
+            } else {
+                String::new()
+            };
+            (suffix, true)
+        } else if after_cleaned.starts_with("утра")
+            || after_cleaned.starts_with("утро")
+            || after_cleaned.starts_with("дня")
+            || after_cleaned.starts_with("день")
+            || after_cleaned.starts_with("вечера")
+            || after_cleaned.starts_with("вечер")
+            || after_cleaned.starts_with("ночи")
+            || after_cleaned.starts_with("ночь")
+        {
+            (after_cleaned.to_owned(), true)
+        } else {
+            // После числа ничего — «в 13», «к 13» — сами по себе время.
+            (String::new(), true)
+        };
+        if !valid {
+            continue;
+        }
+        let hour = apply_tod_suffix(&suffix, number);
+        if hour > 23 {
+            continue;
+        }
+        return Some((hour, 0));
+    }
+    None
+}
+
+/// Коррекция 12-часового значения суффиксом «утра/дня/вечера/ночи».
+/// «утра» — значение как есть; «дня/вечера/ночи» — при часах < 12 часы +12.
+fn apply_tod_suffix(suffix: &str, hour: u32) -> u32 {
+    let suffix = suffix.trim();
+    match suffix {
+        "утра" | "утро" => hour,
+        "дня" | "день" => {
+            if hour < 12 {
+                hour + 12
+            } else {
+                hour
+            }
+        }
+        "вечера" | "вечер" => {
+            if hour < 12 {
+                hour + 12
+            } else {
+                hour
+            }
+        }
+        "ночи" | "ночь" => {
+            if hour < 12 {
+                hour + 12
+            } else {
+                hour
+            }
+        }
+        _ => hour,
+    }
 }
 
 /// «ЧЧ:ММ» в токене.
@@ -296,6 +468,7 @@ impl PhraseExt for str {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use chrono::Timelike;
 
     fn parser(now: &str, tz: i32) -> DateParser {
         let now = chrono::DateTime::parse_from_rfc3339(now)
@@ -321,57 +494,62 @@ mod tests {
     }
 
     #[test]
-    fn iso_date_without_time_defaults_to_morning_local() {
+    fn iso_date_without_time_is_local_midnight() {
         let p = parser("2026-10-11T09:00:00Z", 180);
-        assert_eq!(
-            p.parse_due("Купить билеты 2026-10-25"),
-            Some(z("2026-10-25T06:00Z"))
-        );
+        let parsed = p
+            .parse_due_full("Купить билеты 2026-10-25")
+            .expect("дата разобрана");
+        assert_eq!(parsed.moment, z("2026-10-24T21:00Z"));
+        assert!(!parsed.has_time, "дата без времени → due_has_time = false");
     }
 
     // — относительные —
     #[test]
     fn tomorrow_and_day_after() {
         let p = parser("2026-10-11T09:00:00Z", 180);
-        assert_eq!(
-            p.parse_due("Позвонить завтра"),
-            Some(z("2026-10-12T06:00Z"))
-        );
-        assert_eq!(
-            p.parse_due("Позвонить послезавтра"),
-            Some(z("2026-10-13T06:00Z"))
-        );
+        let tomorrow = p
+            .parse_due_full("Позвонить завтра")
+            .expect("дата разобрана");
+        assert_eq!(tomorrow.moment, z("2026-10-11T21:00Z"));
+        assert!(!tomorrow.has_time, "дата без времени → has_time = false");
+        let after = p
+            .parse_due_full("Позвонить послезавтра")
+            .expect("дата разобрана");
+        assert_eq!(after.moment, z("2026-10-12T21:00Z"));
+        assert!(!after.has_time);
     }
 
     #[test]
     fn in_n_days_and_weeks_words_and_digits() {
         let p = parser("2026-10-11T09:00:00Z", 180);
-        assert_eq!(
-            p.parse_due("Созвон через 2 дня"),
-            Some(z("2026-10-13T06:00Z"))
-        );
-        assert_eq!(
-            p.parse_due("Созвон через два дня"),
-            Some(z("2026-10-13T06:00Z"))
-        );
-        assert_eq!(
-            p.parse_due("Сдать проект через неделю"),
-            Some(z("2026-10-18T06:00Z"))
-        );
-        assert_eq!(
-            p.parse_due("Сдать проект через 2 недели"),
-            Some(z("2026-10-25T06:00Z"))
-        );
+        let two_days = p
+            .parse_due_full("Созвон через 2 дня")
+            .expect("дата разобрана");
+        assert_eq!(two_days.moment, z("2026-10-12T21:00Z"));
+        assert!(!two_days.has_time);
+        let two_days_word = p
+            .parse_due_full("Созвон через два дня")
+            .expect("дата разобрана");
+        assert_eq!(two_days_word.moment, z("2026-10-12T21:00Z"));
+        let one_week = p
+            .parse_due_full("Сдать проект через неделю")
+            .expect("дата разобрана");
+        assert_eq!(one_week.moment, z("2026-10-17T21:00Z"));
+        let two_weeks = p
+            .parse_due_full("Сдать проект через 2 недели")
+            .expect("дата разобрана");
+        assert_eq!(two_weeks.moment, z("2026-10-24T21:00Z"));
     }
 
     #[test]
     fn nearest_future_weekday() {
         // now = 2026-10-11 (вс); «пятница» → 16.10, «понедельник» → 12.10.
         let p = parser("2026-10-11T09:00:00Z", 180);
-        assert_eq!(
-            p.parse_due("Встреча в пятницу"),
-            Some(z("2026-10-16T06:00Z"))
-        );
+        let friday = p
+            .parse_due_full("Встреча в пятницу")
+            .expect("дата разобрана");
+        assert_eq!(friday.moment, z("2026-10-15T21:00Z"));
+        assert!(!friday.has_time, "дата без времени → has_time = false");
         assert_eq!(
             p.parse_due("Созвон в понедельник утром"),
             Some(z("2026-10-12T06:00Z"))
@@ -431,6 +609,85 @@ mod tests {
         );
     }
 
+    // — 0.3.0-1: таблица фраз из ТЗ —
+    #[test]
+    fn time_phrase_table_from_tz() {
+        use chrono::Timelike;
+        let p = parser("2026-10-11T09:00:00Z", 180);
+        let cases: [(&str, u32, u32); 12] = [
+            ("в 13", 13, 0),
+            ("в 13 часов", 13, 0),
+            ("в 13:30", 13, 30),
+            ("к 13", 13, 0),
+            ("к 13:30", 13, 30),
+            ("в час дня", 13, 0),
+            ("в два часа дня", 14, 0),
+            ("в полдень", 12, 0),
+            ("в полночь", 0, 0),
+            ("в 9 утра", 9, 0),
+            ("в 9 вечера", 21, 0),
+            ("в 21 час", 21, 0),
+        ];
+        for (phrase, expected_hour, expected_minute) in cases {
+            let parsed = p
+                .parse_due_full(&format!("Позвонить {phrase}"))
+                .unwrap_or_else(|| panic!("фраза {phrase:?} не разобрана"));
+            let local = parsed.moment.with_timezone(&p.offset());
+            assert_eq!(
+                (local.hour(), local.minute()),
+                (expected_hour, expected_minute),
+                "фраза {phrase:?}"
+            );
+            assert!(parsed.has_time, "фраза {phrase:?} — явное время");
+        }
+    }
+
+    #[test]
+    fn no_time_phrase_means_local_midnight_without_time() {
+        let p = parser("2026-10-11T09:00:00Z", 180);
+        let parsed = p
+            .parse_due_full("завтра позвонить в суд")
+            .expect("дата разобрана");
+        assert!(!parsed.has_time, "дата без времени → due_has_time = false");
+        let local = parsed.moment.with_timezone(&p.offset());
+        assert_eq!((local.hour(), local.minute()), (0, 0), "00:00 местного");
+        // МСК: 00:00 местного = 21:00Z предыдущего дня.
+        assert_eq!(parsed.moment, z("2026-10-11T21:00Z"));
+    }
+
+    #[test]
+    fn msk_time_phrase_is_shifted_exactly_once() {
+        // Таймзона применяется ровно один раз: «в 13:00» МСК = 10:00 UTC.
+        // (apply.rs не сдвигает повторно — срок читается как есть.)
+        let p = parser("2026-10-11T09:00:00Z", 180);
+        let parsed = p.parse_due_full("Встреча в 13:00").expect("дата разобрана");
+        assert_eq!(parsed.moment, z("2026-10-11T10:00Z"));
+        assert!(parsed.has_time);
+    }
+
+    #[test]
+    fn defect_phrase_has_time_true_and_10_utc_in_msk() {
+        // Приёмка 0.3.0-1: «завтра в 13 часов позвонить в суд»
+        // → 13:00 МСК = 10:00 UTC, due_has_time = true.
+        let p = parser("2026-10-11T09:00:00Z", 180);
+        let parsed = p
+            .parse_due_full("Завтра в 13 часов позвонить в суд")
+            .expect("дата разобрана");
+        assert_eq!(parsed.moment, z("2026-10-12T10:00Z"));
+        assert!(parsed.has_time, "явное время → due_has_time = true");
+    }
+
+    #[test]
+    fn date_without_time_has_time_false_in_local_midnight() {
+        // Приёмка 0.3.0-1: фраза без времени → local midnight + due_has_time = false.
+        let p = parser("2026-10-11T09:00:00Z", 180);
+        let parsed = p
+            .parse_due_full("Завтра позвонить в суд")
+            .expect("дата разобрана");
+        assert!(!parsed.has_time);
+        assert_eq!(parsed.moment, z("2026-10-11T21:00Z"), "00:00 МСК = 21:00Z");
+    }
+
     // — напоминание —
     #[test]
     fn remind_offset_minutes_hours_and_words() {
@@ -460,19 +717,19 @@ mod tests {
     // — таймзона: не только MSK —
     #[test]
     fn tz_offset_is_not_hardcoded() {
-        // UTC: «завтра» без времени = 09:00 местного = 12.10 09:00Z.
+        // UTC: «завтра» без времени = полночь местного = 12.10 00:00Z.
         let p = parser("2026-10-11T09:00:00Z", 0);
-        assert_eq!(
-            p.parse_due("Позвонить завтра"),
-            Some(z("2026-10-12T09:00Z"))
-        );
+        let utc_tomorrow = p
+            .parse_due_full("Позвонить завтра")
+            .expect("дата разобрана");
+        assert_eq!(utc_tomorrow.moment, z("2026-10-12T00:00Z"));
         // Аляска (−600): «сейчас» там 2026-10-10 23:00, значит «завтра» —
-        // 11.10 09:00 местного = 19:00Z того же дня.
+        // 2026-10-11 00:00 местного = 10:00Z того же дня.
         let p = parser("2026-10-11T09:00:00Z", -600);
-        assert_eq!(
-            p.parse_due("Позвонить завтра"),
-            Some(z("2026-10-11T19:00Z"))
-        );
+        let alaska = p
+            .parse_due_full("Позвонить завтра")
+            .expect("дата разобрана");
+        assert_eq!(alaska.moment, z("2026-10-11T10:00Z"));
     }
 
     // — P4-T4b: сдвиг таймзоны берётся из настроек пользователя —
@@ -491,12 +748,16 @@ mod tests {
     fn same_phrase_different_offsets_give_different_utc() {
         let msk = DateParser::new(z("2026-10-11T09:00Z"), 180);
         let plus10 = DateParser::new(z("2026-10-11T09:00Z"), 600);
-        let a = msk.parse_due("завтра в 9");
-        let b = plus10.parse_due("завтра в 9");
-        assert_ne!(a, b, "сдвиг таймзоны обязан менять UTC-момент");
+        let a = msk.parse_due_full("завтра в 9").expect("дата разобрана");
+        let b = plus10.parse_due_full("завтра в 9").expect("дата разобрана");
+        assert_ne!(
+            a.moment, b.moment,
+            "сдвиг таймзоны обязан менять UTC-момент"
+        );
+        assert!(a.has_time && b.has_time, "«в 9» — явное время");
         // +180 (MSK): «завтра» = 12.10, 09:00 местного (слово «в 9» → 09:00) = 06:00Z.
-        assert_eq!(a, Some(z("2026-10-12T06:00Z")));
+        assert_eq!(a.moment, z("2026-10-12T06:00Z"));
         // +600 (UTC+10): «завтра» = 12.10, 09:00 местного = 23:00Z 11.10.
-        assert_eq!(b, Some(z("2026-10-11T23:00Z")));
+        assert_eq!(b.moment, z("2026-10-11T23:00Z"));
     }
 }
