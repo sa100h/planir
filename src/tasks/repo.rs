@@ -543,6 +543,60 @@ pub async fn delete(pool: &PgPool, user_id: Uuid, task_id: Uuid) -> Result<bool,
     Ok(result.rows_affected() > 0)
 }
 
+/// Счётчики по задачам пользователя (0.3.0-2).
+///
+/// `all` — все задачи; `done` — выполненные (`status = 'done'`); `p0..p3` —
+/// **невыполненные** задачи с приоритетом 0..=3. Инвариант:
+/// `p0 + p1 + p2 + p3 + done == all` — каждая задача либо выполнена, либо
+/// попадает в один из бакетов приоритетов (приоритет 0..=3 валидируется до
+/// записи).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TaskCounts {
+    /// Все задачи пользователя (включая выполненные).
+    pub all: i64,
+    /// Выполненные.
+    pub done: i64,
+    /// Невыполненные с приоритетом 0.
+    pub p0: i64,
+    /// Невыполненные с приоритетом 1.
+    pub p1: i64,
+    /// Невыполненные с приоритетом 2.
+    pub p2: i64,
+    /// Невыполненные с приоритетом 3.
+    pub p3: i64,
+}
+
+/// Счётчики по всем задачам пользователя одним SQL-агрегатом (0.3.0-2).
+///
+/// Не загружает задачи в память: один `SELECT ... FILTER` по всем задачам
+/// пользователя, что и нужно для счётчиков на иконках фильтров.
+///
+/// # Ошибки
+/// `TaskRepoError::Database` — сбой БД.
+pub async fn counts_by_user(pool: &PgPool, user_id: Uuid) -> Result<TaskCounts, TaskRepoError> {
+    let row = sqlx::query(
+        "SELECT \
+            count(*) AS all, \
+            count(*) FILTER (WHERE status = 'done') AS done, \
+            count(*) FILTER (WHERE status <> 'done' AND priority = 0) AS p0, \
+            count(*) FILTER (WHERE status <> 'done' AND priority = 1) AS p1, \
+            count(*) FILTER (WHERE status <> 'done' AND priority = 2) AS p2, \
+            count(*) FILTER (WHERE status <> 'done' AND priority = 3) AS p3 \
+         FROM tasks WHERE user_id = $1",
+    )
+    .bind(user_id)
+    .fetch_one(pool)
+    .await?;
+    Ok(TaskCounts {
+        all: row.try_get("all")?,
+        done: row.try_get("done")?,
+        p0: row.try_get("p0")?,
+        p1: row.try_get("p1")?,
+        p2: row.try_get("p2")?,
+        p3: row.try_get("p3")?,
+    })
+}
+
 /// Сколько задач у пользователя (нужно тестам и будущему дашборду).
 ///
 /// # Ошибки
