@@ -10,17 +10,15 @@
       инлайн в `script-src`, а встраивать `<style>` в каркас незачем — экраны
       придут со своими модулями (P7-T2…P7-T4).
 
-      Единственная точка входа — модуль обвязки tma.js: он инициализирует SDK,
-      показывает состояние запуска и проверяет сквозной путь до сервера.
+      Единственная точка входа — модуль обвязки tma.js: он инициализирует SDK
+      и отдаёт управление экранам. Диагностика запуска живёт в консоли
+      (`console.debug`, dev-сборка) и в `globalThis.plannir.diag`, а не на экране.
     -->
     <link rel="stylesheet" href="./src/styles.css" />
     <script type="module" src="./src/tma.js"></script>
   </head>
   <body>
     <main>
-      <h1>Планир</h1>
-      <!-- Текст ставит src/tma.js через textContent (без innerHTML). -->
-      <p id="app-status">запуск…</p>
       <!-- Экран задач рисует src/screens/backlog/index.js (P7-T2). -->
       <div id="app"></div>
     </main>
