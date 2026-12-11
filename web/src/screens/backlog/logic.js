@@ -14,6 +14,7 @@ export function initialState() {
     filters: defaultFilters(),
     searchOpen: false,
     tasks: [],
+    counts: null,
     cursor: null,
     hasMore: false,
     loading: false,
