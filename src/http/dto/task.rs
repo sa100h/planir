@@ -111,6 +111,9 @@ pub struct UpdateTaskRequest {
     /// Новый срок (`null` — снять вместе с напоминанием).
     #[serde(default, deserialize_with = "absent_or_null")]
     pub due_at: Option<Option<DateTime<Utc>>>,
+    /// Есть ли в сроке время (`false` — только дата). `None` — не менять.
+    #[serde(default)]
+    pub due_has_time: Option<bool>,
     /// Новый старт (`null` — снять).
     #[serde(default, deserialize_with = "absent_or_null")]
     pub start_at: Option<Option<DateTime<Utc>>>,
@@ -163,6 +166,7 @@ impl UpdateTaskRequest {
             title: self.title,
             description,
             due_at,
+            due_has_time: self.due_has_time,
             start_at,
             remind_at: self.remind_at,
             priority: self.priority,
