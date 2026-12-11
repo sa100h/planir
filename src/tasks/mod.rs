@@ -21,6 +21,6 @@ pub use domain::{
     default_remind_at,
 };
 pub use repo::{
-    MAX_LIST_LIMIT, TaskFilter, TaskRepoError, TaskSlice, count_by_user, delete, get, insert, list,
-    list_by_user, set_status, update, update_with_clear,
+    MAX_LIST_LIMIT, TaskCounts, TaskFilter, TaskRepoError, TaskSlice, count_by_user, counts_by_user,
+    delete, get, insert, list, list_by_user, set_status, update, update_with_clear,
 };
