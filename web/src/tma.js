@@ -33,6 +33,7 @@ import { createCreateScreen } from './screens/create/index.js';
 import { createVoiceScreen } from './screens/voice/index.js';
 import { createCalendarScreen } from './screens/calendar/index.js';
 import { createSettingsScreen } from './screens/settings/index.js';
+import { errorBlock } from './components/states.js';
 
 /** Имя параметра строки запроса для локального `initData` (только dev). */
 export const DEV_INIT_DATA_PARAM = 'initData';
@@ -243,44 +244,74 @@ function isValidView(id) {
   return VIEW_IDS.includes(id);
 }
 
-/** Показать состояние запуска на странице каркаса. */
-async function bootstrapPage() {
-  const status = document.querySelector('#app-status');
-  const lines = (text) => {
-    if (status) {
-      status.textContent = text;
+/** Строковая диагностика запуска для консоли (dev-сборка). */
+export function diagLine(diag) {
+  const user = diag.user
+    ? `${diag.user.firstName ?? ''} ${diag.user.lastName ?? ''}`.trim() || diag.user.username || ''
+    : '';
+  return [
+    `Telegram: ${diag.inTelegram ? 'да' : 'нет'}`,
+    `initData: ${diag.hasInitData ? 'есть' : 'нет'}`,
+    user ? `пользователь: ${user}` : '',
+  ].filter(Boolean).join(' · ');
+}
+
+/** Показать диагностику запуска в консоли (dev-сборка). */
+function debugStatus(diag) {
+  if (IS_DEV && typeof console !== 'undefined') {
+    // Поля те же, что в plannir.diag, но не логируем сырые данные пользователя.
+    const consent = diag.consentAt ? 'дано' : 'не проверено';
+    console.debug(`[plannir] ${diagLine(diag)} · сервер: согласие ${consent}`);
+  }
+}
+
+/** Показать состояние запуска на странице каркаса (сквозной путь и диагностика). */
+export async function bootstrapPage({ fetchImpl = undefined } = {}) {
+  const app = document.querySelector('#app');
+  const showScreenError = (error, title = 'Не удалось запустить каркас Mini App') => {
+    const block = errorBlock(error, { title, onRetry: () => bootstrapPage({ fetchImpl }) });
+    if (app) {
+      mount(app, block);
     }
   };
 
   const state = await initTelegram();
   const user = displayUser();
-  const parts = [
-    `Telegram: ${state.inTelegram ? 'да' : 'нет'}`,
-    `initData: ${state.hasInitData ? 'есть' : 'нет'}`,
-    user ? `пользователь: ${user.firstName ?? ''} ${user.lastName ?? ''}`.trim() : '',
-  ].filter(Boolean);
-  lines(parts.join(' · '));
+  // Диагностический объект: доступен из консоли и автотестов как `plannir.diag`.
+  const diag = {
+    inTelegram: state.inTelegram,
+    hasInitData: state.hasInitData,
+    user: user ? { username: user.username, firstName: user.firstName, lastName: user.lastName } : null,
+    consentAt: null,
+  };
+  globalThis.plannir = { diag };
+  debugStatus(diag);
 
   if (!state.hasInitData) {
+    // Без initData приложение не может работать (Telegram не прислал параметры
+    // запуска): показываем штатный экран состояния, а не строку статуса.
+    showScreenError(
+      {
+        code: 'no_init_data',
+        message: 'Откройте приложение через Telegram — без параметров запуска оно не работает.',
+        userMessage: 'Откройте приложение через Telegram — без параметров запуска оно не работает.',
+      },
+      'Нет параметров запуска',
+    );
     return;
   }
 
   // Проверка сквозного пути: `POST /api/v1/auth/whoami` отвечает по `initData`
   // и **не** требует согласия (в отличие от `/api/v1/me`, который до согласия
   // отдаёт 403 со ссылкой на политику — это отдельная ветка интерфейса, P8-T1).
-  const client = createClient();
-  // Экран доступен из консоли разработчика и автотестов: `plannir.screen.reload()`.
-  let screen = null;
+  const client = createClient(fetchImpl ? { fetchImpl } : {});
   try {
     const profile = await client.post('/auth/whoami');
-    const consent = profile?.consentAt ? 'дано' : 'не дано (нужен экран согласия)';
-    lines(`${parts.join(' · ')} · сервер: профиль получен, согласие ${consent}`);
-    globalThis.plannir = { client, screen: null };
+    diag.consentAt = profile?.consentAt ?? null;
+    // Согласие проверяет сервер: без него список ответит 403 со ссылкой на
+    // политику, и экран покажет это человеку (см. `components/states.js`).
 
-    const app = document.querySelector('#app');
     if (app) {
-      // Согласие проверяет сервер: без него список ответит 403 со ссылкой на
-      // политику, и экран покажет это человеку (см. `components/states.js`).
       const { theme: savedTheme, view: savedView } = loadPrefs();
       let currentTheme = savedTheme;
       applyTheme(currentTheme);
@@ -364,24 +395,31 @@ async function bootstrapPage() {
         await active.mount();
       }
 
-      globalThis.plannir = { client, screens, show, get screen() { return screens.backlog; }, get view() { return view; } };
-      screen = screens.backlog;
+      globalThis.plannir = {
+        diag,
+        client,
+        screens,
+        show,
+        get screen() { return screens.backlog; },
+        get view() { return view; },
+      };
       await show('backlog');
     }
   } catch (error) {
     // При 401 клиент уже позвал `onUnauthorized` (перезагрузку Mini App),
     // поэтому здесь остаётся только показать состояние.
-    const hint = error.needsReauth ? 'нужна повторная авторизация' : error.code;
-    lines(`${parts.join(' · ')} · сервер: ${hint}`);
+    showScreenError(
+      error,
+      error?.needsReauth ? 'Нужна повторная авторизация' : 'Не удалось запустить каркас Mini App',
+    );
   }
 }
 
 if (typeof document !== 'undefined') {
-  bootstrapPage().catch(() => {
-    // Каркас не должен валить страницу: не удалось — скажем об этом в разметке.
-    const status = document.querySelector('#app-status');
-    if (status) {
-      status.textContent = 'Не удалось запустить каркас Mini App.';
+  bootstrapPage().catch((error) => {
+    // Каркас не должен валить страницу: не удалось — скажем об этом в консоли.
+    if (typeof console !== 'undefined') {
+      console.error('[plannir] bootstrap failed', error);
     }
   });
 }

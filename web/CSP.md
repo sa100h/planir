@@ -34,7 +34,7 @@ Permissions-Policy: microphone=(self), camera=(), geolocation=()
   («No inline scripts»): инлайновый скрипт — типовая точка входа для XSS, и
   разрешить его означает разрешить внедрение кода. Отсюда же правило в коде:
   текст в разметку ставится `textContent`, а не `innerHTML`
-  (`web/src/tma.js`, `#app-status`).
+  (`web/src/tma.js`).
 - **Внешних origin в политике нет.** ТЗ перечисляет `<tma.js>` и `<api>` как
   источники, потому что предполагает CDN; в этой сборке `@tma.js/sdk` — часть
   бандла Vite, а `/api` в dev и preview идёт через прокси того же origin. Меньше

@@ -135,7 +135,6 @@ h3 {
   font-weight: 600;
 }
 
-#app-status,
 .screen-hint {
   color: var(--hint);
   font-size: 13px;

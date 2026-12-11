@@ -430,7 +430,11 @@ export function createCalendarScreen({ client, container }) {
       container,
       el('div', {
         className: 'screen',
-        children: [renderList(), connectionForm()],
+        children: [
+          el('h2', { text: 'Календарь' }),
+          renderList(),
+          connectionForm(),
+        ],
       }),
     );
   }
