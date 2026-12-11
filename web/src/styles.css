@@ -1282,3 +1282,159 @@ body.compact .gantt-label { font-size: 12px; }
 .rec-stop:active {
   transform: scale(0.96);
 }
+
+/* ── Bottom-sheet редактирования задачи (0.3.0-4) ─────────────────────────── */
+
+.sheet-edit {
+  max-height: 92vh;
+  overflow-y: auto;
+  gap: 14px;
+}
+
+.sheet-edit .sheet-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.sheet-edit .sheet-title {
+  margin: 0;
+  font-size: 16px;
+}
+
+.sheet-edit .sheet-close {
+  flex: none;
+  width: 34px;
+  height: 34px;
+  border: none;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--hint);
+  font-size: 22px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.sheet-edit .sheet-body {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.sheet-edit .sheet-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.sheet-edit .sheet-field-label {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--hint);
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+}
+
+.sheet-edit .sheet-input {
+  width: 100%;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  background: var(--bg);
+  color: var(--text);
+  font: inherit;
+  font-size: 14px;
+}
+
+.sheet-edit .sheet-textarea {
+  resize: vertical;
+  min-height: 64px;
+}
+
+.sheet-edit .sheet-input-time {
+  max-width: 110px;
+}
+
+.sheet-edit .sheet-due-row {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  flex-wrap: wrap;
+}
+
+.sheet-checkbox-row {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  color: var(--hint);
+  white-space: nowrap;
+}
+
+.sheet-edit .sheet-checkbox {
+  width: 18px;
+  height: 18px;
+  accent-color: var(--accent);
+}
+
+.sheet-edit .sheet-field-error {
+  color: var(--danger);
+  font-size: 12px;
+  margin: 0;
+}
+
+.sheet-edit .sheet-field-error-block .sheet-field-error {
+  margin: 2px 0;
+}
+
+.sheet-edit .sheet-tags {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.sheet-edit .sheet-tags-list {
+  font-size: 13px;
+  color: var(--hint);
+}
+
+.sheet-segmented {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 6px;
+}
+
+.sheet-segment {
+  padding: 8px 4px;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  background: var(--bg);
+  color: var(--text);
+  font: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.sheet-segment.selected {
+  background: var(--accent);
+  color: var(--accent-text);
+  border-color: transparent;
+}
+
+.sheet-edit .sheet-actions {
+  display: flex;
+  gap: 10px;
+  margin-top: 4px;
+}
+
+.sheet-edit .sheet-actions .button-primary {
+  flex: 1;
+}
+
+.sheet-edit .sheet-status-row {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
