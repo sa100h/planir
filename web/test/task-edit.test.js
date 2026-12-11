@@ -6,6 +6,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { statusChoices } from '../src/components/statuses.js';
 
 // Минимальный DOM (тот же паттерн, что в task-counts.test.js).
 class TestNode {
@@ -282,9 +283,10 @@ test('bottom-sheet меняет приоритет и статус', async () =>
   assert.ok(p2, 'кнопка P2 присутствует');
   p2.dispatch('click');
 
-  // Статус → В работу.
-  const doing = findAll(container, 'button').find((node) => node.className.split(' ').includes('button-status') && node.textContent === 'В работу');
-  assert.ok(doing, 'кнопка «В работу» присутствует');
+  // Статус → В работу (метка берётся из того же словаря, что и в UI).
+  const doingLabel = statusChoices('todo').find((choice) => choice.status === 'doing').label;
+  const doing = findAll(container, 'button').find((node) => node.className.split(' ').includes('button-status') && node.textContent === doingLabel);
+  assert.ok(doing, 'кнопка перехода в «В работу» присутствует');
   doing.dispatch('click');
 
   await waitFor(() => calls.some((call) => call.path === '/tasks/task-1/status'));
