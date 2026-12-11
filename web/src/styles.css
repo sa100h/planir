@@ -1226,6 +1226,10 @@ body.compact .gantt-label { font-size: 12px; }
   -webkit-user-select: none;
   -webkit-touch-callout: none;
   position: relative;
+  /* +, микрофон и замок — одного размера: маленький значок, не эмодзи-«лица» */
+  font-size: 18px;
+  line-height: 1;
+  font-weight: 700;
 }
 
 .sq-btn.recording {
@@ -1241,45 +1245,27 @@ body.compact .gantt-label { font-size: 12px; }
   box-shadow: 0 0 0 4px rgba(227, 93, 106, 0.28);
 }
 
-/* Панель записи над нижней навигацией (R6). */
-.rec-banner {
-  position: fixed;
-  left: 12px;
-  right: 12px;
-  bottom: calc(78px + env(safe-area-inset-bottom, 0px));
-  z-index: 25;
-  display: none;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  padding: 10px 12px;
-  background: var(--bg-secondary);
-  border: 1px solid var(--border-head);
-  border-radius: 14px;
-  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.3);
-  font-size: 13px;
-  color: var(--text);
-}
-
-.rec-banner.show {
+/* Жесты кнопки «+» (0.3.0-5): подпись состояния под кнопкой — тонкая,
+   без плавающего окна. Скрыта, пока пуста. */
+.add-cell {
   display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
 }
 
-.rec-stop {
-  flex-shrink: 0;
-  border: 0;
-  border-radius: 10px;
-  background: var(--danger);
-  color: #fff;
-  padding: 8px 14px;
-  font: inherit;
-  font-size: 13px;
+.add-caption {
+  font-size: 10px;
+  line-height: 1.3;
   font-weight: 600;
-  cursor: pointer;
+  color: var(--muted);
+  text-align: center;
+  max-width: 76px;
 }
 
-.rec-stop:active {
-  transform: scale(0.96);
+.add-caption:empty {
+  display: none;
 }
 
 /* ── Bottom-sheet редактирования задачи (0.3.0-4) ─────────────────────────── */
