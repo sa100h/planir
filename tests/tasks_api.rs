@@ -1753,3 +1753,116 @@ async fn update_start_at_and_reject_start_after_due() -> Result<(), Box<dyn Erro
     let _ = user_id;
     Ok(())
 }
+
+#[tokio::test]
+async fn counts_aggregate_all_tasks() -> Result<(), Box<dyn Error>> {
+    let Some(app) = live_app().await? else {
+        return Ok(());
+    };
+    let uid = unique_uid();
+    app.consented_user(uid).await?;
+
+    // 120 задач: приоритеты 0..=3 по кругу (30 в каждом бакете).
+    let priorities = [0, 1, 2, 3];
+    let mut created = Vec::new();
+    for i in 0..120 {
+        let task = app
+            .create(
+                uid,
+                &format!("Задача {i}"),
+                json!({ "priority": priorities[i % 4] }),
+            )
+            .await?;
+        created.push(task);
+    }
+
+    // Закрываем первую приоритет-0 и первую приоритет-1 задачу.
+    for task in created.iter().take(2) {
+        let id = id_of(task);
+        let response = app
+            .call(
+                Method::PATCH,
+                &format!("/api/v1/tasks/{id}/status"),
+                uid,
+                Some(json!({ "status": "done" })),
+            )
+            .await?;
+        assert_eq!(
+            response.status(),
+            StatusCode::OK,
+            "смена статуса на done: {}",
+            response.text().await?
+        );
+    }
+
+    let response = app.call(Method::GET, "/api/v1/tasks/counts", uid, None).await?;
+    assert_eq!(
+        response.status(),
+        StatusCode::OK,
+        "счётчики обязаны отдавать 200: {}",
+        response.text().await?
+    );
+    let body: Value = response.json().await?;
+
+    assert_eq!(body["all"], json!(120), "all — все задачи: {body}");
+    assert_eq!(body["done"], json!(2), "done — закрытые задачи: {body}");
+    assert_eq!(body["p0"], json!(29), "p0 — невыполненные приоритет 0: {body}");
+    assert_eq!(body["p1"], json!(29), "p1 — невыполненные приоритет 1: {body}");
+    assert_eq!(body["p2"], json!(30), "p2 — невыполненные приоритет 2: {body}");
+    assert_eq!(body["p3"], json!(30), "p3 — невыполненные приоритет 3: {body}");
+
+    let buckets = body["p0"].as_i64().unwrap_or_default()
+        + body["p1"].as_i64().unwrap_or_default()
+        + body["p2"].as_i64().unwrap_or_default()
+        + body["p3"].as_i64().unwrap_or_default();
+    let done = body["done"].as_i64().unwrap_or_default();
+    let all = body["all"].as_i64().unwrap_or_default();
+    assert_eq!(
+        buckets + done,
+        all,
+        "инвариант p0+p1+p2+p3+done == all: {body}"
+    );
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn counts_are_isolated_per_user() -> Result<(), Box<dyn Error>> {
+    let Some(app) = live_app().await? else {
+        return Ok(());
+    };
+    let uid = unique_uid();
+    let other_uid = unique_uid();
+    app.consented_user(uid).await?;
+    app.consented_user(other_uid).await?;
+
+    app.create(uid, "Моя задача", json!({ "priority": 2 })).await?;
+    for i in 0..5 {
+        app.create(other_uid, &format!("Чужая задача {i}"), json!({ "priority": 1 }))
+            .await?;
+    }
+
+    let response = app.call(Method::GET, "/api/v1/tasks/counts", uid, None).await?;
+    assert_eq!(
+        response.status(),
+        StatusCode::OK,
+        "счётчики обязаны отдавать 200: {}",
+        response.text().await?
+    );
+    let body: Value = response.json().await?;
+    assert_eq!(body["all"], json!(1), "все задачи только своего пользователя: {body}");
+    assert_eq!(body["done"], json!(0), "{body}");
+    assert_eq!(body["p2"], json!(1), "свой приоритет в своём бакете: {body}");
+
+    let response = app.call(Method::GET, "/api/v1/tasks/counts", other_uid, None).await?;
+    assert_eq!(response.status(), StatusCode::OK);
+    let body: Value = response.json().await?;
+    assert_eq!(body["all"], json!(5), "чужой набор целиком: {body}");
+    assert_eq!(body["p1"], json!(5), "чужие задачи не утекают в свой набор: {body}");
+
+    // Без аутентификации — 401, как у GET /tasks.
+    let response = app.call_anonymous(Method::GET, "/api/v1/tasks/counts").await?;
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+
+    Ok(())
+}
