@@ -50,7 +50,8 @@ use crate::auth::AuthUser;
 use crate::calendar::sync;
 use crate::error::AppError;
 use crate::http::dto::task::{
-    CreateTaskRequest, StatusChangeRequest, TaskListQuery, TaskListResponse, UpdateTaskRequest,
+    CreateTaskRequest, StatusChangeRequest, TaskCountsResponse, TaskListQuery, TaskListResponse,
+    UpdateTaskRequest,
 };
 use crate::http::reject::JsonBody;
 use crate::http::routes::consented_profile;
@@ -63,6 +64,7 @@ use crate::tasks::repo::{self, TaskRepoError};
 pub fn router() -> Router<AppState> {
     Router::new()
         .route("/api/v1/tasks", get(list_tasks).post(create_task))
+        .route("/api/v1/tasks/counts", get(count_tasks))
         .route(
             "/api/v1/tasks/{id}",
             get(get_task).put(update_task).delete(delete_task),
@@ -86,6 +88,25 @@ async fn list_tasks(
         .await
         .map_err(task_error)?;
     Ok(Json(TaskListResponse::new(slice)))
+}
+
+/// `GET /api/v1/tasks/counts` — агрегат счётчиков по всем задачам пользователя.
+///
+/// Без пагинации и фильтров: `all`/`done`/`p0..p3` — по всем задачам
+/// пользователя одним SQL-агрегатом. Ответ без кэша — цифры зависят от
+/// изменяемых данных.
+///
+/// # Ошибки
+/// `AppError::Forbidden` — нет согласия (403); `AppError::Database` — сбой БД (500).
+async fn count_tasks(
+    State(state): State<AppState>,
+    user: AuthUser,
+) -> Result<Json<TaskCountsResponse>, AppError> {
+    let profile = consented_profile(&state, &user).await?;
+    let counts = repo::counts_by_user(state.pool(), profile.id)
+        .await
+        .map_err(task_error)?;
+    Ok(Json(TaskCountsResponse::new(counts)))
 }
 
 /// `POST /api/v1/tasks` — создать задачу.
