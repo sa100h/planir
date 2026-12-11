@@ -1,26 +1,29 @@
-# Планир 0.3.4 — редактирование задачи: PATCH и bottom-sheet
+# Планир 0.3.5 — каркас: без отладочной статус-строки
 
-0.3.4 — релиз поверх v0.3.3: редактирование задачи — серверный PATCH `/api/v1/tasks/{id}`
-(алиас на partial-update, PUT сохранён) и bottom-sheet «Редактировать» в Mini App.
+0.3.5 — релиз поверх v0.3.4: уборка отладочной статус-строки из каркаса Mini App
+(экраны показывают свои заголовки, диагностика — `globalThis.plannir.diag`).
 
-## Что вошло (сборка из `v0.3.3..HEAD`)
+## Что вошло (сборка из `v0.3.4..HEAD`)
 
-**Редактирование задачи (0.3.0-4 · t_6a9bfa5c)**
-- Сервер: `PATCH` на `/api/v1/tasks/{id}` (alias существующего partial-update; PUT сохранён, `/status` нетронут), partial body, camelCase-ключи валидации (`startAt`/`title`), null-clear; `due_has_time` в DTO/domain/repo.
-- Фронт: bottom-sheet «Редактировать» (название, описание, срок + «без времени», начало, приоритет, статус, удаление) с оптимистичным обновлением списка/матрицы/Ганта и откатом при ошибке.
-- Тесты: +6 Rust (PATCH per-field, partial, null-clear, 422, 404, граница title), +4 JS (открытие, сохранение, откат, статус/приоритет).
-- `docs/tasks/0.3.4.md` — отчёт.
-
-**Документация**
-- Отчёт, отрисованный в шаге 0.3.4: `docs/tasks/0.3.4.md` (SHA обновлён).
+**0.3.0-9 · Убрать отладочную статус-строку из каркаса (t_aa027afb)**
+- `index.html`: удалены `<h1>Планир</h1>` и `<p id="app-status">` (дубликат/дебаг — у каждого экрана свой заголовок).
+- `tma.js`: диагностика — `globalThis.plannir.diag` + `console.debug` (dev), без записи в DOM; критические состояния отрисовывает `errorBlock` из `states.js`.
+- `calendar/index.js`: добавлен заголовок `<h2>Календарь</h2>`.
+- `styles.css`: удалены стили `#app-status`.
+- `CSP.md`: уточнена ссылка на `textContent`.
+- Новый тест `tma-shell.test.js` (5 тестов).
+- `docs/tasks/0.3.5.md` — отчёт (51 строчка).
 
 ## Проверка
 
-- `cargo metadata --no-deps` → plannir 0.3.4 (bump версии);
-- Гейты предыдущей карты (t_6a9bfa5c, hand-verified на 5a58eaa): fmt 0, clippy `-D warnings` 0, `cargo test --workspace` 235 passed 0 failed 0 ignored, `cargo deny` ok, `npm test` 233 pass, `npm run build` exit 0;
-- CI на `main` до bump версии (1136448) — clippy/deny/audit/fmt/web/test/build-release/stand + Security 2/2, success (handoff t_6a9bfa5c);
-- CI Release по тегу `v0.3.4` — см. финал релиза.
+- CI на `main` @ 785542e — зелёный: CI `main` success (16:37:38, id 48827072331) и Security `main` success (16:37:38, id 48827072298);
+- 8/8 CI-джоб зелёные: fmt, deny, web, clippy, audit, test, build-release, stand (handoff t_385cc185); 2/2 Security джоба green;
+- `cargo test --workspace` 538 passed / 0 failed (handoff t_385cc185); `npm test` 238 passed / 0 failed; `npm run build` exit 0 (html 1.35 kB / css 18.91 kB / js 129.25 kB);
+- В собранном `dist/index.html` нет `#app-status`, `grep app-status` по `web/` пуст (только test-строки); `globalThis.plannir={diag:a}` присутствует в бандле;
+- `cargo deny` ok (advisories/bans/licenses/sources);
+- джоб «Стенд / k6 500 RPS / restore drill» в прогоне НЕ выполнялся (skipped, green run, not executed);
+- CI Release по тегу `v0.3.5` — см. финал релиза.
 
 ## Раскатка
 
-Образ публикуется автоматически (`release.yml` → `publish-image`). Развёртывание на прод-хост — вручную, по `docs/ops/deploy.md` §4. Откат — предыдущий digest (v0.3.3).
+Образ публикуется автоматически (`release.yml` → `publish-image`). Развёртывание на прод-хост — вручную, по `docs/ops/deploy.md` §4. Откат — предыдущий digest (v0.3.4).
