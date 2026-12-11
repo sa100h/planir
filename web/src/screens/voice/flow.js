@@ -12,8 +12,12 @@ import { createRecorder, microphoneErrorText } from './recorder.js';
 import {
   editAttemptsLeft,
   extensionFor,
+  MIN_STAGE_MS,
+  nextStage,
   POLL_ATTEMPTS,
   pollOutcome,
+  stageForPayload,
+  stageHoldMs,
   voiceErrors,
 } from './logic.js';
 
@@ -28,6 +32,9 @@ import {
  * @property {() => boolean} isCancelled отменён ли текущий проход.
  * @property {(value: boolean) => void} setCancelled отметить отмену.
  * @property {(error: object) => void} failWith показать отказ.
+ * @property {() => number} now отметки времени этапов (испытания — фейк).
+ * @property {number|null} stageSince когда начался текущий этап.
+ * @property {object|null} lastResult записанная запись для повторной отправки.
  */
 
 // ── запись ───────────────────────────────────────────────────────────────
@@ -38,6 +45,8 @@ export async function startRecording(ctx) {
   state.error = null;
   state.hint = null;
   ctx.setCancelled(false);
+  ctx.stageSince = ctx.now();
+  ctx.clearLastResult?.();
   const recorder = createRecorder({
     onTick: (seconds) => {
       state.seconds = seconds;
@@ -78,6 +87,7 @@ export function cancelRecording(ctx) {
   const { state, render } = ctx;
   ctx.getRecorder()?.cancel();
   ctx.setRecorder(null);
+  ctx.clearLastResult?.();
   state.seconds = 0;
   state.phase = 'idle';
   state.hint = 'Запись отменена.';
@@ -86,16 +96,59 @@ export function cancelRecording(ctx) {
 
 // ── загрузка и разбор ────────────────────────────────────────────────────
 
+/** Минимальная длительность этапа (см. `logic.js::stageHoldMs`). */
+async function holdStage(ctx, minMs = MIN_STAGE_MS) {
+  const since = ctx.stageSince ?? ctx.now();
+  const wait = stageHoldMs(ctx.now(), since, minMs);
+  if (wait > 0) {
+    await ctx.pause(wait);
+  }
+}
+
+/**
+ * Переключиться на этап: удержать текущий ≥ hold мс, затем перерисовать.
+ * Этап помечается как «видимый» только если сейчас он реально показан —
+ * у держания есть смысл с момента появления в экране, не раньше.
+ */
+async function setStage(ctx, stage, { hold = MIN_STAGE_MS } = {}) {
+  const uiPhase = stage === 'done' ? 'confirm' : stage;
+  if (hold > 0) {
+    await holdStage(ctx, hold);
+  }
+  ctx.stageSince = ctx.now();
+  ctx.state.phase = uiPhase;
+  if (stage === 'uploading') {
+    ctx.state.processingStartedAt = ctx.now();
+    ctx.state.elapsedSec = 0;
+  }
+  ctx.render();
+}
+
+/** Применить событие к машине: сменить UI-фазу или показать отказ. */
+async function transition(ctx, event, { hold = MIN_STAGE_MS } = {}) {
+  const current = ctx.state.phase;
+  const target = nextStage(current, event);
+  if (target === null) {
+    return false;
+  }
+  const holdable = ['recording', 'uploading', 'recognizing', 'parsing'].includes(current);
+  await setStage(ctx, target, { hold: holdable ? hold : 0 });
+  return true;
+}
+
 /** Отправить запись и запустить опрос разбора. */
 export async function uploadRecord(ctx, result) {
-  const { client, state, render } = ctx;
+  const { client, state } = ctx;
   if (ctx.isCancelled()) {
     return;
   }
-  state.phase = 'uploading';
+  // Запись остаётся в памяти, чтобы «Повторить» мог отправить её снова.
+  ctx.setLastResult?.(result);
   state.size = result.blob.size;
   state.seconds = 0;
-  render();
+  state.elapsedSec = 0;
+  // recording → uploading / idle → uploading через машину состояний.
+  await transition(ctx, 'send');
 
   const name = `voice.${extensionFor(result.mimeType)}`;
   const form = new FormData();
@@ -113,44 +166,17 @@ export async function uploadRecord(ctx, result) {
   }
 
   state.jobId = job?.id ?? null;
-  state.phase = 'processing';
-  state.jobStatus = 'pending';
-  render();
+  // Переход uploading → recognizing через машину состояний.
+  await transition(ctx, 'upload-ok');
+  if (ctx.isCancelled()) {
+    return;
+  }
   await pollJob(ctx, state.jobId);
-}
-
-/** Применить один ответ опроса к состоянию. Возвращает `true`, если опрос окончен. */
-function applyPollPayload(ctx, payload, unknownStreak) {
-  const { state, render } = ctx;
-  const outcome = pollOutcome({
-    status: payload?.status ?? 'unknown',
-    pendingId: payload?.pendingId ?? null,
-    error: payload?.error ?? null,
-    unknownStreak,
-  });
-  if (outcome.kind === 'failed') {
-    ctx.failWith(outcome.error);
-    return { done: true, streak: unknownStreak };
-  }
-  if (outcome.kind === 'confirm') {
-    state.jobStatus = payload.status;
-    state.pendingId = payload.pendingId;
-    state.fields = payload.fields ?? {};
-    state.editText = String(payload.fields?.transcript ?? '');
-    state.attemptsLeft = null;
-    state.phase = 'confirm';
-    render();
-    return { done: true, streak: unknownStreak };
-  }
-  state.jobStatus = payload?.status ?? 'unknown';
-  state.phase = 'processing';
-  render();
-  return { done: false, streak: outcome.streak ?? 0 };
 }
 
 /** Опрашивать разбор, пока он не закончится или не выйдет время. */
 export async function pollJob(ctx, jobId) {
-  const { client, pause } = ctx;
+  const { client, pause, state } = ctx;
   if (!jobId) {
     ctx.failWith(voiceErrors.noJob());
     return;
@@ -168,11 +194,35 @@ export async function pollJob(ctx, jobId) {
       ctx.failWith(error);
       return;
     }
-    const step = applyPollPayload(ctx, payload, unknownStreak);
-    if (step.done) {
+    const outcome = pollOutcome({
+      status: payload?.status ?? 'unknown',
+      pendingId: payload?.pendingId ?? null,
+      error: payload?.error ?? null,
+      unknownStreak,
+    });
+    if (outcome.kind === 'failed') {
+      ctx.failWith(outcome.error);
       return;
     }
-    unknownStreak = step.streak;
+    if (outcome.kind === 'confirm') {
+      state.jobStatus = payload.status;
+      state.pendingId = payload.pendingId;
+      state.fields = payload.fields ?? {};
+      state.editText = String(payload.fields?.transcript ?? '');
+      state.attemptsLeft = null;
+      // Пока подтверждение не появилось, этап «разбираю задачу» держится ≥ MIN_STAGE_MS.
+      await transition(ctx, 'done');
+      return;
+    }
+    state.jobStatus = payload?.status ?? 'unknown';
+    const transcript = payload?.fields?.transcript ?? null;
+    const target = stageForPayload({ status: state.jobStatus, transcript });
+    if (target === 'parsing' && state.phase !== 'parsing') {
+      await transition(ctx, 'transcript');
+    } else if (state.phase !== 'recognizing' && state.phase !== 'parsing') {
+      await transition(ctx, 'upload-ok');
+    }
+    unknownStreak = outcome.streak ?? 0;
   }
   ctx.failWith(voiceErrors.timeout());
 }
