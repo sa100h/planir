@@ -1,24 +1,32 @@
 // R6 — жесты кнопки «+»: чистые переходы конечного автомата.
 //
 // `createGestureCore` не знает о DOM и таймерах: испытания только про
-// порядок состояний. Взаимодействие с DOM (иконка, панель, вибрация) живёт в
-// `attachAddGesture` — её покрывают ручные проверки и экранная приёмка, а не Node.
+// порядок состояний. `attachAddGesture` (DOM, таймеры, вибрация) покрывается
+// интеграционными тестами ниже с заглушками `MediaRecorder`/`navigator.mediaDevices`
+// (без jsdom — новой зависимости не добавляем).
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { mock } from 'node:test';
 
 import {
   createGestureCore,
+  attachAddGesture,
   HOLD_MS,
   LOCK_DELTA_Y,
+  CANCEL_DELTA_X,
   ICON_PLUS,
   ICON_MIC,
   ICON_LOCK,
 } from '../src/components/add-gesture.js';
 
+const X0 = 200;
+const Y0 = 300;
+
 test('константы ТЗ: 500 мс удержание, 36 px свайп, значки', () => {
   assert.equal(HOLD_MS, 500);
   assert.equal(LOCK_DELTA_Y, 36);
+  assert.equal(CANCEL_DELTA_X, 36);
   assert.equal(ICON_PLUS, '+');
   assert.equal(ICON_MIC, '🎙');
   assert.equal(ICON_LOCK, '🔒');
@@ -28,7 +36,7 @@ test('тап (< 500 мс): down → up в holding, возвращаемся в i
   const core = createGestureCore();
   assert.equal(core.state, 'idle');
 
-  const start = core.down(300);
+  const start = core.down(X0, Y0);
   assert.equal(start.action, 'startTimer');
   assert.equal(start.holdMs, 500);
   assert.equal(core.state, 'holding');
@@ -40,7 +48,7 @@ test('тап (< 500 мс): down → up в holding, возвращаемся в i
 
 test('удержание >= 500 мс: таймер сработал → recording', () => {
   const core = createGestureCore();
-  core.down(320);
+  core.down(X0, Y0);
   assert.equal(core.state, 'holding');
 
   const fired = core.timerFire();
@@ -50,7 +58,7 @@ test('удержание >= 500 мс: таймер сработал → recordin
 
 test('удержание: отмена тапа до таймера — не recording', () => {
   const core = createGestureCore();
-  core.down(100);
+  core.down(X0, Y0);
   assert.equal(core.state, 'holding');
 
   const up = core.up();
@@ -63,10 +71,10 @@ test('удержание: отмена тапа до таймера — не rec
 
 test('повторный down в holding перезапускает таймер', () => {
   const core = createGestureCore();
-  const first = core.down(10);
+  const first = core.down(X0, Y0);
   assert.equal(first.action, 'startTimer');
 
-  const second = core.down(40);
+  const second = core.down(X0 + 30, Y0 + 30);
   assert.equal(second.action, 'startTimer');
   assert.equal(second.holdMs, 500);
   assert.equal(core.state, 'holding');
@@ -74,33 +82,109 @@ test('повторный down в holding перезапускает таймер
 
 test('свайп вверх в recording фиксирует запись (locked)', () => {
   const core = createGestureCore();
-  core.down(300);
+  core.down(X0, Y0);
   core.timerFire();
   assert.equal(core.state, 'recording');
 
   // Менее 36 px — не фиксация.
-  assert.equal(core.move(280).action, 'ignore');
+  assert.equal(core.move(X0, Y0 - 20).action, 'ignore');
   assert.equal(core.state, 'recording');
 
   // 36 px вверх — фиксация.
-  assert.equal(core.move(264).action, 'locked');
+  assert.equal(core.move(X0, Y0 - 40).action, 'locked');
   assert.equal(core.state, 'locked');
 });
 
 test('свайп вниз не фиксирует запись', () => {
   const core = createGestureCore();
-  core.down(300);
+  core.down(X0, Y0);
   core.timerFire();
 
-  assert.equal(core.move(400).action, 'ignore');
+  assert.equal(core.move(X0, Y0 + 100).action, 'ignore');
   assert.equal(core.state, 'recording');
 });
 
-test('фиксация: подъём пальца на локed НЕ останавливает запись', () => {
+test('свайп влево ≥ порога отменяет запись (cancel → idle)', () => {
   const core = createGestureCore();
-  core.down(300);
+  core.down(X0, Y0);
   core.timerFire();
-  core.move(260);
+  assert.equal(core.state, 'recording');
+
+  // Менее порога — игнорируем.
+  assert.equal(core.move(X0 - 20, Y0).action, 'ignore');
+  assert.equal(core.state, 'recording');
+
+  // 40 px влево — отмена.
+  const canceled = core.move(X0 - 40, Y0);
+  assert.equal(canceled.action, 'cancel');
+  assert.equal(core.state, 'idle');
+});
+
+test('свайп вправо не отменяет и не фиксирует', () => {
+  const core = createGestureCore();
+  core.down(X0, Y0);
+  core.timerFire();
+
+  assert.equal(core.move(X0 + 60, Y0).action, 'ignore');
+  assert.equal(core.state, 'recording');
+});
+
+test('диагональ: горизонталь → отмена, вертикаль → фиксация', () => {
+  const core = createGestureCore();
+  core.down(X0, Y0);
+  core.timerFire();
+
+  // |dx| = 40 > |dy| = 30 — горизонталь, отмена.
+  assert.equal(core.move(X0 - 40, Y0 - 30).action, 'cancel');
+  assert.equal(core.state, 'idle');
+
+  const core2 = createGestureCore();
+  core2.down(X0, Y0);
+  core2.timerFire();
+
+  // |dy| = 40 > |dx| = 30 — вертикаль, фиксация.
+  assert.equal(core2.move(X0 + 30, Y0 - 40).action, 'locked');
+  assert.equal(core2.state, 'locked');
+});
+
+test('отмена не ломает повторное удержание (два цикла подряд)', () => {
+  const core = createGestureCore();
+
+  // Первый цикл: удержание → отмена свайпом влево.
+  core.down(X0, Y0);
+  core.timerFire();
+  assert.equal(core.move(X0 - 40, Y0).action, 'cancel');
+  assert.equal(core.state, 'idle');
+
+  // Второй цикл: снова фиксация и повторное нажатие — остановка.
+  core.down(X0 + 40, Y0);
+  assert.equal(core.state, 'holding');
+  assert.equal(core.timerFire().action, 'recording');
+  assert.equal(core.move(X0 + 40, Y0 - 40).action, 'locked');
+  assert.equal(core.state, 'locked');
+  assert.equal(core.down(X0, Y0).action, 'stopLocked');
+  assert.equal(core.state, 'idle');
+});
+
+test('движение до фиксации (до таймера) не ломает сценарий', () => {
+  const core = createGestureCore();
+  core.down(X0, Y0);
+  assert.equal(core.state, 'holding');
+
+  // Палец норовит свайпнуть, пока таймер не истёк.
+  assert.equal(core.move(X0 - 60, Y0 - 60).action, 'ignore');
+  assert.equal(core.state, 'holding');
+
+  // И таймер срабатывает как обычно.
+  assert.equal(core.timerFire().action, 'recording');
+  assert.equal(core.state, 'recording');
+});
+
+test('фиксация: подъём пальца на locked НЕ останавливает запись', () => {
+  const core = createGestureCore();
+  core.down(X0, Y0);
+  core.timerFire();
+  core.move(X0, Y0 - 40);
   assert.equal(core.state, 'locked');
 
   const up = core.up();
@@ -110,18 +194,18 @@ test('фиксация: подъём пальца на локed НЕ остан�
 
 test('фиксация: повторное нажатие останавливает запись', () => {
   const core = createGestureCore();
-  core.down(300);
+  core.down(X0, Y0);
   core.timerFire();
-  core.move(260);
+  core.move(X0, Y0 - 40);
   assert.equal(core.state, 'locked');
 
-  const stop = core.down(100);
+  const stop = core.down(X0, Y0 - 60);
   assert.equal(stop.action, 'stopLocked');
 });
 
 test('подъём пальца в recording — stopRecording', () => {
   const core = createGestureCore();
-  core.down(300);
+  core.down(X0, Y0);
   core.timerFire();
   assert.equal(core.state, 'recording');
 
@@ -132,14 +216,14 @@ test('подъём пальца в recording — stopRecording', () => {
 
 test('pointercancel возвращает исходное состояние', () => {
   const core = createGestureCore();
-  core.down(300);
+  core.down(X0, Y0);
 
   const canceledHolding = core.cancel();
   assert.equal(canceledHolding.action, 'cancel');
   assert.equal(canceledHolding.from, 'holding');
   assert.equal(core.state, 'idle');
 
-  core.down(300);
+  core.down(X0, Y0);
   core.timerFire();
   const canceledRecording = core.cancel();
   assert.equal(canceledRecording.from, 'recording');
@@ -148,39 +232,226 @@ test('pointercancel возвращает исходное состояние', (
 
 test('move вне записи игнорируется', () => {
   const core = createGestureCore();
-  assert.equal(core.move(100).action, 'ignore');
+  assert.equal(core.move(X0, Y0 - 40).action, 'ignore');
 
-  core.down(300);
-  assert.equal(core.move(100).action, 'ignore');
+  core.down(X0, Y0);
+  assert.equal(core.move(X0, Y0 - 40).action, 'ignore');
   assert.equal(core.state, 'holding');
 });
 
 test('регресс R6-R2: после stopLocked кнопка жива — следующий down стартует таймер', () => {
   const core = createGestureCore();
-  core.down(300);
+  core.down(X0, Y0);
   core.timerFire();
-  assert.equal(core.move(260).action, 'locked');
+  assert.equal(core.move(X0, Y0 - 40).action, 'locked');
   assert.equal(core.state, 'locked');
 
   // Повторное нажатие — стоп зафиксированной записи.
-  assert.equal(core.down(100).action, 'stopLocked');
+  assert.equal(core.down(X0, Y0 - 100).action, 'stopLocked');
   assert.equal(core.state, 'idle');
 
   // Кнопка жива: следующий down стартует таймер, up даёт тап.
-  const again = core.down(320);
+  const again = core.down(X0, Y0 + 20);
   assert.equal(again.action, 'startTimer');
   assert.equal(core.state, 'holding');
   assert.equal(core.up().action, 'tap');
   assert.equal(core.state, 'idle');
 
   // Второй прогон удержания: таймер срабатывает, запись начинается.
-  core.down(300);
+  core.down(X0, Y0);
   assert.equal(core.timerFire().action, 'recording');
   assert.equal(core.state, 'recording');
   // И свайп вверх снова фиксирует запись.
-  assert.equal(core.move(260).action, 'locked');
+  assert.equal(core.move(X0, Y0 - 40).action, 'locked');
   assert.equal(core.state, 'locked');
   // И остановка зафиксированной записи через повторное нажатие.
-  assert.equal(core.down(100).action, 'stopLocked');
+  assert.equal(core.down(X0, Y0).action, 'stopLocked');
   assert.equal(core.state, 'idle');
+});
+
+// ── DOM-уровень: кнопка + заглушки рекордера ──────────────────────────────────
+
+/** Минимальная заглушка DOM, которая не требует jsdom (новая зависимость не добавляется). */
+function fakeClassList() {
+  const set = new Set();
+  return {
+    add: (c) => set.add(c),
+    remove: (c) => set.delete(c),
+    has: (c) => set.has(c),
+  };
+}
+
+function fakeButton() {
+  const listeners = {};
+  const caption = { className: 'add-caption', textContent: '' };
+  const cell = {
+    querySelector: (sel) => (sel === '.add-caption' ? caption : null),
+  };
+  const btn = {
+    classList: fakeClassList(),
+    style: {},
+    textContent: '+',
+    parentElement: cell,
+    setPointerCapture() {},
+    addEventListener(t, h) {
+      (listeners[t] ??= []).push(h);
+    },
+    removeEventListener(t, h) {
+      listeners[t] = (listeners[t] ?? []).filter((x) => x !== h);
+    },
+    _listeners: listeners,
+    _caption: caption,
+  };
+  return btn;
+}
+
+function emit(btn, type, event = {}) {
+  const evt = { preventDefault() {}, pointerId: 1, ...event };
+  for (const h of btn._listeners[type] ?? []) {
+    h(evt);
+  }
+}
+
+function flush() {
+  return new Promise((resolve) => setImmediate(resolve));
+}
+
+function installFakeMedia() {
+  const origNav = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+  const origMR = Object.getOwnPropertyDescriptor(globalThis, 'MediaRecorder');
+  const origRAF = Object.getOwnPropertyDescriptor(globalThis, 'requestAnimationFrame');
+  const state = { getUserMediaCalls: 0 };
+  Object.defineProperty(globalThis, 'navigator', {
+    value: {
+      mediaDevices: {
+        getUserMedia: async () => {
+          state.getUserMediaCalls++;
+          return { getTracks: () => [{ stop() {} }] };
+        },
+      },
+      vibrate() {},
+    },
+    configurable: true,
+    writable: true,
+  });
+  class FakeRecorder {
+    constructor() {
+      this.state = 'inactive';
+      this.mimeType = 'audio/webm';
+    }
+    addEventListener() {}
+    start() {
+      this.state = 'recording';
+    }
+    stop() {
+      this.state = 'inactive';
+    }
+  }
+  globalThis.MediaRecorder = FakeRecorder;
+  globalThis.requestAnimationFrame = undefined;
+  return {
+    state,
+    restore() {
+      if (origNav) {
+        Object.defineProperty(globalThis, 'navigator', origNav);
+      } else {
+        delete globalThis.navigator;
+      }
+      if (origMR) {
+        Object.defineProperty(globalThis, 'MediaRecorder', origMR);
+      } else {
+        delete globalThis.MediaRecorder;
+      }
+      if (origRAF) {
+        Object.defineProperty(globalThis, 'requestAnimationFrame', origRAF);
+      } else {
+        delete globalThis.requestAnimationFrame;
+      }
+    },
+  };
+}
+
+test('свайп влево: запись отменена — ничего не отправлено, иконка «+», подпись пуста', async () => {
+  const fake = installFakeMedia();
+  try {
+    const btn = fakeButton();
+    const sent = [];
+    const unsupported = [];
+    const detach = attachAddGesture(btn, {
+      onText: () => assert.fail('тап не должен открыть экран создания во время записи'),
+      onVoiceRecorded: (r) => sent.push(r),
+      onUnsupported: () => unsupported.push(true),
+    });
+
+    mock.timers.enable({ apis: ['setTimeout'] });
+    try {
+      emit(btn, 'pointerdown', { clientX: X0, clientY: Y0 });
+      mock.timers.tick(HOLD_MS);
+      await flush();
+
+      assert.equal(fake.state.getUserMediaCalls, 1, 'микрофон должен открыться');
+      assert.equal(btn.textContent, ICON_MIC);
+      assert.equal(btn._caption.textContent, 'Запись…');
+
+      // Свайп влево 40 px — отмена.
+      emit(btn, 'pointermove', { clientX: X0 - 40, clientY: Y0 });
+      await flush();
+
+      assert.equal(btn.textContent, ICON_PLUS);
+      assert.equal(btn._caption.textContent, '');
+      assert.deepEqual(sent, [], 'файл НЕ отправляется');
+      assert.deepEqual(unsupported, []);
+
+      // Подъём пальца после отмены — ничего не отправляет.
+      emit(btn, 'pointerup', { clientX: X0 - 40, clientY: Y0 });
+      await flush();
+      assert.deepEqual(sent, [], 'после отмены и подъёма ничего не отправляется');
+    } finally {
+      mock.timers.reset();
+    }
+    detach.destroy();
+  } finally {
+    fake.restore();
+  }
+});
+
+test('фиксация свайпом вверх: 🔒; палец отпускается — запись остаётся; повторное нажатие отправляет файл', async () => {
+  const fake = installFakeMedia();
+  try {
+    const btn = fakeButton();
+    const sent = [];
+    const detach = attachAddGesture(btn, {
+      onText: () => {},
+      onVoiceRecorded: (r) => sent.push(r),
+    });
+
+    mock.timers.enable({ apis: ['setTimeout'] });
+    try {
+      emit(btn, 'pointerdown', { clientX: X0, clientY: Y0 });
+      mock.timers.tick(HOLD_MS);
+      await flush();
+
+      // Свайп вверх 40 px — фиксация.
+      emit(btn, 'pointermove', { clientX: X0, clientY: Y0 - 40 });
+      await flush();
+      assert.equal(btn.textContent, ICON_LOCK);
+      assert.equal(btn._caption.textContent, 'Зафиксировано');
+
+      // Подъём пальца — запись остаётся (ничего не отправляется).
+      emit(btn, 'pointerup', { clientX: X0, clientY: Y0 - 40 });
+      await flush();
+      assert.deepEqual(sent, []);
+
+      // Повторное нажатие → стоп → файл улетает, иконка «+».
+      emit(btn, 'pointerdown', { clientX: X0, clientY: Y0 - 60 });
+      await flush();
+      assert.equal(sent.length, 1, 'зафиксированная запись отправляется при остановке');
+      assert.equal(btn.textContent, ICON_PLUS);
+    } finally {
+      mock.timers.reset();
+    }
+    detach.destroy();
+  } finally {
+    fake.restore();
+  }
 });

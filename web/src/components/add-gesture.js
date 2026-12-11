@@ -1,20 +1,24 @@
-// Жесты кнопки «+» (R6): тап → экран создания, удержание → запись с вибросигналом
-// и пульсацией, свайп вверх → фиксация записи (🔒).
+// Жесты кнопки «+» (R6): тап → экран создания, удержание → запись с
+// вибросигналом и пульсацией, свайп вверх → фиксация записи (🔒),
+// свайп влево → отмена записи.
 //
 // `createGestureCore` — чистая машина переходов (без DOM и таймеров), её
 // покрывают юнит-тесты в web/test/add-gesture.test.js. `attachAddGesture` —
 // привязка к DOM-кнопке: таймер удержания, вибро, иконка «+» → 🎙 → 🔒,
-// AnalyserNode, показывающий громкость сигнала, и панель «🔴 Запись…» с кнопкой
-// «Готово». Запись уходит существующему потоку «Голос» (POST /api/v1/voice).
+// тонкая подпись состояния под кнопкой, AnalyserNode, показывающий громкость
+// сигнала. Запись уходит существующему потоку «Голос» (POST /api/v1/voice);
+// отмена (свайп влево) не отправляет файл никуда.
 
 import { createRecorder, isRecordSupported } from '../screens/voice/recorder.js';
-import { el } from './dom.js';
 
 /** Удержание длиннее этого интервала — это запись, а не тап (ранг 2 ТЗ §4). */
 export const HOLD_MS = 500;
 
 /** Сколько пикселей вверх свайп фиксирует запись (ранг 2 ТЗ §4). */
 export const LOCK_DELTA_Y = 36;
+
+/** Сколько пикселей влево свайп отменяет запись (0.3.0-5: тот же порог, что фиксация). */
+export const CANCEL_DELTA_X = 36;
 
 /** Значки кнопки по состояниям. */
 export const ICON_PLUS = '+';
@@ -25,19 +29,27 @@ export const ICON_LOCK = '🔒';
  * Чистый автомат жестов без DOM и таймеров.
  *
  * Состояния: `idle` (палец не нажат) → `holding` (идёт таймер) → `recording`
- * (таймер истёк) → `locked` (палец свайпнул вверх). `locked` → `stopLocked`
- * по нажатию или `Готово`.
+ * (таймер истёк) → `locked` (свайп вверх) / `idle` (свайп влево — отмена).
+ * `locked` → `stopLocked` по повторному нажатию.
+ *
+ * Направление свайпа определяется по доминирующей оси: горизонтальный свайп
+ * (|dx| ≥ |dy|) отменяет запись, если палец прошёл `cancelDeltaX` пикселей
+ * влево; свайп вправо не обрабатывается. Вертикальный свайп фиксирует запись,
+ * если палец прошёл `lockDeltaY` пикселей вверх.
  *
  * @param {object} [options]
  * @param {number} [options.holdMs] длительность удержания до записи.
  * @param {number} [options.lockDeltaY] порог свайпа вверх в пикселях.
+ * @param {number} [options.cancelDeltaX] порог свайпа влево в пикселях.
  */
-export function createGestureCore({ holdMs = HOLD_MS, lockDeltaY = LOCK_DELTA_Y } = {}) {
+export function createGestureCore({ holdMs = HOLD_MS, lockDeltaY = LOCK_DELTA_Y, cancelDeltaX = CANCEL_DELTA_X } = {}) {
   let state = 'idle';
+  let startX = null;
   let startY = null;
 
   function reset() {
     state = 'idle';
+    startX = null;
     startY = null;
   }
 
@@ -46,8 +58,8 @@ export function createGestureCore({ holdMs = HOLD_MS, lockDeltaY = LOCK_DELTA_Y 
       return state;
     },
 
-    /** Нажатие: `y` — координата события pointerdown. */
-    down(y) {
+    /** Нажатие: `x`/`y` — координаты события pointerdown. */
+    down(x, y) {
       if (state === 'locked') {
         // Палец уже отпущен — повторное нажатие останавливает запись.
         // Сбрасываем автомат: иначе кнопка остаётся мёртвой до pointercancel.
@@ -58,6 +70,7 @@ export function createGestureCore({ holdMs = HOLD_MS, lockDeltaY = LOCK_DELTA_Y 
         return { action: 'ignore' };
       }
       state = 'holding';
+      startX = x;
       startY = y;
       return { action: 'startTimer', holdMs };
     },
@@ -71,12 +84,30 @@ export function createGestureCore({ holdMs = HOLD_MS, lockDeltaY = LOCK_DELTA_Y 
       return { action: 'recording' };
     },
 
-    /** Движение пальца: `y` — текущая координата. */
-    move(y) {
-      if (state !== 'recording' || startY === null || typeof y !== 'number') {
+    /** Движение пальца: `x`/`y` — текущие координаты события pointermove. */
+    move(x, y) {
+      if (
+        state !== 'recording' ||
+        startX === null ||
+        startY === null ||
+        typeof x !== 'number' ||
+        typeof y !== 'number'
+      ) {
         return { action: 'ignore' };
       }
-      if (startY - y >= lockDeltaY) {
+      const dx = x - startX;
+      const dy = y - startY;
+      if (Math.abs(dx) >= Math.abs(dy)) {
+        // Ось — горизонталь. Свайп влево (x уменьшился) отменяет запись;
+        // свайп вправо не обрабатывается — сценарий не ломается.
+        if (dx <= -cancelDeltaX) {
+          reset();
+          return { action: 'cancel' };
+        }
+        return { action: 'ignore' };
+      }
+      // Ось — вертикаль. Свайп вверх фиксирует запись; вниз и мелкие движения игнорируются.
+      if (dy <= -lockDeltaY) {
         state = 'locked';
         return { action: 'locked' };
       }
@@ -94,8 +125,7 @@ export function createGestureCore({ holdMs = HOLD_MS, lockDeltaY = LOCK_DELTA_Y 
         return { action: 'stopRecording' };
       }
       if (state === 'locked') {
-        // Фиксированная запись остаётся — остановка только повторным нажатием
-        // или кнопкой «Готово».
+        // Фиксированная запись остаётся — остановка только повторным нажатием.
         return { action: 'ignore' };
       }
       return { action: 'ignore' };
@@ -131,13 +161,15 @@ function haptic(style) {
  * Привязать жесты к кнопке `+`.
  *
  * @param {HTMLElement} button кнопка, созданная `createDock` (`data-role='add'`).
+ *   Кнопка должна стоять внутри `.add-cell`: подпись состояния ищется в ней
+ *   (`.add-caption`). Если подписи нет — подпись молча пропускается.
  * @param {object} [options]
  * @param {() => void} [options.onText] тап — нужно открыть экран создания.
  * @param {(result: {blob: Blob, mimeType: string, seconds: number}) => void} [options.onVoiceRecorded]
  *   готовая запись — отправить через существующий поток «Голос» (вне этого модуля).
  * @param {() => void} [options.onUnsupported] запись недоступна или не началась —
  *   открыть экран «Голос» (он сам покажет запасной путь боту).
- * @returns {{destroy: () => void}} отписка от событий кнопки и панели.
+ * @returns {{destroy: () => void}} отписка от событий кнопки.
  */
 export function attachAddGesture(button, {
   onText = null,
@@ -153,8 +185,6 @@ export function attachAddGesture(button, {
   let analyserCtx = null;
   let analyser = null;
   let analyserRaf = null;
-  let banner = null;
-  let bannerText = null;
 
   function clearHoldTimer() {
     if (timer !== null) {
@@ -167,48 +197,26 @@ export function attachAddGesture(button, {
     button.textContent = symbol;
   }
 
+  function captionEl() {
+    const cell = button.parentElement;
+    if (!cell || typeof cell.querySelector !== 'function') {
+      return null;
+    }
+    return cell.querySelector('.add-caption');
+  }
+
+  function setCaption(text) {
+    const caption = captionEl();
+    if (caption) {
+      caption.textContent = text;
+    }
+  }
+
   function restoreButton() {
     button.classList.remove('recording', 'locked');
     button.style.transform = '';
     setIcon(ICON_PLUS);
-  }
-
-  function ensureBanner() {
-    if (banner || typeof document === 'undefined') {
-      return banner;
-    }
-    bannerText = el('span', { className: 'rec-text', text: '' });
-    banner = el('div', {
-      className: 'rec-banner',
-      attrs: { role: 'status', 'aria-live': 'polite' },
-      children: [
-        bannerText,
-        el('button', {
-          className: 'rec-stop',
-          text: 'Готово',
-          attrs: { type: 'button', 'data-role': 'rec-stop' },
-          on: { click: () => stopRecording() },
-        }),
-      ],
-    });
-    document.body.append(banner);
-    return banner;
-  }
-
-  function showBanner(kind) {
-    if (!ensureBanner()) {
-      return;
-    }
-    bannerText.textContent = kind === 'locked'
-      ? `${ICON_LOCK} Запись зафиксирована — можно отпустить палец`
-      : `🔴 Запись аудио… свайп вверх для ${ICON_LOCK}`;
-    banner.classList.add('show');
-  }
-
-  function hideBanner() {
-    if (banner) {
-      banner.classList.remove('show');
-    }
+    setCaption('');
   }
 
   function stopPulse() {
@@ -259,12 +267,11 @@ export function attachAddGesture(button, {
     haptic('medium');
     button.classList.add('recording');
     setIcon(ICON_MIC);
-    showBanner('recording');
+    setCaption('Запись…');
 
     if (!isSupported()) {
       core.reset();
       restoreButton();
-      hideBanner();
       onUnsupported?.();
       return;
     }
@@ -286,7 +293,6 @@ export function attachAddGesture(button, {
       core.reset();
       stopPulse();
       restoreButton();
-      hideBanner();
       onUnsupported?.();
     }
   }
@@ -300,7 +306,6 @@ export function attachAddGesture(button, {
     stream = null;
     recordingStarted = false;
     stopPulse();
-    hideBanner();
     restoreButton();
     if (!current || !wasStarted) {
       return;
@@ -319,7 +324,6 @@ export function attachAddGesture(button, {
     stream = null;
     recordingStarted = false;
     stopPulse();
-    hideBanner();
     restoreButton();
     current?.cancel();
   }
@@ -329,8 +333,9 @@ export function attachAddGesture(button, {
     try {
       button.setPointerCapture?.(event.pointerId);
     } catch { /* игнор */ }
+    const x = typeof event.clientX === 'number' ? event.clientX : (typeof event.pageX === 'number' ? event.pageX : 0);
     const y = typeof event.clientY === 'number' ? event.clientY : (typeof event.pageY === 'number' ? event.pageY : 0);
-    const result = core.down(y);
+    const result = core.down(x, y);
     if (result.action === 'stopLocked') {
       stopRecording();
       return;
@@ -348,17 +353,22 @@ export function attachAddGesture(button, {
   }
 
   function onPointerMove(event) {
+    const x = typeof event.clientX === 'number' ? event.clientX : (typeof event.pageX === 'number' ? event.pageX : null);
     const y = typeof event.clientY === 'number' ? event.clientY : (typeof event.pageY === 'number' ? event.pageY : null);
-    if (y === null) {
+    if (x === null || y === null) {
       return;
     }
-    const result = core.move(y);
+    const result = core.move(x, y);
     if (result.action === 'locked') {
       haptic('heavy');
       button.classList.remove('recording');
       button.classList.add('locked');
       setIcon(ICON_LOCK);
-      showBanner('locked');
+      setCaption('Зафиксировано');
+    } else if (result.action === 'cancel') {
+      // Свайп влево — отмена: вибро-отдача, файл не отправляется.
+      haptic('light');
+      cancelRecording();
     }
   }
 
@@ -399,10 +409,6 @@ export function attachAddGesture(button, {
       clearHoldTimer();
       stopPulse();
       cancelRecording();
-      if (banner && banner.parentNode) {
-        banner.remove();
-      }
-      banner = null;
       button.removeEventListener('pointerdown', onPointerDown);
       button.removeEventListener('pointermove', onPointerMove);
       button.removeEventListener('pointerup', onPointerUp);
