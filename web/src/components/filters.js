@@ -2,14 +2,15 @@
 //!
 //! Шапка: заголовок «Планир» слева, кнопка «🔍» справа; по тапу раскрывается
 //! строка поиска. Ниже — 6 кнопок-фильтров без текста с счётчиком в правом
-//! верхнем углу: 📋 невыполненные (по умолчанию), 🔥 P0, ⚡ P1, зелёная стрелка
-//! вверх ↑ (P2), ⏳ P3, ✓ выполненные.
+//! верхнем углу: 📋 все (по умолчанию), 🔥 P0, ⚡ P1, зелёная стрелка вверх ↑
+//! (P2), ⏳ P3, ✓ выполненные. Счётчики приходят с сервера (0.3.0-2) —
+//! агрегат по всем задачам; перерасчёт на клиенте убран.
 
 import { el } from './dom.js';
 
 /** Определения 6 фильтров-иконок в порядке отображения. */
 export const FILTERS = [
-  { id: 'all', icon: '📋', label: 'Невыполненные задачи' },
+  { id: 'all', icon: '📋', label: 'Все задачи' },
   { id: '0', icon: '🔥', label: 'P0 · Срочно' },
   { id: '1', icon: '⚡', label: 'P1 · Обычно' },
   { id: '2', icon: '↑', label: 'P2 · Позже', green: true },
@@ -85,26 +86,24 @@ export function filterTasks(tasks, value) {
 }
 
 /**
- * Счётчики для иконок: «невыполненные» — без выполненных; приоритетов —
- * невыполненные с таким приоритетом; выполненные — только выполненные.
+ * Свести ответ эндпоинта счётчиков (0.3.0-2: `{all, done, p0..p3}` — по всем
+ * задачам пользователя) к формату кнопок панели (`all`/`done`/`'0'`..`'3'`).
  *
- * @param {Array} tasks сырые задачи из API.
- * @returns {{all: number, done: number, 0: number, 1: number, 2: number, 3: number}}
+ * @param {object|null} apiCounts ответ `/tasks/counts`.
+ * @returns {Record<string, number>|null}
  */
-export function filterCounts(tasks) {
-  const counts = { all: 0, done: 0, '0': 0, '1': 0, '2': 0, '3': 0 };
-  for (const task of tasks) {
-    if (task.status === 'done') {
-      counts.done += 1;
-      continue;
-    }
-    counts.all += 1;
-    const priority = String(task.priority);
-    if (priority in counts) {
-      counts[priority] += 1;
-    }
+export function toBarCounts(apiCounts) {
+  if (!apiCounts) {
+    return null;
   }
-  return counts;
+  return {
+    all: apiCounts.all ?? 0,
+    done: apiCounts.done ?? 0,
+    '0': apiCounts.p0 ?? 0,
+    '1': apiCounts.p1 ?? 0,
+    '2': apiCounts.p2 ?? 0,
+    '3': apiCounts.p3 ?? 0,
+  };
 }
 
 /**

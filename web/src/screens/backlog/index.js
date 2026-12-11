@@ -2,8 +2,8 @@
 //!
 //! Шапка: «Планир» слева, кнопка 🔍 справа; по тапу раскрывается строка поиска.
 //! Ниже — 6 кнопок-фильтров без текста с счётчиком в правом верхнем углу
-//! (📋 активные невыполненные — по умолчанию / 🔥 P0 / ⚡ P1 / ↑ P2 / ⏳ P3 / ✓
-//! выполненные). Список — цветные кнопки задач с датами; выполнение — серые
+//! (📋 все задачи — по умолчанию / 🔥 P0 / ⚡ P1 / ↑ P2 / ⏳ P3 / ✓ выполненные).
+//! Счётчики приходят с сервера (0.3.0-2) — агрегат по всем задачам пользователя. Список — цветные кнопки задач с датами; выполнение — серые
 //! с зачёркиванием. Тап по задаче открывает карточку `task-card.js`.
 //!
 //! Разделение (карта t_5c4354b1): решения — `logic.js`, шаги потока — `flow.js`,
@@ -12,7 +12,7 @@
 //! только список, инпут сохраняет фокус.
 
 import { el, mount } from '../../components/dom.js';
-import { createFilterBar, filterCounts } from '../../components/filters.js';
+import { createFilterBar, toBarCounts } from '../../components/filters.js';
 import { emptyBlock, errorBlock, loadingBlock } from '../../components/states.js';
 import { createTaskItem } from '../../components/task-item.js';
 import { matrixView } from './matrix-view.js';
@@ -252,7 +252,8 @@ export function createBacklogScreen({ client, container, view = 'list', now = ()
     const filtersEl = createFilterBar({
       value: state.filters,
       onChange: handlers.onFilters,
-      counts: filterCounts(state.tasks),
+      // Цифры со сервера (0.3.0-2): агрегат по всем задачам, а не по странице.
+      counts: toBarCounts(state.counts),
     });
     listEl = listView(state, { ...handlers, now: now() });
     const screen = el('div', {
