@@ -147,8 +147,12 @@ export async function uploadRecord(ctx, result) {
   state.size = result.blob.size;
   state.seconds = 0;
   state.elapsedSec = 0;
-  // recording → uploading / idle → uploading через машину состояний.
-  await transition(ctx, 'send');
+  // recording/idle → uploading; failed → uploading (повтор).
+  if (state.phase === 'recording' || state.phase === 'idle') {
+    await transition(ctx, 'send');
+  } else if (state.phase === 'failed') {
+    await transition(ctx, 'retry');
+  }
 
   const name = `voice.${extensionFor(result.mimeType)}`;
   const form = new FormData();
@@ -211,6 +215,9 @@ export async function pollJob(ctx, jobId) {
       state.editText = String(payload.fields?.transcript ?? '');
       state.attemptsLeft = null;
       // Пока подтверждение не появилось, этап «разбираю задачу» держится ≥ MIN_STAGE_MS.
+      if (state.phase === 'recognizing') {
+        await transition(ctx, 'transcript');
+      }
       await transition(ctx, 'done');
       return;
     }

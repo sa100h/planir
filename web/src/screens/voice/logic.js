@@ -234,6 +234,7 @@ export function isNearLimit(seconds, warningAtSecs) {
  */
 export const STAGE_TRANSITIONS = {
   'idle:start': 'recording',
+  'idle:send': 'uploading',
   'recording:send': 'uploading',
   'recording:cancel': 'idle',
   'uploading:upload-ok': 'recognizing',
