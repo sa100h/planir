@@ -2163,3 +2163,51 @@ async fn patch_rejects_short_title() -> Result<(), Box<dyn Error>> {
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn patch_null_clears_due_start_description() -> Result<(), Box<dyn Error>> {
+    let Some(app) = live_app().await? else {
+        return Ok(());
+    };
+    let uid = unique_uid();
+    app.consented_user(uid).await?;
+
+    let task = app
+        .create(
+            uid,
+            "Задача с полями",
+            json!({ "description": "описание", "dueAt": in_hours(48), "startAt": in_hours(12) }),
+        )
+        .await?;
+    let id = id_of(&task);
+    let path = format!("/api/v1/tasks/{id}");
+
+    let response = app
+        .call(
+            Method::PATCH,
+            &path,
+            uid,
+            Some(json!({ "dueAt": null, "startAt": null, "description": null })),
+        )
+        .await?;
+    assert_eq!(
+        response.status(),
+        StatusCode::OK,
+        "null очищает поля: {}",
+        response.text().await.unwrap_or_default()
+    );
+
+    let response = app.call(Method::GET, &path, uid, None).await?;
+    let current: Value = response.json().await?;
+    assert!(current["dueAt"].is_null(), "dueAt обнулён: {current}");
+    assert!(current["startAt"].is_null(), "startAt обнулён: {current}");
+    assert!(
+        current["description"].is_null(),
+        "description обнулён: {current}"
+    );
+    assert_eq!(
+        current["title"], "Задача с полями",
+        "остальные поля сохранены: {current}"
+    );
+    Ok(())
+}
