@@ -463,3 +463,131 @@ test('фиксация свайпом вверх: 🔒; палец отпуск�
     fake.restore();
   }
 });
+
+test('свайп влево во время pending start: рекордер и пульс гасятся, recordingStarted не выставляется', async () => {
+  const origNav = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+  const origMR = Object.getOwnPropertyDescriptor(globalThis, 'MediaRecorder');
+  const origRaf = Object.getOwnPropertyDescriptor(globalThis, 'requestAnimationFrame');
+  const origCaf = Object.getOwnPropertyDescriptor(globalThis, 'cancelAnimationFrame');
+  const origAC = Object.getOwnPropertyDescriptor(globalThis, 'AudioContext');
+
+  let resolveMedia;
+  const getUserMediaPromise = new Promise((resolve) => {
+    resolveMedia = resolve;
+  });
+  const state = { getUserMediaCalls: 0, cancelRafCalls: 0, rafScheduled: 0 };
+  globalThis.navigator = {
+    mediaDevices: {
+      getUserMedia: async () => {
+        state.getUserMediaCalls++;
+        return getUserMediaPromise;
+      },
+    },
+    vibrate() {},
+  };
+  class FakeRecorder {
+    constructor() {
+      this.state = 'inactive';
+      this.mimeType = 'audio/webm';
+      this._listeners = {};
+    }
+    addEventListener(type, handler) {
+      (this._listeners[type] ??= []).push(handler);
+    }
+    start() {
+      this.state = 'recording';
+    }
+    stop() {
+      this.state = 'inactive';
+      const listeners = this._listeners.stop ?? [];
+      this._listeners.stop = [];
+      for (const h of listeners) {
+        h();
+      }
+    }
+  }
+  globalThis.MediaRecorder = FakeRecorder;
+  globalThis.requestAnimationFrame = (cb) => {
+    state.rafScheduled++;
+    return state.rafScheduled;
+  };
+  globalThis.cancelAnimationFrame = () => {
+    state.cancelRafCalls++;
+  };
+  globalThis.AudioContext = class {
+    createMediaStreamSource() {
+      return { connect() {} };
+    }
+    createAnalyser() {
+      return {
+        fftSize: 256,
+        frequencyBinCount: 8,
+        getFloatTimeDomainData(d) {
+          d.fill(0.5);
+        },
+      };
+    }
+    close() {}
+  };
+
+  try {
+    const btn = fakeButton();
+    const sent = [];
+    const detach = attachAddGesture(btn, {
+      onText: () => {},
+      onVoiceRecorded: (r) => sent.push(r),
+    });
+
+    mock.timers.enable({ apis: ['setTimeout', 'setInterval'] });
+    try {
+      emit(btn, 'pointerdown', { clientX: X0, clientY: Y0 });
+      mock.timers.tick(HOLD_MS);
+      await flush();
+      assert.equal(state.getUserMediaCalls, 1, 'микрофон запросил доступ');
+
+      // Свайп влево, пока getUserMedia ещё не разрешился.
+      emit(btn, 'pointermove', { clientX: X0 - 40, clientY: Y0 });
+      await flush();
+      assert.equal(btn.textContent, ICON_PLUS, 'кнопка вернулась к «+» сразу');
+      assert.equal(btn._caption.textContent, '');
+
+      // Микрофон наконец открылся — пульс создаётся и тут же гасится.
+      resolveMedia({ getTracks: () => [{ stop() {} }] });
+      await flush();
+      await flush();
+
+      assert.equal(btn.textContent, ICON_PLUS, 'иконка остаётся «+»');
+      assert.deepEqual(sent, [], 'файл не отправляется');
+      assert.equal(state.cancelRafCalls, 1, 'RAF-пульса должен быть отменён');
+    } finally {
+      mock.timers.reset();
+    }
+    detach.destroy();
+  } finally {
+    if (origNav) {
+      Object.defineProperty(globalThis, 'navigator', origNav);
+    } else {
+      delete globalThis.navigator;
+    }
+    if (origMR) {
+      Object.defineProperty(globalThis, 'MediaRecorder', origMR);
+    } else {
+      delete globalThis.MediaRecorder;
+    }
+    if (origRaf) {
+      Object.defineProperty(globalThis, 'requestAnimationFrame', origRaf);
+    } else {
+      delete globalThis.requestAnimationFrame;
+    }
+    if (origCaf) {
+      Object.defineProperty(globalThis, 'cancelAnimationFrame', origCaf);
+    } else {
+      delete globalThis.cancelAnimationFrame;
+    }
+    if (origAC) {
+      Object.defineProperty(globalThis, 'AudioContext', origAC);
+    } else {
+      delete globalThis.AudioContext;
+    }
+  }
+});
