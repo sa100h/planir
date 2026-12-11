@@ -1,48 +1,35 @@
-# Планир 0.2.1 — параметры задачи из голоса и автоматическая публикация образа
+# Планир 0.3.1 — время задачи из голоса: «в 13 часов», «в час дня», дата без времени
 
-0.2.1 — релиз поверх 0.2.0: голосовое сообщение теперь сохраняет текст в описании
-задачи, а образ для прод-хоста публикуется автоматически по тегу.
+0.3.1 — релиз поверх 0.2.1: время в фразе распознаётся до точного поля задачи, а
+дата без времени больше не маскируется под конкретное время.
 
-## Что вошло (сборка из `v0.2.0..HEAD`)
+## Что вошло (сборка из `v0.2.1..HEAD`)
 
-**Голос → параметры задачи (P11-T4)**
-- `ExtractedTask.description`: модель возвращает описание вместе с названием,
-  сроком и приоритетом; числа и номера телефонов сохраняются как сказаны и не
-  попадают в `title`.
-- Явное правило срочности в промпте: `3` — срочно/асап/критично, `2` — важно,
-  `1` — обычная, `0` — фон.
-- При пустом/`null` описании от модели подставляется исходный транскрипт; без LLM
-  (`EXTRACT_PROVIDER=none`) описание тоже заполняется транскриптом.
-- `apply.rs` пишет `description` в создаваемую задачу (раньше терялось: оставалось
-  только в карточке подтверждения).
-- Тесты: фраза «завтра срочно позвонить в суд по номеру 888» → `title`
-  «позвонить в суд», номер в `description`, `priority = 3`, срок = завтра.
+**Голос → параметры задачи: время из фразы (0.3.0-1)**
+- `time_phrase()` в `src/voice/extract/dates.rs` понимает «в 13 часов», «в час
+  дня», «полночь» и т.д. (таблица фраз), с учётом таймзоны.
+- Дата без времени: `due_has_time = false` (миграция `20261210000000_tasks_due_has_time.sql`),
+  срок = местная полночь, вместо выдуманного 13:00. Поле проходит через домен,
+  DTO, репозиторий и миграцию.
+- Таймзона применяется ровно один раз.
+- UI: время скрывается, если `hasTime = false` (web: rules.js / logic.js / dom.js / task-card / matrix-view / voice logic).
+- Тесты: комплект дефект-тестов времени (`defect_phrase_has_time_true_and_10_utc_in_msk`,
+  `no_time_phrase_means_local_midnight_without_time`, `date_without_time_has_time_false_in_local_midnight`,
+  `msk_time_phrase_is_shifted_exactly_once`, `time_phrase_table_from_tz`).
 
-**GHCR и публикация образа (P10-T9)**
-- `deploy.yml` публикует образ в `ghcr.io/sa100h/planner` по тегам `<version>` и
-  `sha-<short>`, печатает digest в summary.
-- Образ публикуется **автоматически по тегу** после успешной сборки релиза
-  (`release.yml` → джоба `publish-image`, `needs: release`): одна цепочка, без
-  второго прогона. Ручной запуск `Deploy image` сохранён для пересборки.
-- `deploy/prod/compose.yaml` пинится по digest; проверка compose в CI больше не
-  спотыкается о плейсхолдеры digest и пустой `environment`.
-
-**CI (P11-T5)**
-- `actions/checkout@v4` → `@v5` (14 мест), `actions/setup-node@v4` → `@v5`:
-  снято предупреждение «Node.js 20 is deprecated» (экшены на Node 24).
+**Документация (docs/v0.3.0-tz.md)**
+- ТЗ 0.3.0 — решение владельца по времени без указания (дата без времени);
+  матрица: причина в дубле setView.
 
 ## Проверка
 
-- `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`,
-  `cargo test --workspace` — 522 passed / 0 failed / 0 ignored;
-- `cargo deny check` — ok; `npm test` в `web/` — 220/0; `npm run build` — exit 0;
-- `actionlint` по всем workflow — чисто;
-- `CI` и `Security` на `main` — 8/8 + Security success (стенд/k6 skipped на push);
-- живой прод: `source=llm`, `description` заполняется, задача создаётся с
-  `description` / `due_at` / `priority`.
+- `cargo build --release --bins` — exit 0; `server --version` / `jobs --version` → `plannir 0.3.1`;
+- `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo deny check` — ok;
+- `cargo test --workspace` (по handoff родителя t_8784da79) — 530 passed / 0 failed / 0 ignored (live DB);
+- `npm test` в `web/` — 222/0; `npm run build` — exit 0;
+- CI и Security на `main` после merge b761d13 (run 48716612518 / 48716612517) — success (8/8 + 2/2).
 
 ## Раскатка
 
-Образ публикуется автоматически, развёртывание на прод-хост — вручную по
-`docs/ops/deploy.md` §4: pull по digest → `--migrate` → переключение unit'ов →
-`/readyz` → живая проверка голосом. Откат — предыдущий digest и `planner.env.bak-*`.
+Образ публикуется автоматически (`release.yml` → джоба `publish-image`, `needs: release`).
+Развёртывание на прод-хост — вручную, по `docs/ops/deploy.md` §4. Откат — предыдущий digest.
