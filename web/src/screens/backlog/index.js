@@ -18,6 +18,7 @@ import { createFilterBar, toBarCounts } from '../../components/filters.js';
 import { emptyBlock, errorBlock, loadingBlock } from '../../components/states.js';
 import { createTaskItem } from '../../components/task-item.js';
 import { createTaskEditSheet, draftFromTask } from '../../components/task-edit.js';
+import { createTaskMenuSheet } from '../../components/task-menu-sheet.js';
 import { matrixView } from './matrix-view.js';
 import { ganttView } from './gantt-view.js';
 import { calendarView } from './calendar-view.js';
@@ -31,7 +32,15 @@ import {
   toLocalDay,
   visibleTasks,
 } from './logic.js';
-import { editSelectedTask, loadPage, removeSelectedTask, setSelectedStatus } from './flow.js';
+import {
+  doneTask,
+  editSelectedTask,
+  loadPage,
+  removeSelectedTask,
+  removeTask,
+  setSelectedStatus,
+  setTaskPriority,
+} from './flow.js';
 
 /** Допустимые представления экрана «Задачи» — единый источник правды (переключатель в tma.js/nav.js ссылается на этот список). */
 export const VIEW_IDS = ['list', 'gantt', 'cal', 'matrix'];
@@ -87,7 +96,7 @@ export function headerView(state, { onSearchToggle, onSearchInput }) {
 }
 
 /** Список задач (или заглушка вместо него). */
-export function listView(state, { onOpen, onMore, onRetry, onSelectDay, onMonthChange, now }) {
+export function listView(state, { onOpen, onDone, onMenu, onMore, onRetry, onSelectDay, onMonthChange, now }) {
   const placeholder = listPlaceholder(state);
   if (placeholder === 'loading') {
     return loadingBlock('Загружаю задачи…');
@@ -111,7 +120,7 @@ export function listView(state, { onOpen, onMore, onRetry, onSelectDay, onMonthC
     ? matrixView(state, { onOpen })
     : el('ul', {
         className: 'task-list',
-        children: visible.map((task) => createTaskItem(task, { onOpen })),
+        children: visible.map((task) => createTaskItem(task, { onOpen, onDone, onMenu })),
       });
 
   const tail = [];
@@ -182,6 +191,36 @@ export function createBacklogScreen({ client, container, view = 'list', now = ()
     onRefresh: () => loadPage(ctx, { reset: true }),
     onStatus: (status) => setSelectedStatus(ctx, status),
     onDelete: () => removeSelectedTask(ctx),
+    onDone: (task) => doneTask(ctx, task),
+    onMenu: (task) => {
+      state.menuTask = task;
+      state.cardError = null;
+      render();
+    },
+    onMenuEdit: (task) => {
+      state.menuTask = null;
+      state.cardError = null;
+      state.selected = task;
+      state.editDraft = draftFromTask(task);
+      render();
+    },
+    onMenuPriority: (task, priority) => {
+      state.menuTask = null;
+      state.cardError = null;
+      setTaskPriority(ctx, task, priority);
+    },
+    onMenuDelete: (task) => {
+      state.menuTask = null;
+      state.cardError = null;
+      removeTask(ctx, task);
+    },
+    onMenuClose: () => {
+      if (state.menuTask) {
+        state.menuTask = null;
+        state.cardError = null;
+        render();
+      }
+    },
     onSearchToggle: () => {
       state.searchOpen = !state.searchOpen;
       render();
@@ -245,6 +284,7 @@ export function createBacklogScreen({ client, container, view = 'list', now = ()
           state.editDraft = null;
           state.cardError = null;
           state.fieldErrors = {};
+          state.menuTask = null;
           render();
         },
         onSave: (draft) => editSelectedTask(ctx, draft),
@@ -268,9 +308,25 @@ export function createBacklogScreen({ client, container, view = 'list', now = ()
       counts: toBarCounts(state.counts),
     });
     listEl = listView(state, { ...handlers, now: now() });
+    const screenChildren = [headerEl, filtersEl, listEl];
+    if (state.menuTask) {
+      const menuSheet = createTaskMenuSheet({
+        task: state.menuTask,
+        errorMessage: state.cardError,
+        onEdit: handlers.onMenuEdit,
+        onPriority: handlers.onMenuPriority,
+        onDelete: handlers.onMenuDelete,
+        onClose: handlers.onMenuClose,
+      });
+      screenChildren.push(menuSheet.root);
+    } else if (state.cardError) {
+      screenChildren.push(
+        el('p', { className: 'list-error', text: state.cardError, attrs: { role: 'alert' } }),
+      );
+    }
     const screen = el('div', {
       className: 'screen',
-      children: [headerEl, filtersEl, listEl],
+      children: screenChildren,
     });
     mount(container, screen);
   }

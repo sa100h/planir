@@ -172,10 +172,123 @@ export async function removeSelectedTask(ctx) {
   render();
   try {
     await client.del(`/tasks/${task.id}`);
+    state.cardError = null;
   } catch (error) {
     state.tasks.splice(index >= 0 ? index : 0, 0, original);
     state.selected = originalSelected;
     state.editDraft = null;
+    state.cardError = error?.userMessage ?? error?.message ?? String(error);
+  } finally {
+    state.busy = false;
+    render();
+  }
+}
+
+/**
+ * Выполнить задачу по свайпу вправо: оптимистично меняем статус в списке,
+ * при ошибке возвращаем прежнее состояние. Вибрация — на best-effort (не
+ * роняет действие, если API Telegram/браузера её не даёт).
+ *
+ * @param {BacklogContext} ctx
+ * @param {object} task
+ */
+export async function doneTask(ctx, task) {
+  const { client, state, render } = ctx;
+  if (!task || task.status === 'done' || state.busy) {
+    return;
+  }
+  state.busy = true;
+  const rollback = optimisticUpdate(state, task.id, { status: 'done' });
+  // Тихая вибрация при подтверждении свайпа (Telegram/Android; иначе — тишина).
+  try {
+    if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
+      navigator.vibrate(30);
+    }
+  } catch {
+    // вибрация — best-effort
+  }
+  render();
+  try {
+    const saved = await client.patch(`/tasks/${task.id}/status`, { status: 'done' });
+    const index = state.tasks.findIndex((item) => item.id === task.id);
+    if (index >= 0) {
+      state.tasks[index] = saved;
+    }
+    state.cardError = null;
+  } catch (error) {
+    rollback();
+    state.cardError = error?.userMessage ?? error?.message ?? String(error);
+  } finally {
+    state.busy = false;
+    render();
+  }
+}
+
+/**
+ * Сменить приоритет задачи (меню действий). Оптимистично, с откатом.
+ *
+ * @param {BacklogContext} ctx
+ * @param {object} task
+ * @param {number} priority 0–3
+ */
+export async function setTaskPriority(ctx, task, priority) {
+  const { client, state, render } = ctx;
+  if (!task || state.busy) {
+    return;
+  }
+  const value = Number(priority);
+  if (!Number.isInteger(value) || value < 0 || value > 3 || value === task.priority) {
+    return;
+  }
+  state.busy = true;
+  const rollback = optimisticUpdate(state, task.id, { priority: value });
+  render();
+  try {
+    const saved = await client.patch(`/tasks/${task.id}`, { priority: value });
+    const index = state.tasks.findIndex((item) => item.id === task.id);
+    if (index >= 0) {
+      state.tasks[index] = saved;
+    }
+    state.cardError = null;
+  } catch (error) {
+    rollback();
+    state.cardError = error?.userMessage ?? error?.message ?? String(error);
+  } finally {
+    state.busy = false;
+    render();
+  }
+}
+
+/**
+ * Удалить задачу с подтверждением (меню действий) — та же процедура, что и у
+ * выбранной задачи, но без зависимости от `state.selected`.
+ *
+ * @param {BacklogContext} ctx
+ * @param {object} task
+ */
+export async function removeTask(ctx, task) {
+  const { client, state, render } = ctx;
+  if (!task || state.busy) {
+    return;
+  }
+  const confirmed = await confirmAction({
+    title: 'Удалить задачу?',
+    text: `«${task.title ?? ''}» исчезнет из списка и из календаря. Действие необратимо.`,
+    confirmLabel: 'Удалить',
+  });
+  if (!confirmed) {
+    return;
+  }
+  state.busy = true;
+  const index = state.tasks.findIndex((item) => item.id === task.id);
+  const original = index >= 0 ? state.tasks[index] : task;
+  state.tasks.splice(index >= 0 ? index : 0, 1);
+  render();
+  try {
+    await client.del(`/tasks/${task.id}`);
+    state.cardError = null;
+  } catch (error) {
+    state.tasks.splice(index >= 0 ? index : 0, 0, original);
     state.cardError = error?.userMessage ?? error?.message ?? String(error);
   } finally {
     state.busy = false;
