@@ -34,7 +34,7 @@ impl Dispatcher {
         profile: &UserProfile,
     ) -> Result<(), AppError> {
         let tasks = self.nearest(profile).await?;
-        let text = render_list(&tasks, &self.links);
+        let text = render_list(&tasks, &self.links, profile.tz_offset_minutes);
         self.api
             .send_message(chat_id, &text, Some(&keyboard(&tasks)))
             .await
@@ -78,7 +78,7 @@ impl Dispatcher {
         self.api
             .answer_callback_query(callback_id, None, false)
             .await?;
-        let text = render_details(&task);
+        let text = render_details(&task, profile.tz_offset_minutes);
         match position {
             Some((chat_id, message_id)) => {
                 self.api
@@ -215,7 +215,7 @@ impl Dispatcher {
         profile: &UserProfile,
     ) -> Result<(), AppError> {
         let tasks = self.nearest(profile).await?;
-        let text = render_list(&tasks, &self.links);
+        let text = render_list(&tasks, &self.links, profile.tz_offset_minutes);
         match position {
             Some((chat_id, message_id)) => {
                 self.api
@@ -310,19 +310,35 @@ mod tests {
     #[test]
     fn list_line_contains_status_due_and_title() {
         let due = Utc.with_ymd_and_hms(2026, 10, 12, 14, 0, 0).unwrap();
-        let text = line(&task(TaskStatus::Todo, Some(due), "Позвонить в банк"));
+        let text = line(&task(TaskStatus::Todo, Some(due), "Позвонить в банк"), 0);
         assert!(text.starts_with("📌"), "значок статуса: {text}");
         assert!(text.contains("12.10 14:00 UTC"), "срок: {text}");
         assert!(text.contains("Позвонить в банк"));
 
-        let text = line(&task(TaskStatus::Backlog, None, "Почитать"));
+        // В таймзоне профиля срок переводится (10:00 UTC → 13:00 при +180).
+        let text = line(&task(TaskStatus::Todo, Some(due), "Позвонить в банк"), 180);
+        assert!(text.contains("12.10 17:00"), "срок: {text}");
+        assert!(!text.contains("UTC"), "срок: {text}");
+
+        let text = line(&task(TaskStatus::Backlog, None, "Почитать"), 0);
         assert!(text.contains("без срока"));
+    }
+
+    #[test]
+    fn date_only_task_renders_date_without_time() {
+        let due = Utc.with_ymd_and_hms(2026, 10, 12, 0, 0, 0).unwrap();
+        let mut t = task(TaskStatus::Todo, Some(due), "Позвонить в банк");
+        t.due_has_time = false;
+        let text = line(&t, 180);
+        assert!(text.contains("12.10"), "срок: {text}");
+        assert!(!text.contains("03:00"), "время без времени: {text}");
+        assert!(!text.contains("00:00"), "время без времени: {text}");
     }
 
     #[test]
     fn long_title_is_truncated_at_character_boundary() {
         let long = "я".repeat(TITLE_LIMIT + 50);
-        let text = line(&task(TaskStatus::Doing, None, &long));
+        let text = line(&task(TaskStatus::Doing, None, &long), 0);
         assert!(text.contains('…'));
         assert_eq!(
             text.matches('я').count(),
@@ -402,7 +418,7 @@ mod tests {
         sample.description = Some("Сначала цифры, потом текст".to_owned());
         sample.tags = vec!["работа".to_owned(), "важное".to_owned()];
         sample.priority = 3;
-        let text = render_details(&sample);
+        let text = render_details(&sample, 0);
         assert!(text.contains("в работе"));
         assert!(text.contains("работа, важное"));
         assert!(text.contains("Сначала цифры"));
@@ -412,7 +428,7 @@ mod tests {
         );
         assert!(text.contains("Приоритет: 3"));
 
-        let text = render_details(&task(TaskStatus::Todo, None, "Пустая"));
+        let text = render_details(&task(TaskStatus::Todo, None, "Пустая"), 0);
         assert!(text.contains("Описание пустое"));
     }
 }
