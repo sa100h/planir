@@ -140,7 +140,7 @@ pub async fn run_voice_job(
 
     let tz_offset_minutes = user_tz_offset_minutes(pool, upload.user_id).await;
     let extraction = extract_fields(config, &transcript.text, tz_offset_minutes).await;
-    let mut pending_payload = pending_payload(&transcript.text, &extraction);
+    let mut pending_payload = pending_payload(&transcript.text, &extraction, tz_offset_minutes);
     // Связь подтверждения с загрузкой и задачей разбора: по ней Mini App
     // находит живое подтверждение по `GET /api/v1/voice/jobs/{job_id}` (шаг 4).
     pending_payload["upload_id"] = json!(upload.id.to_string());
