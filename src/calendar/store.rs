@@ -50,9 +50,6 @@ pub struct ConnectionWithConfig {
     pub config: Value,
 }
 
-/// Колонки, общие для всех выборок подключения.
-const COLUMNS: &str = "id, provider, folder, active, last_sync_at, created_at";
-
 /// Прочитать подключение из строки выборки.
 fn from_row(row: &sqlx::postgres::PgRow) -> Result<Connection, sqlx::Error> {
     use sqlx::Row as _;
@@ -99,9 +96,9 @@ pub async fn create(
 /// # Ошибки
 /// [`sqlx::Error`] — сбой запроса.
 pub async fn list(pool: &PgPool, user_id: Uuid) -> Result<Vec<Connection>, sqlx::Error> {
-    let rows = sqlx::query(&format!(
-        "SELECT {COLUMNS} FROM calendar_connections WHERE user_id = $1 ORDER BY created_at DESC"
-    ))
+    let rows = sqlx::query(
+        "SELECT id, provider, folder, active, last_sync_at, created_at FROM calendar_connections WHERE user_id = $1 ORDER BY created_at DESC"
+    )
     .bind(user_id)
     .fetch_all(pool)
     .await?;
@@ -117,9 +114,9 @@ pub async fn get(
     user_id: Uuid,
     connection_id: Uuid,
 ) -> Result<Option<Connection>, sqlx::Error> {
-    let row = sqlx::query(&format!(
-        "SELECT {COLUMNS} FROM calendar_connections WHERE user_id = $1 AND id = $2"
-    ))
+    let row = sqlx::query(
+        "SELECT id, provider, folder, active, last_sync_at, created_at FROM calendar_connections WHERE user_id = $1 AND id = $2"
+    )
     .bind(user_id)
     .bind(connection_id)
     .fetch_optional(pool)
@@ -138,9 +135,9 @@ pub async fn load_with_config(
     pool: &PgPool,
     connection_id: Uuid,
 ) -> Result<Option<ConnectionWithConfig>, sqlx::Error> {
-    let row = sqlx::query(&format!(
-        "SELECT {COLUMNS}, user_id, config FROM calendar_connections WHERE id = $1"
-    ))
+    let row = sqlx::query(
+        "SELECT id, provider, folder, active, last_sync_at, created_at, user_id, config FROM calendar_connections WHERE id = $1"
+    )
     .bind(connection_id)
     .fetch_optional(pool)
     .await?;
@@ -170,11 +167,11 @@ pub async fn deactivate(
     user_id: Uuid,
     connection_id: Uuid,
 ) -> Result<Option<Connection>, sqlx::Error> {
-    let row = sqlx::query(&format!(
+    let row = sqlx::query(
         "UPDATE calendar_connections SET active = false \
          WHERE user_id = $1 AND id = $2 AND active \
-         RETURNING {COLUMNS}"
-    ))
+         RETURNING id, provider, folder, active, last_sync_at, created_at"
+    )
     .bind(user_id)
     .bind(connection_id)
     .fetch_optional(pool)
