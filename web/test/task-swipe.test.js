@@ -1,0 +1,263 @@
+//! Юнит-тесты свайпов карточки задачи (0.3.0-10): чистый модуль переходов
+//! `task-swipe.js` без DOM + поведение `createTaskItem` (тап/свайпы).
+
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+
+import { swipeAction, SWIPE_THRESHOLD } from '../src/components/task-swipe.js';
+import { createTaskItem } from '../src/components/task-item.js';
+
+function dispatch(node, event, ev = {}) {
+  for (const handler of node.listeners.get(event) ?? []) {
+    handler({ preventDefault() {}, target: node, ...ev });
+  }
+}
+
+function click(node) {
+  for (const handler of node.listeners.get('click') ?? []) {
+    handler({ preventDefault() {}, target: node });
+  }
+}
+
+function swipe(item, dx, dy, options = {}) {
+  dispatch(item, 'pointerdown', { clientX: 0, clientY: 0, ...options });
+  dispatch(item, 'pointermove', { clientX: dx, clientY: dy, ...options });
+  dispatch(item, 'pointerup', { clientX: dx, clientY: dy, ...options });
+}
+
+// --- чистые переходы свайпа --------------------------------------------------
+
+test('swipeAction: свайп вправо ≥ порога → done', () => {
+  assert.equal(swipeAction(SWIPE_THRESHOLD, 0), 'done');
+  assert.equal(swipeAction(120, 10), 'done');
+  assert.equal(swipeAction(80, -30), 'done');
+});
+
+test('swipeAction: свайп влево ≥ порога → menu', () => {
+  assert.equal(swipeAction(-SWIPE_THRESHOLD, 0), 'menu');
+  assert.equal(swipeAction(-120, 20), 'menu');
+  assert.equal(swipeAction(-60, -30), 'menu');
+});
+
+test('swipeAction: сдвиг < порога → none', () => {
+  assert.equal(swipeAction(SWIPE_THRESHOLD - 1, 0), 'none');
+  assert.equal(swipeAction(0, 0), 'none');
+  assert.equal(swipeAction(-SWIPE_THRESHOLD + 1, 5), 'none');
+});
+
+test('swipeAction: вертикальный скролл → none', () => {
+  assert.equal(swipeAction(90, 120), 'none');
+  assert.equal(swipeAction(60, 90), 'none');
+  assert.equal(swipeAction(SWIPE_THRESHOLD, SWIPE_THRESHOLD), 'none');
+  assert.equal(swipeAction(-SWIPE_THRESHOLD, SWIPE_THRESHOLD + 1), 'none');
+});
+
+test('swipeAction: нечисловые значения → none', () => {
+  assert.equal(swipeAction(Number.NaN, 0), 'none');
+  assert.equal(swipeAction(60, Number.NaN), 'none');
+});
+
+// --- поведение createTaskItem (тот же стиль DOM-заглушек, что в components.test.js)
+
+class TestNode {
+  constructor(tag) {
+    this.tag = tag;
+    this.className = '';
+    this.attributes = new Map();
+    this.listeners = new Map();
+    this.childNodes = [];
+    this._text = null;
+    this.parentNode = null;
+  }
+
+  get firstChild() {
+    return this.childNodes[0] ?? null;
+  }
+
+  get classList() {
+    const self = this;
+    return {
+      add: (cls) => self.addClass(cls),
+      remove: (cls) => self.removeClass(cls),
+      contains: (cls) => self.className.split(' ').includes(cls),
+    };
+  }
+
+  addClass(cls) {
+    if (!this.className.split(' ').includes(cls)) {
+      this.className = (this.className + ' ' + cls).trim();
+    }
+  }
+
+  removeClass(cls) {
+    this.className = this.className.split(' ').filter((c) => c !== cls).join(' ');
+  }
+
+  append(...nodes) {
+    for (const node of nodes) {
+      if (node) {
+        node.parentNode = this;
+        this.childNodes.push(node);
+      }
+    }
+  }
+
+  removeChild(child) {
+    const index = this.childNodes.indexOf(child);
+    if (index !== -1) this.childNodes.splice(index, 1);
+    return child;
+  }
+
+  remove() {
+    const parent = this.parentNode;
+    if (parent) {
+      const i = parent.childNodes.indexOf(this);
+      if (i !== -1) parent.childNodes.splice(i, 1);
+    }
+  }
+
+  setAttribute(name, value) {
+    this.attributes.set(name, String(value));
+  }
+
+  getAttribute(name) {
+    return this.attributes.get(name);
+  }
+
+  addEventListener(type, handler) {
+    const handlers = this.listeners.get(type) ?? [];
+    handlers.push(handler);
+    this.listeners.set(type, handlers);
+  }
+
+  set textContent(value) {
+    this._text = String(value);
+    this.childNodes = [];
+  }
+
+  get textContent() {
+    let out = this._text ?? '';
+    for (const child of this.childNodes) out += child.textContent;
+    return out;
+  }
+}
+
+class TestDocument {
+  constructor() {
+    this.body = new TestNode('body');
+  }
+  createElement(tag) {
+    return new TestNode(tag);
+  }
+}
+
+globalThis.document = new TestDocument();
+
+const task = {
+  id: 't1',
+  title: 'Тест-задача',
+  status: 'todo',
+  priority: 1,
+  dueAt: null,
+  dueHasTime: false,
+  tags: [],
+};
+
+test('тап без сдвига → onOpen, свайпы не срабатывают', () => {
+  const calls = { open: 0, done: 0, menu: 0 };
+  const item = createTaskItem(task, {
+    now: new Date('2026-12-12T00:00:00Z'),
+    onOpen: () => calls.open++,
+    onDone: () => calls.done++,
+    onMenu: () => calls.menu++,
+  });
+  click(item);
+  assert.deepEqual(calls, { open: 1, done: 0, menu: 0 });
+});
+
+test('свайп вправо ≥ порога → onDone, onOpen не вызывается (подавление клика)', () => {
+  const calls = { open: 0, done: 0, menu: 0 };
+  const item = createTaskItem(task, {
+    now: new Date('2026-12-12T00:00:00Z'),
+    onOpen: () => calls.open++,
+    onDone: () => calls.done++,
+    onMenu: () => calls.menu++,
+  });
+  swipe(item, SWIPE_THRESHOLD + 10, 5);
+  click(item);
+  assert.deepEqual(calls, { open: 0, done: 1, menu: 0 });
+});
+
+test('свайп влево ≥ порога → onMenu, onOpen не вызывается', () => {
+  const calls = { open: 0, done: 0, menu: 0 };
+  const item = createTaskItem(task, {
+    now: new Date('2026-12-12T00:00:00Z'),
+    onOpen: () => calls.open++,
+    onDone: () => calls.done++,
+    onMenu: () => calls.menu++,
+  });
+  swipe(item, -(SWIPE_THRESHOLD + 10), 5);
+  click(item);
+  assert.deepEqual(calls, { open: 0, done: 0, menu: 1 });
+});
+
+test('сдвиг < порога → свайпов нет, тап не открывает (есть горизонтальный сдвиг)', () => {
+  const calls = { open: 0, done: 0, menu: 0 };
+  const item = createTaskItem(task, {
+    now: new Date('2026-12-12T00:00:00Z'),
+    onOpen: () => calls.open++,
+    onDone: () => calls.done++,
+    onMenu: () => calls.menu++,
+  });
+  swipe(item, SWIPE_THRESHOLD - 5, 5);
+  click(item);
+  assert.deepEqual(calls, { open: 0, done: 0, menu: 0 });
+});
+
+test('вертикальный скролл → оба свайпа не срабатывают', () => {
+  const calls = { open: 0, done: 0, menu: 0 };
+  const item = createTaskItem(task, {
+    now: new Date('2026-12-12T00:00:00Z'),
+    onOpen: () => calls.open++,
+    onDone: () => calls.done++,
+    onMenu: () => calls.menu++,
+  });
+  swipe(item, 70, 110);
+  click(item);
+  assert.equal(calls.done, 0);
+  assert.equal(calls.menu, 0);
+});
+
+test('Индикаторы: свайп вправо добавляет task-item-swipe-right и наоборот', () => {
+  const item = createTaskItem(task, {
+    now: new Date('2026-12-12T00:00:00Z'),
+    onOpen: () => {},
+    onDone: () => {},
+    onMenu: () => {},
+  });
+  dispatch(item, 'pointerdown', { clientX: 0, clientY: 0 });
+  dispatch(item, 'pointermove', { clientX: SWIPE_THRESHOLD + 5, clientY: 5 });
+  assert.ok(item.className.includes('task-item-swipe-right'));
+  dispatch(item, 'pointerup', { clientX: SWIPE_THRESHOLD + 5, clientY: 5 });
+  assert.ok(!item.className.includes('task-item-swipe-right'));
+
+  dispatch(item, 'pointerdown', { clientX: 0, clientY: 0 });
+  dispatch(item, 'pointermove', { clientX: -(SWIPE_THRESHOLD + 5), clientY: 5 });
+  assert.ok(item.className.includes('task-item-swipe-left'));
+  dispatch(item, 'pointerup', { clientX: -(SWIPE_THRESHOLD + 5), clientY: 5 });
+  assert.ok(!item.className.includes('task-item-swipe-left'));
+});
+
+test('pointercancel сбрасывает индикаторы', () => {
+  const item = createTaskItem(task, {
+    now: new Date('2026-12-12T00:00:00Z'),
+    onOpen: () => {},
+    onDone: () => {},
+    onMenu: () => {},
+  });
+  dispatch(item, 'pointerdown', { clientX: 0, clientY: 0 });
+  dispatch(item, 'pointermove', { clientX: SWIPE_THRESHOLD + 5, clientY: 0 });
+  assert.ok(item.className.includes('task-item-swipe-right'));
+  dispatch(item, 'pointercancel', { clientX: 0, clientY: 0 });
+  assert.ok(!item.className.includes('task-item-swipe-right'));
+});
