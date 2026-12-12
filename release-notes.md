@@ -1,34 +1,33 @@
-# Планир 0.3.10 — быстрые свайпы на задачах
+# Планир 0.3.11 — кнопка «+»: зелёная в покое, красная при записи/фиксации
 
-0.3.10 — релиз поверх v0.3.9: **быстрые свайпы на карточке задачи** в списке (вправо →
-выполнить, влево → меню действий).
+0.3.11 — релиз поверх v0.3.10: **кнопка «+» в нижней панели** — зелёный фон в покое
+(idle), красный фон при записи (`recording`) и при фиксации (`locked`).
 
-## Что вошло (сборка из `v0.3.9..HEAD`)
+## Что вошло (сборка из `v0.3.10..HEAD`)
 
-**0.3.0-10 · Быстрые свайпы на задачах (вправо=выполнить, влево=меню действий) (t_5a67af7c)**
-- `web/src/components/task-swipe.js` (новый) — чистый модуль переходов свайпа (порог 48px, ось X):
-  сдвиг вправо ≥ порога → `done`, влево ≥ порога → `menu`, иначе `none`.
-- `web/src/components/task-item.js` — карточка стала свайпабельной (pointer-события, `touch-action: pan-y`,
-  визуальные индикаторы, тап без сдвига → `onOpen`, сдвиг ниже порога подавляет клик).
-- `web/src/components/task-menu-sheet.js` (новый) — bottom-sheet меню действий: Редактировать /
-  Приоритет P0–P3 / Удалить (с подтверждением на стороне вызывающего), клик по маске закрывает.
-- `web/src/screens/backlog/flow.js` — `doneTask` (оптимистично, `PATCH /tasks/{id}/status=done`, вибро, откат
-  при ошибке), `setTaskPriority` (`PATCH /tasks/{id}`), `removeTask` (`confirmAction`, `DELETE /tasks/{id}`).
-- `web/src/screens/backlog/index.js` + `logic.js` — свайпы подключены через `onDone`/`onMenu`, `menuTask` в state.
-- `web/src/styles.css` — индикаторы свайпа и стили меню-листа (тёмная и светлая тема).
-- Тесты: `task-swipe.test.js` (14) + `task-menu-sheet.test.js` (7).
-- `docs/tasks/0.3.10.md` — отчёт карты.
+**0.3.0-11 · Кнопка «+»: зелёная в покое, красная при записи/фиксации (t_15b94352)**
+- `web/src/styles.css` (+13/-1):
+  - `:root` (тёмная тема): `--success: #2f9e44`, `--success-text: #ffffff`;
+    `body.theme-light`: `--success: #1e7e34`, `--success-text: #ffffff`.
+  - `.sq-btn.sq-add` (idle): фон `var(--success)`, прозрачная рамка, иконка `var(--success-text)`;
+    `:active` — лёгкий затемнение (`filter: brightness(0.92)`). Работает в обеих темах.
+  - `.sq-btn.recording`: фон `#2f8f3d` → `var(--danger)` (раньше запись красит кнопку в зелёное).
+  - `.sq-btn.locked`: оставлена красной (`var(--danger)`), белая иконка; пульс в `recording` — JS (scale), не трогался.
+- `web/test/add-gesture.test.js`: +4 теста (idle/recording/locked/отмена/остановка) — всего 288.
+- `web/src/components/add-gesture.js` — БЕЗ изменений логики (`restoreButton()` и пульс не трогались).
+- `docs/tasks/0.3.11.md` — отчёт карты.
 
-Изменено 10 файлов (~1035 вставок, 8 удалений).
+Изменено 3 файла (+153/-1).
 
 ## Проверка
 
-- `main` @ f2c2289 (merge 0.3.0-10): `CI` и `Security` — **success** (прогоны 07:40:28 по голове main,
-  id 48948184739 / 48948184788).
-- По приёмке карты (CI): `cargo deny` ok, `npm test` 284/0, `npm run build` exit 0, `cargo fmt --check`,
-  `cargo clippy --all-targets -- -D warnings` exit 0, `cargo test --workspace` 0 failed.
+- `main` @ fd72aea (merge `task/0.3.11-fab-color`): `CI` и `Security` — **success**
+  (`fmt`, `clippy`, `web`, `audit`, `deny`, `test`, `build-release`, `stand`;
+  Security: Секреты и ПДн, Скан образа и живость бинарника — OK; скип «Стенд/k6/restore» — ожидаемый).
+- По приёмке карты (CI): `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`,
+  `cargo test --workspace` 540/540, `cargo deny check` ok, `npm test` 288/288, `npm run build` exit 0.
 
 ## Раскатка
 
 Образ публикуется автоматически по тегу (`release.yml` → `publish-image`) в
-`ghcr.io/sa100h/planir`; прод обновляется вручную. Откат — предыдущий тег (v0.3.9).
+`ghcr.io/sa100h/planir`; прод обновляется вручную. Откат — предыдущий тег (v0.3.10).
