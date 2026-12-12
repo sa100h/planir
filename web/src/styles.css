@@ -1511,3 +1511,119 @@ body.compact .gantt-label { font-size: 12px; }
   flex-direction: column;
   gap: 6px;
 }
+
+/* ── Быстрые свайпы карточки (0.3.0-10) ───────────────────────────────────── */
+.task-item {
+  position: relative;
+  overflow: hidden;
+}
+
+.task-swipe-indicator {
+  position: absolute;
+  top: 50%;
+  transform: translateY(-50%);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  opacity: 0;
+  transition: opacity 140ms ease;
+  pointer-events: none;
+  z-index: 0;
+}
+
+.task-swipe-indicator svg {
+  width: 22px;
+  height: 22px;
+}
+
+.task-swipe-indicator-right {
+  right: 14px;
+  color: #4ade80;
+}
+
+.task-swipe-indicator-left {
+  left: 14px;
+  color: var(--accent);
+}
+
+body.theme-light .task-swipe-indicator-right { color: #16a34a; }
+
+.task-item-swipe-right .task-swipe-indicator-right { opacity: 1; }
+.task-item-swipe-left .task-swipe-indicator-left { opacity: 1; }
+.task-item-swipe-right { border-color: #4ade80; }
+.task-item-swipe-left { border-color: var(--accent); }
+body.theme-light .task-item-swipe-right { border-color: #16a34a; }
+
+.task-item > .task-item-row,
+.task-item > .task-meta {
+  position: relative;
+  z-index: 1;
+}
+
+/* ── Меню действий листа (0.3.0-10) ───────────────────────────────────────── */
+.sheet-menu-task {
+  padding: 0 2px 2px;
+  border-bottom: 1px solid var(--border-head);
+  padding-bottom: 10px;
+}
+
+.sheet-menu-task-title {
+  margin: 0;
+  font-weight: 700;
+  font-size: 15px;
+  line-height: 1.35;
+}
+
+.sheet-menu-error {
+  margin: 0;
+  padding: 8px 10px;
+  border-radius: 9px;
+  background: rgba(227, 93, 106, 0.14);
+  border: 1px solid rgba(227, 93, 106, 0.35);
+  color: var(--danger);
+  font-size: 12.5px;
+  line-height: 1.4;
+}
+
+.sheet-menu-action {
+  width: 100%;
+  justify-content: flex-start;
+  text-align: left;
+}
+
+.sheet-menu-danger {
+  color: var(--danger);
+}
+
+.sheet-menu-danger .pop-chevron { color: var(--danger); }
+
+.sheet-menu-priority-row {
+  flex-wrap: wrap;
+  gap: 10px;
+  justify-content: space-between;
+}
+
+.sheet-menu-priority {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 6px;
+  flex: 1 1 180px;
+  min-width: 180px;
+}
+
+.sheet-menu-priority .sheet-segment {
+  padding: 7px 0;
+  font-size: 12px;
+  text-align: center;
+}
+
+.list-error {
+  margin: 0;
+  padding: 8px 10px;
+  border-radius: 9px;
+  background: rgba(227, 93, 106, 0.14);
+  border: 1px solid rgba(227, 93, 106, 0.35);
+  color: var(--danger);
+  font-size: 12.5px;
+  line-height: 1.4;
+}

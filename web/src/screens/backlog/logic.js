@@ -22,6 +22,7 @@ export function initialState() {
     selected: null,
     busy: false,
     cardError: null,
+    menuTask: null,
   };
 }
 
