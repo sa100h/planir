@@ -2,13 +2,27 @@
 
 Слой ужесточения прод-хоста «Планир». Всё, что нужно для снятия:
 
-- `nftables.conf` — default-drop входящий трафик, 22/80/443 + tailnet, цепочка `planner_net`;
+- `nftables.conf` — default-drop входящий трафик, 22/443 + tailnet, цепочка `planner_net`;
 - `apply.sh` — идемпотентное применение (бэкап + --dry-run);
 - `planner-hardening.conf` — systemd drop-in для `planner-app` / `planner-jobs`;
 - `README.md` — порядок, откат, проверка (этот файл).
 
-Затронуто только то, что не конфликтует с `deploy/firewall.sh` (P8-T2):
-там своя таблица `inet planner`, здесь — `inet planner_host`.
+## Взаимодействие с deploy/firewall.sh (P8-T2)
+
+`deploy/firewall.sh` ставит правила в таблицу `inet planner` (app: вход из
+Telegram на 8080, egress-lockdown). Здесь — отдельная таблица `inet planner_host`.
+Обе таблицы присутствуют на хосте; поведение:
+
+| Область | `inet planner` (firewall.sh) | `inet planner_host` (этот слой) | Применяется |
+|---|---|---|---|
+| input, порт 8080 (app) | filter/0, accept только Telegram | input priority 1 (после filter), policy drop | telegram-accept из firewall.sh срабатывает **первым** — SYN к app не дропается. Telegram-подсети иначе уходят в наш drop. |
+| input, другие порты | filter/0, policy accept (не мешает) | input priority 1, policy drop, только 22/443 + tailscale0 | закрыта политика мимо firewall.sh — то и делает этот слой. |
+| output | filter/0, policy accept + drop egress по deny-CIDR (+ counter) | **output-цепочки нет** | egress-lockdown полностью остаётся за firewall.sh. Уборка выхода здесь исключена намеренно. |
+| forward | filter/0, policy drop (по умолчанию firewall.sh не пишет — пишет только input/output) | filter/0, policy drop + Jump в `planner_net` | forward не тронут firewall.sh — только наш. |
+| planner-net (контейнеры) | — (не трогает) | `planner_net`: established + контейнеры↔внешние/хост | здесь. |
+
+Нюанс priority: `filter` (0) вызывается раньше 1 — поэтому telegram-accept
+firewall.sh обходится первым независимо от порядка создания таблиц.
 
 ## Порядок применения
 
@@ -19,6 +33,10 @@
    shellcheck deploy/hardening/apply.sh   # если shellcheck в образе
    sudo deploy/hardening/apply.sh --dry-run
    ```
+
+   **Dry-run требует sudo (CAP_NET_ADMIN):** `nft --check` инициализирует
+   netlink-кэш и без прав уходит в ошибку до печати dry-run-вывода. Без sudo
+   dry-run не пройдёт — это честная ошибка, а не «синтаксис OK».
 
 2. Бэкап + применение nftables:
 
@@ -40,11 +58,22 @@
    systemctl restart planner-app planner-jobs
    ```
 
+   Base-юниты не в репозитории (docs/ops/deploy.md) — после restart на хосте
+   обязательно перепроверить:
+   - **ProtectSystem=full** → /etc, /usr, /boot, /efi read-only. Podman storage
+     (/var/lib/containers, rootful; ~/.local/share/containers rootless) и
+     рабочий каталог сервиса — вне этих путей, остаются доступными для записи.
+   - **RestrictAddressFamilies** включает AF_NETLINK — без него netavark
+     (сетевой бэкенд podman) не поднимает bridge/veth.
+   - **SystemCallFilter=@system-service** — дефолтный набор вызовов сервиса.
+     Если сервису нужен лишний вызов, добавить в основной юнит / drop-in
+     `SystemCallFilter=` (без `!`) — verify синтаксис не ловит.
+
 4. Проверка:
 
    ```bash
    sudo nft list ruleset          # и tcp/udp фильтры
-   ss -tulpn                      # 22/80/443 + app на 8080 (loopback)
+   ss -tulpn                      # 22/443 + app на 8080 (loopback)
    systemctl status planner-app planner-jobs
    journalctl -u planner-app -n 50
    ```
@@ -71,6 +100,7 @@
   имени поменять `iifname` в `nftables.conf` и применить заново.
 - Подсеть `planner-net` (`172.28.0.0/16`) фиксирована; при смене подсети в
   compose — менять и здесь.
-- `ProtectSystem=strict` запрещает запись в `/etc`, `/usr`, `/boot`, а
+- `ProtectSystem=full` запрещает запись в `/etc`, `/usr`, `/boot`, `/efi`;
   `ProtectHome=read-only` — к `/home`. Рабочий каталог сервиса и конфиг должны
-  лежать в `/var/lib` или вне этих путей.
+  лежать в `/var/lib` (или вне этих путей); podman storage остаётся
+  записываемым — verify синтаксис не гарантирует runtime-семантику.
