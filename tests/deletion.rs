@@ -385,7 +385,7 @@ impl<'a> Fixtures<'a> {
     }
 
     /// `SELECT count(*)` с одним текстовым bind-параметром.
-    async fn count(&self, sql: &str, bind: &str) -> Result<i64, Box<dyn Error>> {
+    async fn count(&self, sql: &'static str, bind: &str) -> Result<i64, Box<dyn Error>> {
         Ok(sqlx::query_scalar(sql)
             .bind(bind)
             .fetch_one(self.pool)
@@ -393,7 +393,7 @@ impl<'a> Fixtures<'a> {
     }
 
     /// `SELECT count(*)` с одним UUID-параметром.
-    async fn count_uuid(&self, sql: &str, bind: Uuid) -> Result<i64, Box<dyn Error>> {
+    async fn count_uuid(&self, sql: &'static str, bind: Uuid) -> Result<i64, Box<dyn Error>> {
         Ok(sqlx::query_scalar(sql)
             .bind(bind)
             .fetch_one(self.pool)
@@ -405,7 +405,7 @@ impl<'a> Fixtures<'a> {
     /// Литерал `SELECT true` — тип `bool`, а не `int4` (как у `SELECT 1`):
     /// драйвер отказывается декодировать `int4` в `i64`, и это ловится только
     /// на живом PostgreSQL.
-    async fn exists_i64(&self, sql: &str, bind: i64) -> Result<bool, Box<dyn Error>> {
+    async fn exists_i64(&self, sql: &'static str, bind: i64) -> Result<bool, Box<dyn Error>> {
         Ok(sqlx::query_scalar::<_, bool>(sql)
             .bind(bind)
             .fetch_optional(self.pool)
