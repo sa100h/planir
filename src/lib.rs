@@ -26,5 +26,6 @@ pub mod reminders;
 pub mod storage;
 pub mod tasks;
 pub mod telemetry;
+pub mod timefmt;
 pub mod users;
 pub mod voice;
