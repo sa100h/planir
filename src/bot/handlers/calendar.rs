@@ -65,7 +65,7 @@ pub fn provider_ru(provider: &str) -> &str {
 }
 
 /// Текст `/calendar`.
-pub fn render(connection: Option<&Connection>, links: &Links) -> String {
+pub fn render(connection: Option<&Connection>, links: &Links, tz_offset_minutes: i32) -> String {
     let Some(connection) = connection else {
         let mut text = String::from(
             "📅 Календарь не подключён.\n\n\
@@ -80,7 +80,7 @@ pub fn render(connection: Option<&Connection>, links: &Links) -> String {
     };
 
     let last_sync = match connection.last_sync_at {
-        Some(at) => at.format("%d.%m %H:%M UTC").to_string(),
+        Some(at) => crate::timefmt::fmt_short(at, tz_offset_minutes, true),
         None => "ещё не было".to_owned(),
     };
     format!(
@@ -118,7 +118,7 @@ impl Dispatcher {
         self.api
             .send_message(
                 chat_id,
-                &render(connection.as_ref(), &self.links),
+                &render(connection.as_ref(), &self.links, profile.tz_offset_minutes),
                 keyboard(&self.links).as_ref(),
             )
             .await
@@ -138,7 +138,7 @@ mod tests {
 
     #[test]
     fn without_connection_suggests_mini_app() {
-        let text = render(None, &links());
+        let text = render(None, &links(), 0);
         assert!(text.contains("не подключён"));
         assert!(text.contains("https://planner.example.com"));
         assert!(keyboard(&links()).is_some(), "кнопка Mini App есть");
@@ -157,15 +157,20 @@ mod tests {
                 chrono::TimeZone::with_ymd_and_hms(&Utc, 2026, 10, 9, 12, 0, 0).unwrap(),
             ),
         };
-        let text = render(Some(&connection), &links());
+        let text = render(Some(&connection), &links(), 0);
         assert!(text.contains("подключён"));
         assert!(text.contains("Google Календарь"));
         assert!(text.contains("ildar@example.com"));
         assert!(text.contains("09.10 12:00 UTC"));
 
+        // Местное время профиля: 09.10 12:00 UTC → 15:00 при +180.
+        let text = render(Some(&connection), &links(), 180);
+        assert!(text.contains("09.10 15:00"), "{text}");
+        assert!(!text.contains("UTC"), "{text}");
+
         let mut never = connection.clone();
         never.last_sync_at = None;
-        assert!(render(Some(&never), &links()).contains("ещё не было"));
+        assert!(render(Some(&never), &links(), 0).contains("ещё не было"));
     }
 
     #[test]
