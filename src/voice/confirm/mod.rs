@@ -382,10 +382,8 @@ mod tests {
         }
     }
 
-    /// P11-T4: payload сохраняет `description`, а `task_from_payload` читает её —
-    /// номер телефона в описании не теряется.
-    /// 0.3.0-8: задача создаётся с description == **сырому** транскрипту
-    /// (посимвольно), LLM-пересказ остаётся отдельным полем payload и в задачу не попадает.
+    /// 0.3.0-8: payload сохраняет LLM-пересказ в `description` (для карточки),
+    /// а `task_from_payload` читает **сырой** транскрипт — LLM-пересказ в задачу не попадает.
     #[test]
     fn payload_keeps_description_and_task_uses_transcript_verbatim() {
         let transcript =
