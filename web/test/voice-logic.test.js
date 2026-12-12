@@ -17,7 +17,7 @@ import {
   initialState,
   isNearLimit,
   pollOutcome,
-  progressText,
+  stageText,
   sttFailureText,
   UNKNOWN_ATTEMPTS,
   voiceErrors,
@@ -165,10 +165,11 @@ test('idleHint: предел записи в минутах, а не в секу
   assert.match(idleHint(900), /15 минут/);
 });
 
-test('progressText: фазы загрузки и разбора называют себя', () => {
-  assert.match(progressText('uploading', { size: 4096 }), /4 КБ/);
-  assert.equal(progressText('processing', { jobStatus: 'running' }), 'Распознаю запись…');
-  assert.equal(progressText('processing', { jobStatus: 'queued' }), 'Разбор в очереди…');
+test('stageText: этапы прогресса называют себя', () => {
+  assert.match(stageText('uploading', { size: 4096 }), /4 КБ/);
+  assert.equal(stageText('recognizing'), 'Распознаю речь…');
+  assert.equal(stageText('parsing'), 'Разбираю задачу…');
+  assert.equal(stageText('recording'), 'Записываю…');
 });
 
 test('attemptsHint: остаток и исчерпание говорят разное', () => {

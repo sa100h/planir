@@ -65,10 +65,11 @@ function viewForPhase(state, handlers, { onApproved, botUsername }) {
     idle: () => idleView(state, handlers),
     recording: () => recordingView(state, handlers),
     uploading: () => progressView(state),
-    processing: () => progressView(state),
+    recognizing: () => progressView(state),
+    parsing: () => progressView(state),
     confirm: () => confirmView(state, handlers),
     created: () => createdView(state, { onAgain: handlers.onReset, onApproved }),
-    failed: () => failedView(state, { onRetry: handlers.onReset, botUsername }),
+    failed: () => failedView(state, { onRetry: handlers.onRetry, botUsername }),
   };
   return (byPhase[state.phase] ?? byPhase.idle)();
 }
@@ -94,6 +95,8 @@ export function createVoiceScreen({
   const state = initialState();
   const flags = { cancelled: false };
   let recorder = null;
+  // Последняя отправка — чтобы «Повторить» мог переотправить её без записи заново.
+  let lastResult = null;
 
   const ctx = {
     client,
@@ -110,6 +113,15 @@ export function createVoiceScreen({
     },
     render,
     failWith,
+    now: () => Date.now(),
+    stageSince: null,
+    getLastResult: () => lastResult,
+    setLastResult: (result) => {
+      lastResult = result;
+    },
+    clearLastResult: () => {
+      lastResult = null;
+    },
   };
 
   const handlers = {
@@ -122,6 +134,17 @@ export function createVoiceScreen({
     onClearError: () => {
       state.error = null;
       render();
+    },
+    onRetry: () => {
+      // Ошибка разбора: запись осталась в памяти — отправляем её заново.
+      // Если записи нет, возвращаемся в простое.
+      const saved = ctx.getLastResult();
+      if (!saved) {
+        reset();
+        return;
+      }
+      flags.cancelled = false;
+      uploadRecord(ctx, saved);
     },
     onEditInput: (event) => {
       state.editText = event.target.value;
@@ -147,10 +170,27 @@ export function createVoiceScreen({
     flags.cancelled = true;
     recorder?.cancel();
     recorder = null;
+    lastResult = null;
     Object.assign(state, initialState());
     flags.cancelled = false;
     render();
   }
+
+  // Тик таймера этапов: текст `.processing-elapsed` обновляется прямо в DOM,
+  // без перерисовки экрана — спиннер не перезапускается.
+  const elapsedTimer = setInterval(() => {
+    if (!['uploading', 'recognizing', 'parsing'].includes(state.phase)) {
+      return;
+    }
+    const startedAt = state.processingStartedAt ?? Date.now();
+    state.elapsedSec = Math.floor((Date.now() - startedAt) / 1000);
+    const node = container.querySelector('.processing-elapsed');
+    if (node) {
+      node.textContent = `Уже идёт ${state.elapsedSec} с…`;
+    }
+  }, 500);
+
+  // `reset` не пересоздаёт таймер — он сам гаснет, пока фазы не обрабатываемы.
 
   /**
    * Принять готовую запись, сделанную жестами кнопки «+» (R6), и прогнать её
@@ -178,8 +218,10 @@ export function createVoiceScreen({
         return;
       }
       state.jobId = devJob;
-      state.phase = 'processing';
+      state.phase = 'recognizing';
       state.jobStatus = 'pending';
+      state.processingStartedAt = Date.now();
+      ctx.stageSince = state.processingStartedAt;
       render();
       await pollJob(ctx, devJob);
     },
