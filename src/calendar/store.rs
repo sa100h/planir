@@ -170,7 +170,7 @@ pub async fn deactivate(
     let row = sqlx::query(
         "UPDATE calendar_connections SET active = false \
          WHERE user_id = $1 AND id = $2 AND active \
-         RETURNING id, provider, folder, active, last_sync_at, created_at"
+         RETURNING id, provider, folder, active, last_sync_at, created_at",
     )
     .bind(user_id)
     .bind(connection_id)
