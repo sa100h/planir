@@ -382,16 +382,18 @@ mod tests {
         }
     }
 
-    /// P11-T4: payload сохраняет `description`, а `task_from_payload` читает её —
-    /// номер телефона в описании не теряется.
+    /// 0.3.0-8: payload сохраняет LLM-пересказ в `description` (для карточки),
+    /// а `task_from_payload` читает **сырой** транскрипт — LLM-пересказ в задачу не попадает.
     #[test]
-    fn payload_keeps_description_and_task_reads_it() {
+    fn payload_keeps_description_and_task_uses_transcript_verbatim() {
+        let transcript =
+            "Поехали. Давай попробую записать задачу завтра позвонить Кристине в 6 утра";
         let payload = pending_payload(
-            "завтра срочно позвонить в суд по номеру 888",
+            transcript,
             &crate::voice::extract::Extraction {
                 task: crate::voice::extract::ExtractedTask {
-                    title: "позвонить в суд".to_owned(),
-                    description: Some("завтра срочно позвонить в суд по номеру 888".to_owned()),
+                    title: "позвонить Кристине".to_owned(),
+                    description: Some("записать задачу позвонить Кристине".to_owned()),
                     due_at: None,
                     due_has_time: false,
                     remind_offset_min: None,
@@ -403,15 +405,60 @@ mod tests {
                 needs_review: false,
             },
         );
+        // LLM-пересказ — отдельное поле payload, не в задачу
         assert_eq!(
-            payload["description"], "завтра срочно позвонить в суд по номеру 888",
-            "description должен попадать в payload"
+            payload["description"], "записать задачу позвонить Кристине",
+            "LLM-пересказ остаётся отдельным полем payload"
+        );
+        let task = task_from_payload(&payload).expect("payload корректен");
+        assert_eq!(
+            task.description.as_deref(),
+            Some(transcript),
+            "description в задаче = дословный транскрипт, посимвольно"
+        );
+    }
+
+    /// 0.3.0-8: телефон и числа сохраняются в description — номер целиком.
+    #[test]
+    fn task_description_keeps_phone_number_verbatim() {
+        let payload = pending_payload(
+            "завтра срочно позвонить в суд по номеру 888",
+            &crate::voice::extract::Extraction {
+                task: crate::voice::extract::ExtractedTask {
+                    title: "позвонить в суд".to_owned(),
+                    description: Some("позвонить в суд".to_owned()),
+                    due_at: None,
+                    due_has_time: false,
+                    remind_offset_min: None,
+                    priority: 3,
+                    tags: vec![],
+                    confidence: 0.95,
+                },
+                source: "llm",
+                needs_review: false,
+            },
         );
         let task = task_from_payload(&payload).expect("payload корректен");
         assert_eq!(
             task.description.as_deref(),
             Some("завтра срочно позвонить в суд по номеру 888"),
-            "description сохраняется в создаваемую задачу"
+            "номер телефона целиком"
+        );
+    }
+
+    /// 0.3.0-8: старый payload с `description` при отсутствии `transcript` —
+    /// fallback на `description` (обратная совместимость).
+    #[test]
+    fn old_payload_without_transcript_falls_back_to_description() {
+        let task = task_from_payload(&json!({
+            "title": "позвонить в суд",
+            "description": "завтра срочно позвонить в суд по номеру 888",
+            "priority": 3,
+        }))
+        .expect("старый payload собирается");
+        assert_eq!(
+            task.description.as_deref(),
+            Some("завтра срочно позвонить в суд по номеру 888")
         );
     }
 
