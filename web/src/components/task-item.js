@@ -3,9 +3,20 @@
 //! Строка — кнопка с цветной подложкой категории (P0–P3); выполненная задача
 //! — серая с зачёркиванием. Текст задачи ставится через `textContent` (см.
 //! `components/dom.js`), поэтому заголовок с `<script>` остаётся текстом.
+//!
+//! Свайпы (0.3.0-10): вправо ≥ порога → `onDone(task)` (галочка); влево ≥
+//! порога → `onMenu(task)` (меню действий); иначе — обычный тап, `onOpen(task)`.
+//! Движение по вертикали или сдвиг < порога — свайпом не считается и ничего
+//! не запускает (вертикальный скролл списка не ломается).
 
 import { el, formatDue, isOverdue } from './dom.js';
+import { renderIcon } from './icons.js';
 import { STATUS_LABELS, priorityLabel } from './statuses.js';
+import { swipeAction, SWIPE_THRESHOLD } from './task-swipe.js';
+
+/** Порог сдвига для подавления клика: drag, не достигший порога свайпа,
+ *  всё равно не должен раскрывать карточку (тап без сдвига — это `onOpen`). */
+const DRAG_SUPPRESS_PX = 12;
 
 /**
  * Собрать строку списка.
@@ -13,10 +24,12 @@ import { STATUS_LABELS, priorityLabel } from './statuses.js';
  * @param {object} task задача из API.
  * @param {object} options
  * @param {(task: object) => void} options.onOpen открыть карточку.
+ * @param {(task: object) => void} [options.onDone] свайп вправо — выполнить.
+ * @param {(task: object) => void} [options.onMenu] свайп влево — меню действий.
  * @param {Date} [options.now] текущее время (для испытаний).
  * @returns {HTMLElement}
  */
-export function createTaskItem(task, { onOpen, now = new Date() }) {
+export function createTaskItem(task, { onOpen, onDone, onMenu, now = new Date() }) {
   const done = task.status === 'done';
   const due = formatDue(task.dueAt, now, task.dueHasTime);
   const overdue = isOverdue(task, now);
@@ -54,19 +67,104 @@ export function createTaskItem(task, { onOpen, now = new Date() }) {
       ? `task-item-p${priority}`
       : '';
 
+  const indicatorRight = el('span', {
+    className: 'task-swipe-indicator task-swipe-indicator-right',
+    attrs: { 'aria-hidden': 'true' },
+    children: [renderIcon('check')],
+  });
+  const indicatorLeft = el('span', {
+    className: 'task-swipe-indicator task-swipe-indicator-left',
+    attrs: { 'aria-hidden': 'true' },
+    children: [renderIcon('menu')],
+  });
+
+  let startX = null;
+  let startY = null;
+  let suppressClick = false;
+
+  const resetSwipe = () => {
+    if (item) {
+      item.classList.remove('task-item-swipe-right');
+      item.classList.remove('task-item-swipe-left');
+    }
+  };
+
   const item = el('li', {
     className: `task-item${colorClass ? ' ' + colorClass : ''}`,
-    attrs: { 'data-task-id': task.id, tabindex: '0', role: 'button' },
+    attrs: {
+      'data-task-id': task.id,
+      tabindex: '0',
+      role: 'button',
+      // Вертикальная прокрутка списка не должна заблокироваться горизонтальным
+      // свайпом: вертикальный скролл — браузеру, горизонтальный жест — нам.
+      'touch-action': 'pan-y',
+    },
     on: {
-      click: () => onOpen(task),
+      click: () => {
+        if (suppressClick) {
+          suppressClick = false;
+          return;
+        }
+        onOpen(task);
+      },
       keydown: (event) => {
         if (event.key === 'Enter' || event.key === ' ') {
           event.preventDefault();
           onOpen(task);
         }
       },
+      pointerdown: (event) => {
+        if (event.pointerType === 'mouse' && event.button !== 0) {
+          return;
+        }
+        startX = event.clientX;
+        startY = event.clientY;
+        suppressClick = false;
+      },
+      pointermove: (event) => {
+        if (startX === null || startY === null) {
+          return;
+        }
+        const dx = event.clientX - startX;
+        const dy = event.clientY - startY;
+        if (Math.abs(dx) >= SWIPE_THRESHOLD && Math.abs(dx) > Math.abs(dy)) {
+          resetSwipe();
+          item.classList.add(dx > 0 ? 'task-item-swipe-right' : 'task-item-swipe-left');
+        }
+      },
+      pointerup: (event) => {
+        if (startX === null || startY === null) {
+          return;
+        }
+        const dx = (event.clientX ?? startX) - startX;
+        const dy = (event.clientY ?? startY) - startY;
+        const action = swipeAction(dx, dy);
+        resetSwipe();
+        startX = null;
+        startY = null;
+        const dragged = Math.abs(dx) > DRAG_SUPPRESS_PX || Math.abs(dy) > DRAG_SUPPRESS_PX;
+        if (dragged || action !== 'none') {
+          suppressClick = true;
+        }
+        if (action === 'done') {
+          onDone?.(task);
+        } else if (action === 'menu') {
+          onMenu?.(task);
+        }
+      },
+      pointercancel: () => {
+        resetSwipe();
+        startX = null;
+        startY = null;
+        suppressClick = false;
+      },
+      pointerleave: () => {
+        resetSwipe();
+        startX = null;
+        startY = null;
+      },
     },
-    children: [row, meta],
+    children: [indicatorRight, indicatorLeft, row, meta],
   });
 
   if (overdue) {
