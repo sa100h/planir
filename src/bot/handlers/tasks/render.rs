@@ -45,11 +45,11 @@ pub fn status_button(status: TaskStatus) -> Option<&'static str> {
     }
 }
 
-/// Срок для человека. Время — UTC: часовой пояс профиля появится вместе с
-/// напоминаниями (этап P6), до тех пор подпись честно говорит «UTC».
-pub fn due_text(due: Option<DateTime<Utc>>) -> String {
+/// Срок для человека: местное время профиля (`tz_offset_minutes`).
+/// Сдвиг 0 — честный UTC (пометкой); без времени — только дата.
+pub fn due_text(due: Option<DateTime<Utc>>, tz_offset_minutes: i32, has_time: bool) -> String {
     match due {
-        Some(due) => due.format("%d.%m %H:%M UTC").to_string(),
+        Some(due) => crate::timefmt::fmt_short(due, tz_offset_minutes, has_time),
         None => "без срока".to_owned(),
     }
 }
@@ -65,23 +65,27 @@ pub fn truncate(text: &str, limit: usize) -> String {
 }
 
 /// Одна строка списка: значок, срок, заголовок.
-pub fn line(task: &Task) -> String {
+pub fn line(task: &Task, tz_offset_minutes: i32) -> String {
     format!(
         "{} {} · {}",
         status_icon(task.status),
-        due_text(task.due_at),
+        due_text(task.due_at, tz_offset_minutes, task.due_has_time),
         truncate(task.title.trim(), TITLE_LIMIT)
     )
 }
 
 /// Текст `/tasks`.
-pub fn render_list(tasks: &[Task], links: &Links) -> String {
+pub fn render_list(tasks: &[Task], links: &Links, tz_offset_minutes: i32) -> String {
     if tasks.is_empty() {
         return empty_list(links);
     }
     let mut text = String::from("📋 Ближайшие задачи:\n\n");
     for (index, task) in tasks.iter().enumerate() {
-        text.push_str(&format!("{}. {}\n", index + 1, line(task)));
+        text.push_str(&format!(
+            "{}. {}\n",
+            index + 1,
+            line(task, tz_offset_minutes)
+        ));
     }
     text.push_str("\nКнопки под сообщением: подробности, следующий статус, удаление.");
     text
@@ -131,13 +135,13 @@ pub fn keyboard(tasks: &[Task]) -> InlineKeyboardMarkup {
 }
 
 /// Подробности задачи.
-pub fn render_details(task: &Task) -> String {
+pub fn render_details(task: &Task, tz_offset_minutes: i32) -> String {
     let mut text = format!(
         "{}\n\nСтатус: {}\nСрок: {}\nНапоминание: {}\nПриоритет: {}",
         task.title.trim(),
         status_ru(task.status),
-        due_text(task.due_at),
-        due_text(task.remind_at),
+        due_text(task.due_at, tz_offset_minutes, task.due_has_time),
+        due_text(task.remind_at, tz_offset_minutes, true),
         task.priority
     );
     if !task.tags.is_empty() {

@@ -229,8 +229,13 @@ async fn user_tz_offset_minutes(pool: &PgPool, user_id: Uuid) -> i32 {
 }
 
 /// Payload подтверждения: транскрипт и поля задачи.
-pub fn pending_payload(transcript: &str, extraction: &crate::voice::extract::Extraction) -> Value {
+pub fn pending_payload(
+    transcript: &str,
+    extraction: &crate::voice::extract::Extraction,
+    tz_offset_minutes: i32,
+) -> Value {
     json!({
+        "tz_offset_minutes": tz_offset_minutes,
         "transcript": transcript.trim(),
         "title": extraction.task.title,
         "description": extraction.task.description,
@@ -267,6 +272,7 @@ mod tests {
         let payload = pending_payload(
             "позвонить маме завтра",
             &extraction("позвонить маме завтра"),
+            0,
         );
         assert_eq!(payload["transcript"], "позвонить маме завтра");
         assert_eq!(payload["title"], "позвонить маме завтра");
@@ -314,10 +320,54 @@ mod tests {
     }
 
     #[test]
+    fn preview_text_shows_local_time_not_raw_utc_iso() {
+        let mut extraction = extraction("позвонить маме");
+        extraction.task.due_at = Some(
+            chrono::DateTime::parse_from_rfc3339("2026-12-12T10:00:00+00:00")
+                .unwrap()
+                .with_timezone(&chrono::Utc),
+        );
+        extraction.task.due_has_time = true;
+        let payload = pending_payload("позвонить маме", &extraction, 180);
+        let text = preview_text(&payload);
+        assert!(text.contains("13:00"), "{text}");
+        assert!(!text.contains("+00:00"), "{text}");
+        assert!(!text.contains("10:00"), "{text}");
+    }
+
+    #[test]
+    fn preview_text_without_time_has_no_midnight_time() {
+        let mut extraction = extraction("позвонить маме");
+        extraction.task.due_at = Some(
+            chrono::DateTime::parse_from_rfc3339("2026-12-12T00:00:00+00:00")
+                .unwrap()
+                .with_timezone(&chrono::Utc),
+        );
+        extraction.task.due_has_time = false;
+        let payload = pending_payload("позвонить маме", &extraction, 180);
+        let text = preview_text(&payload);
+        assert!(text.contains("12.12.2026"), "{text}");
+        assert!(!text.contains("00:00"), "{text}");
+    }
+
+    #[test]
+    fn preview_text_without_tz_key_is_honest_utc() {
+        let payload = json!({
+            "transcript": "позвонить маме",
+            "title": "позвонить маме",
+            "due_at": "2026-12-12T10:00:00+00:00",
+            "due_has_time": true,
+        });
+        let text = preview_text(&payload);
+        assert!(text.contains("10:00 UTC"), "{text}");
+    }
+
+    #[test]
     fn preview_text_shows_transcript_and_title() {
         let payload = pending_payload(
             "позвонить маме завтра",
             &extraction("позвонить маме завтра"),
+            0,
         );
         let text = preview_text(&payload);
         assert!(text.contains("позвонить маме завтра"), "{text}");
@@ -331,6 +381,7 @@ mod tests {
         let payload = pending_payload(
             "завтра срочно позвонить в суд по номеру 888",
             &extraction("завтра срочно позвонить в суд по номеру 888"),
+            0,
         );
         let text = preview_text(&payload);
         assert!(
@@ -404,6 +455,7 @@ mod tests {
                 source: "llm",
                 needs_review: false,
             },
+            0,
         );
         // LLM-пересказ — отдельное поле payload, не в задачу
         assert_eq!(
@@ -437,6 +489,7 @@ mod tests {
                 source: "llm",
                 needs_review: false,
             },
+            0,
         );
         let task = task_from_payload(&payload).expect("payload корректен");
         assert_eq!(
