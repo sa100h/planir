@@ -40,6 +40,23 @@ if [ ! -f "$CONF" ]; then
   exit 1
 fi
 
+# --dry-run: печать без применения. nft --check требует CAP_NET_ADMIN —
+# без root синтаксис не проверяется, и это честно сообщаем (не «OK»).
+if [ "$DRY_RUN" -eq 1 ]; then
+  echo "→ dry-run: правила не применены, бэкап не сделан"
+  if [ "$(id -u)" -eq 0 ]; then
+    echo "→ проверка синтаксиса $CONF (root/CAP_NET_ADMIN)"
+    if ! nft --check -f "$CONF"; then
+      echo "ошибка: nft --check не прошёл" >&2
+      exit 1
+    fi
+    echo "→ синтаксис: OK"
+  else
+    echo "→ без CAP_NET_ADMIN синтаксис не проверяется (nft --check требует root)" >&2
+  fi
+  exit 0
+fi
+
 # 1) синтаксис (требует CAP_NET_ADMIN — nft --check инициализирует netlink-кэш;
 #    без прав это честная ошибка, а не пройденный чек)
 echo "→ проверка синтаксиса $CONF"
@@ -47,11 +64,6 @@ if ! nft --check -f "$CONF"; then
   echo "ошибка: nft --check не прошёл (нужен root/CAP_NET_ADMIN для netlink-кэша)." >&2
   echo "  Результат на хосте без прав на nft — не «синтаксис OK», а непроверено." >&2
   exit 1
-fi
-
-if [ "$DRY_RUN" -eq 1 ]; then
-  echo "→ dry-run: правила не применены, бэкап не сделан"
-  exit 0
 fi
 
 if [ "$(id -u)" -ne 0 ]; then
