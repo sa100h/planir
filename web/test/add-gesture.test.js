@@ -654,3 +654,106 @@ test('свайп влево во время pending start: рекордер и �
     }
   }
 });
+
+test('0.3.0-11: idle без classes recording/locked и кнопка «+» зелёная (класс sq-add)', () => {
+  const btn = fakeButton();
+  btn.className = 'sq-btn sq-add';
+  const detach = attachAddGesture(btn, {});
+
+  assert.equal(btn.classList.has('recording'), false, 'idle не должен иметь recording');
+  assert.equal(btn.classList.has('locked'), false, 'idle не должен иметь locked');
+  assert.ok(btn.className.includes('sq-add'), 'idle — базовый класс кнопки «+» (зелёный стиль через .sq-btn.sq-add)');
+
+  detach.destroy();
+});
+
+test('0.3.0-11: recording добавляет класс recording, locked — класс locked без recording', async () => {
+  const fake = installFakeMedia();
+  try {
+    const btn = fakeButton();
+    btn.className = 'sq-btn sq-add';
+    const detach = attachAddGesture(btn, {});
+
+    mock.timers.enable({ apis: ['setTimeout', 'setInterval'] });
+    try {
+      emit(btn, 'pointerdown', { clientX: X0, clientY: Y0 });
+      mock.timers.tick(HOLD_MS);
+      await flush();
+
+      assert.equal(btn.classList.has('recording'), true, ' recording должен стоять во время записи');
+      assert.equal(btn.classList.has('locked'), false, 'locked ещё нет');
+
+      // Свайп вверх — фиксация: recording снимается, locked добавляется.
+      emit(btn, 'pointermove', { clientX: X0, clientY: Y0 - 40 });
+      await flush();
+
+      assert.equal(btn.classList.has('recording'), false, 'recording снимается при фиксации');
+      assert.equal(btn.classList.has('locked'), true, 'locked должен стоять при фиксации');
+    } finally {
+      mock.timers.reset();
+    }
+    detach.destroy();
+  } finally {
+    fake.restore();
+  }
+});
+
+test('0.3.0-11: отмена (свайп влево) и сброс снимают recording/locked', async () => {
+  const fake = installFakeMedia();
+  try {
+    const btn = fakeButton();
+    btn.className = 'sq-btn sq-add';
+    const detach = attachAddGesture(btn, {});
+
+    mock.timers.enable({ apis: ['setTimeout', 'setInterval'] });
+    try {
+      emit(btn, 'pointerdown', { clientX: X0, clientY: Y0 });
+      mock.timers.tick(HOLD_MS);
+      await flush();
+      assert.equal(btn.classList.has('recording'), true);
+
+      // Свайп влево — отмена.
+      emit(btn, 'pointermove', { clientX: X0 - 40, clientY: Y0 });
+      await flush();
+
+      assert.equal(btn.classList.has('recording'), false, 'отмена снимает recording');
+      assert.equal(btn.classList.has('locked'), false, 'отмена не оставляет locked');
+      assertSvgIcon(btn, ICON_PLUS);
+    } finally {
+      mock.timers.reset();
+    }
+    detach.destroy();
+  } finally {
+    fake.restore();
+  }
+});
+
+test('0.3.0-11: остановка записи (pointerup в recording) снимает recording', async () => {
+  const fake = installFakeMedia();
+  try {
+    const btn = fakeButton();
+    btn.className = 'sq-btn sq-add';
+    const sent = [];
+    const detach = attachAddGesture(btn, { onVoiceRecorded: (r) => sent.push(r) });
+
+    mock.timers.enable({ apis: ['setTimeout', 'setInterval'] });
+    try {
+      emit(btn, 'pointerdown', { clientX: X0, clientY: Y0 });
+      mock.timers.tick(HOLD_MS);
+      await flush();
+      assert.equal(btn.classList.has('recording'), true);
+
+      emit(btn, 'pointerup', { clientX: X0, clientY: Y0 });
+      await flush();
+
+      assert.equal(btn.classList.has('recording'), false, 'запись остановлена — recording снимается');
+      assert.equal(btn.classList.has('locked'), false, 'locked не должен остаться');
+      assertSvgIcon(btn, ICON_PLUS);
+    } finally {
+      mock.timers.reset();
+    }
+    detach.destroy();
+  } finally {
+    fake.restore();
+  }
+});
