@@ -239,18 +239,19 @@ pub(super) fn task_from_payload(payload: &Value) -> Result<NewTask, AppError> {
         })
         .unwrap_or_default();
 
-    // Описание задачи — дословный транскрипт или значение модели. Старые
-    // payload-ы подтверждения (без ключа `description`) оправляют на полный
-    // транскрипт: номер телефона в нём не должен теряться.
+    // Описание задачи — дословный транскрипт, без участия модели (перенос
+    // чисел и номеров телефонов гарантирован: модель их не перефразирует и не
+    // теряет). LLM-пересказ (если он нужен) — отдельное поле payload, в задачу
+    // не попадает. Старые payload-ы без `transcript` оправляются на `description`.
     let description = payload
-        .get("description")
+        .get("transcript")
         .and_then(Value::as_str)
         .map(str::trim)
         .filter(|text| !text.is_empty())
         .map(str::to_owned)
         .or_else(|| {
             payload
-                .get("transcript")
+                .get("description")
                 .and_then(Value::as_str)
                 .map(str::trim)
                 .filter(|text| !text.is_empty())

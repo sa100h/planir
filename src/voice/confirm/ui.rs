@@ -14,20 +14,19 @@ use crate::bot::handlers::callbacks::CallbackAction;
 use uuid::Uuid;
 /// Текст превью для бота: описание целиком, заголовок и срок.
 ///
-/// Показываем **описание**, а не сырой транскрипт: у LLM-извлечения описание —
-/// это транскрипт без изменений, но у деградации без LLM оно может совпадать с
-/// заголовком (тогда дублирование в превью не нужно). Старые payload-ы без ключа
-/// `description` оправляют на `transcript` — содержательно то же самое.
+/// Показываем **полный транскрипт** дословно — как в задаче, без сокращений и
+/// пересказа модели. Старые payload-ы без ключа `transcript` оправляются на
+/// `description` — содержательно то же самое.
 pub fn preview_text(payload: &Value) -> String {
     let description = payload
-        .get("description")
+        .get("transcript")
         .and_then(Value::as_str)
         .map(str::trim)
         .filter(|text| !text.is_empty())
         .map(str::to_owned)
         .or_else(|| {
             payload
-                .get("transcript")
+                .get("description")
                 .and_then(Value::as_str)
                 .map(str::trim)
                 .filter(|text| !text.is_empty())
