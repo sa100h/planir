@@ -163,12 +163,14 @@ impl ReminderDispatchHandler {
             return Ok(self.skip(task_id, SkipReason::Terminal(task.status)));
         }
 
-        // (3) Профиль: чат получателя и включённость уведомлений.
-        let profile = sqlx::query("SELECT tg_user_id, notify_enabled FROM users WHERE id = $1")
-            .bind(user_id)
-            .fetch_optional(&self.pool)
-            .await
-            .map_err(|err| JobError::Transient(err.to_string()))?;
+        // (3) Профиль: чат получателя, включённость уведомлений и таймзона.
+        let profile = sqlx::query(
+            "SELECT tg_user_id, notify_enabled, tz_offset_minutes FROM users WHERE id = $1",
+        )
+        .bind(user_id)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(|err| JobError::Transient(err.to_string()))?;
         let Some(profile) = profile else {
             return Ok(self.skip(task_id, SkipReason::Deleted));
         };
@@ -180,6 +182,9 @@ impl ReminderDispatchHandler {
         }
         let tg_user_id: i64 = profile
             .try_get("tg_user_id")
+            .map_err(|err| JobError::Permanent(err.to_string()))?;
+        let tz_offset_minutes: i32 = profile
+            .try_get("tz_offset_minutes")
             .map_err(|err| JobError::Permanent(err.to_string()))?;
 
         // (4) Разброс отправки: пачка одного срока не бьёт залпом.
@@ -195,7 +200,12 @@ impl ReminderDispatchHandler {
             return Ok(self.skip(task_id, SkipReason::NotConfigured));
         };
 
-        let text = reminder_text(&task.title, task.due_at);
+        let text = reminder_text(
+            &task.title,
+            task.due_at,
+            tz_offset_minutes,
+            task.due_has_time,
+        );
         let request = SendRequest::new(tg_user_id, tg_user_id, &key, &text);
         match sender.send(request).await {
             Ok(crate::bot::send::SendOutcome::Sent) => {
@@ -231,11 +241,16 @@ impl JobHandler for ReminderDispatchHandler {
 /// Текст напоминания: заголовок задачи и, если срок известен, срок.
 ///
 /// ПДн в лог не попадает — этот текст уходит только в чат адресата.
-pub fn reminder_text(title: &str, due_at: Option<DateTime<Utc>>) -> String {
+pub fn reminder_text(
+    title: &str,
+    due_at: Option<DateTime<Utc>>,
+    tz_offset_minutes: i32,
+    due_has_time: bool,
+) -> String {
     match due_at {
         Some(due) => format!(
             "⏰ Напоминание: {title}\nСрок: {}",
-            due.format("%d.%m.%Y %H:%M")
+            crate::timefmt::fmt_full(due, tz_offset_minutes, due_has_time)
         ),
         None => format!("⏰ Напоминание: {title}"),
     }
@@ -325,5 +340,38 @@ pub async fn check_depth(
                 alerted: false,
             })
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::reminder_text;
+    use chrono::{TimeZone as _, Utc};
+
+    #[test]
+    fn reminder_text_shows_local_time_not_utc() {
+        let due = Utc.with_ymd_and_hms(2026, 12, 12, 10, 0, 0).unwrap();
+        assert_eq!(
+            reminder_text("Позвонить в банк", Some(due), 180, true),
+            "⏰ Напоминание: Позвонить в банк\nСрок: 12.12.2026 13:00"
+        );
+    }
+
+    #[test]
+    fn reminder_text_is_honest_utc_when_offset_zero() {
+        let due = Utc.with_ymd_and_hms(2026, 12, 12, 10, 0, 0).unwrap();
+        assert_eq!(
+            reminder_text("Позвонить в банк", Some(due), 0, true),
+            "⏰ Напоминание: Позвонить в банк\nСрок: 12.12.2026 10:00 UTC"
+        );
+    }
+
+    #[test]
+    fn reminder_text_without_time_has_no_bogus_midnight() {
+        let due = Utc.with_ymd_and_hms(2026, 12, 12, 0, 0, 0).unwrap();
+        assert_eq!(
+            reminder_text("Позвонить в банк", Some(due), 180, false),
+            "⏰ Напоминание: Позвонить в банк\nСрок: 12.12.2026"
+        );
     }
 }
