@@ -42,9 +42,11 @@ firewall.sh обходится первым независимо от поряд
    sudo deploy/hardening/apply.sh --dry-run
    ```
 
-   **Dry-run требует sudo (CAP_NET_ADMIN):** `nft --check` инициализирует
-   netlink-кэш и без прав уходит в ошибку до печати dry-run-вывода. Без sudo
-   dry-run не пройдёт — это честная ошибка, а не «синтаксис OK».
+   **Dry-run без sudo работает, но не проверяет синтаксис:** `nft --check`
+   требует CAP_NET_ADMIN — без root dry-run печатает «без CAP_NET_ADMIN синтаксис
+   не проверяется» и exit 0. С sudo dry-run печатает «→ синтаксис: OK»
+   (реальная проверка) или честную ошибку. Шаги не применяют правила и не делают
+   бэкап.
 
 2. Бэкап + применение nftables:
 
@@ -68,9 +70,12 @@ firewall.sh обходится первым независимо от поряд
 
    Base-юниты не в репозитории (docs/ops/deploy.md) — после restart на хосте
    обязательно перепроверить:
-   - **ProtectSystem=full** → /etc, /usr, /boot, /efi read-only. Podman storage
-     (/var/lib/containers, rootful; ~/.local/share/containers rootless) и
-     рабочий каталог сервиса — вне этих путей, остаются доступными для записи.
+   - **ProtectSystem=full** → read-only только /usr и /boot (semantic systemd.exec(5);
+     /etc, /var/lib и остальное — доступны для записи; точное подмножество — в
+     systemd.exec(5)). Podman storage (/var/lib/containers, rootful;
+     ~/.local/share/containers rootless) и рабочий каталог сервиса — вне этих путей,
+     остаются доступными для записи. При `ProtectSystem=strict` /var/lib был бы
+     read-only — именно поэтому выбран full, а не strict (см. блокер 1 ревью t_b29e7fad).
    - **RestrictAddressFamilies** включает AF_NETLINK — без него netavark
      (сетевой бэкенд podman) не поднимает bridge/veth.
    - **SystemCallFilter=@system-service** — дефолтный набор вызовов сервиса.
@@ -108,7 +113,7 @@ firewall.sh обходится первым независимо от поряд
   имени поменять `iifname` в `nftables.conf` и применить заново.
 - Подсеть `planner-net` (`172.28.0.0/16`) фиксирована; при смене подсети в
   compose — менять и здесь.
-- `ProtectSystem=full` запрещает запись в `/etc`, `/usr`, `/boot`, `/efi`;
-  `ProtectHome=read-only` — к `/home`. Рабочий каталог сервиса и конфиг должны
-  лежать в `/var/lib` (или вне этих путей); podman storage остаётся
-  записываемым — verify синтаксис не гарантирует runtime-семантику.
+- `ProtectSystem=full` запрещает запись в `/usr` и `/boot` (см. systemd.exec(5);
+  /etc и /var/lib доступны для записи); `ProtectHome=read-only` — к `/home`.
+  Podman storage и рабочий каталог сервиса должны лежать вне /usr и /boot;
+  verify синтаксис гарантирует синтаксис, НЕ runtime-семантику песочницы.
