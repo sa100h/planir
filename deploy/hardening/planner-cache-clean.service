@@ -1,0 +1,6 @@
+[Unit]
+Description=Planner cache cleanup (user-level, no root)
+
+[Service]
+Type=oneshot
+ExecStart=/bin/bash %h/.local/bin/planner-cache-clean
