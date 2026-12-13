@@ -114,6 +114,13 @@ RUN apt-get update \
     && apt-get install -y --no-install-recommends ca-certificates \
     && rm -rf /var/lib/apt/lists/*
 
+# Российские УЦ Минцифры (P10-T3, превентивное добавление): root и sub сертификаты.
+# Источник — gu-st.ru/content/lending/; см. deploy/README.md. Ни один используемый
+# сейчас эндпоинт не подписан этим CA (s3.regru.cloud = GlobalSign, s3.regcloud не
+# резолится, STT = http), поэтому польза нулевая — reserve-мера на российский эндпоинт.
+COPY deploy/certs/*.crt /usr/local/share/ca-certificates/
+RUN update-ca-certificates
+
 # Пользователь без прав root.
 RUN useradd --system --uid 1001 --home /nonexistent planner \
     && mkdir -p /app/data && chown planner:planner /app/data
