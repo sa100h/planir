@@ -77,14 +77,14 @@ require_env() {
 api_get() {
     # api_get <method> <output-file>
     local method="$1" out="$2"
-    curl -sS --fail-with-body -X GET \
+    curl -sS -X GET \
         "${API_BASE}/bot${TELEGRAM_BOT_TOKEN}/${method}" -o "$out"
 }
 
 api_post() {
     # api_post <method> <json-payload> <output-file>
     local method="$1" payload="$2" out="$3"
-    curl -sS --fail-with-body -X POST \
+    curl -sS -X POST \
         -H 'Content-Type: application/json' \
         -d "$payload" \
         "${API_BASE}/bot${TELEGRAM_BOT_TOKEN}/${method}" -o "$out"
@@ -144,32 +144,39 @@ echo "  ✓ setWebhook принято"
 
 # --- 2. getWebhookInfo ----------------------------------------------------
 echo "→ getWebhookInfo"
+# Провал шага 2 не прерывает сценарий: deleteWebhook из шага 3 выполняется
+# ВСЕГДА после успешного setWebhook, чтобы staging не остался с вебхуком.
+step2_transport=0
+step2_api_reject=0
 if ! api_get getWebhookInfo "$TMP_DIR/info.json"; then
-    fail 3 "getWebhookInfo: сетевая ошибка транспорта"
-fi
-if ! jq -e '.ok == true' "$TMP_DIR/info.json" > /dev/null 2>&1; then
+    step2_transport=1
+    echo "  ✗ getWebhookInfo: сетевая ошибка транспорта" >&2
+elif ! jq -e '.ok == true' "$TMP_DIR/info.json" > /dev/null 2>&1; then
+    step2_api_reject=1
     desc="$(jq -r '.description // "(нет description)"' "$TMP_DIR/info.json" 2>/dev/null || echo '(не разобран)')"
-    fail 3 "getWebhookInfo отклонён Telegram: ${desc}"
+    echo "  ✗ getWebhookInfo отклонён Telegram: ${desc}" >&2
 fi
-
-info_url="$(jq -r '.result.url // ""' "$TMP_DIR/info.json")"
-pending="$(jq -r '.result.pending_update_count // "?"' "$TMP_DIR/info.json")"
-last_err="$(jq -r '.result.last_error_message // ""' "$TMP_DIR/info.json")"
-has_cert="$(jq -r '.result.has_custom_certificate // "?"' "$TMP_DIR/info.json")"
-
-echo "  url               = ${info_url:-<отсутствует>}"
-echo "  pending_update_count = ${pending}"
-echo "  last_error_message   = ${last_err:-<нет>}"
-echo "  has_custom_certificate = ${has_cert}"
 
 check_failed=0
-if [ "$info_url" != "$WEBHOOK_URL" ]; then
-    echo "  ✗ url не совпадает: ожидается ${WEBHOOK_URL}" >&2
-    check_failed=1
-fi
-if [ -n "$last_err" ]; then
-    echo "  ✗ последняя ошибка доставки: ${last_err}" >&2
-    check_failed=1
+if [ "$step2_transport" -eq 0 ] && [ "$step2_api_reject" -eq 0 ]; then
+    info_url="$(jq -r '.result.url // ""' "$TMP_DIR/info.json")"
+    pending="$(jq -r '.result.pending_update_count // "?"' "$TMP_DIR/info.json")"
+    last_err="$(jq -r '.result.last_error_message // ""' "$TMP_DIR/info.json")"
+    has_cert="$(jq -r '.result.has_custom_certificate // "?"' "$TMP_DIR/info.json")"
+
+    echo "  url               = ${info_url:-<отсутствует>}"
+    echo "  pending_update_count = ${pending}"
+    echo "  last_error_message   = ${last_err:-<нет>}"
+    echo "  has_custom_certificate = ${has_cert}"
+
+    if [ "$info_url" != "$WEBHOOK_URL" ]; then
+        echo "  ✗ url не совпадает: ожидается ${WEBHOOK_URL}" >&2
+        check_failed=1
+    fi
+    if [ -n "$last_err" ]; then
+        echo "  ✗ последняя ошибка доставки: ${last_err}" >&2
+        check_failed=1
+    fi
 fi
 
 # --- 3. deleteWebhook (всегда, чтобы не оставить вебхук зарегистрированным)
@@ -189,6 +196,10 @@ fi
 if [ "$delete_ok" -eq 0 ]; then
     echo "  ВНИМАНИЕ: deleteWebhook не выполнен — вебхук может оставаться зарегистрированным в Telegram. Проверьте вручную: https://api.telegram.org/bot<TOKEN>/getWebhookInfo (не публикуйте токен/URL)." >&2
     exit 6
+fi
+
+if [ "$step2_transport" -eq 1 ] || [ "$step2_api_reject" -eq 1 ]; then
+    exit 3
 fi
 
 if [ "$check_failed" -eq 1 ]; then
