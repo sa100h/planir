@@ -236,3 +236,34 @@ systemctl --user daemon-reload
 ```
 
 Проверка, что сняли: `systemctl --user list-timers | grep plannir` → пусто.
+
+---
+
+## Применение hardening-слоя (t_8327e78e, 2026-12-13)
+
+Hardening прод-хоста живёт в ветке `task/0.4.0-host-hardening` (`a456688`):
+`deploy/hardening/nftables.conf` (таблица `inet planner_host`, priority 1 после
+`inet planner` firewall.sh), `deploy/hardening/apply.sh` (бэкап + --dry-run),
+`deploy/hardening/planner-hardening.conf` (systemd drop-in). `deploy/firewall.sh`
+(P8-T2) — таблица `inet planner` (вход только из подсетей Telegram на 8080,
+egress-lockdown).
+
+**Статус (2026-12-13):** живой прогон НЕ выполнен — прод-хоста нет (P9-T1),
+SSH/root не предоставлены. Приёмка карты — по артефактам (bash -n, dry-run,
+systemd-analyze verify, честные честные диагностики). Не применять на хосте
+до получения SSH/root и списка исключений сети стенда.
+
+Порядок (нужен root):
+
+```bash
+sudo deploy/hardening/apply.sh --dry-run          # синтаксис + печать ruleset
+sudo deploy/hardening/apply.sh                    # бэкап → /var/backups/nftables/, применение
+sudo nft list table inet planner_host
+sudo deploy/firewall.sh --check                   # синтаксис firewall.sh (sudo)
+sudo deploy/firewall.sh --allow-backends ...      # при необходимости исключений стенда
+# drop-in:
+sudo cp deploy/hardening/planner-hardening.conf /etc/systemd/system/planner-app.service.d/hardening.conf
+sudo systemctl daemon-reload && sudo systemctl restart planner-app
+```
+
+Откат: `sudo nft delete table inet planner_host` (firewall.sh — `sudo deploy/firewall.sh --remove`).
