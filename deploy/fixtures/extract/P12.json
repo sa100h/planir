@@ -1,0 +1,13 @@
+{
+  "id": "P12",
+  "phrase": "В четверг в час дня купить кофе",
+  "expected": {
+    "due_at": null,
+    "title_keyword": "кофе",
+    "priority": 1,
+    "tags": [
+      "кофе"
+    ],
+    "phone": null
+  }
+}
