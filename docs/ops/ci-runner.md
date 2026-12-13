@@ -154,3 +154,29 @@ CI остаётся внешним доказательством.
   и пересобирал все зависимости. Теперь `--no-cache` снят, а шаг печатает
   `time` и `df -h /home` до и после сборки — длительность и прирост диска видно
   прямо в логе.
+
+## Таймер очистки кэша (user-level, без root)
+
+Ветка: `rc-0.4.0`, карта t_81b9b172. Скрипт `deploy/hardening/cache-clean.sh`
+(в ветке задачи `task/0.4.0-cache-cleanup` @ c919389), установленный на хост как
+`~/.local/bin/planner-cache-clean` (mode 755, побайтово идентичен ветке).
+
+**Установка.** User-level systemd (без root): `~/.config/systemd/user/planner-cache-clean.service`
+(ExecStart `/bin/bash %h/.local/bin/planner-cache-clean`, Type=oneshot) и
+`planner-cache-clean.timer` (OnCalendar=weekly, Persistent=true,
+RandomizedDelaySec=1h, WantedBy=timers.target). Timer enabled в креде
+пользователя `junai`.
+
+**Проверка (2026-12-13):**
+- `systemctl --user status planner-cache-clean.timer` — active (waiting),
+  next run Mon 2026-12-14 00:40:59 UTC.
+- Живой прогон 13.12 16:42:13: удалены 4 записи (~35 МБ), `done: 4 entries, freed 35M`,
+  service Finished/SUCCESS (journalctl --user --unit planner-cache-clean.service).
+- Повторный dry-run 13.12 (после live-прогона): `free on /: 28G (threshold 5G)`,
+  `dry-run: 0 entries, would free 0B` — ожидаемо: все записи старше 7 дней уже удалены.
+- Предохранитель: скрипт сам пропускает очистку, если свободного места >= порога
+  (28G >= 5G — не чистит); при активной сборке тоже.
+
+**Замечания.** Таймер user-level (без root); root не требуется. Среда: хост
+раннера, пользователь `junai`. Файлы и конфиги — в `deploy/hardening/` ветки
+`task/0.4.0-cache-cleanup` (см. `docs/tasks/0.4.8.md`).
