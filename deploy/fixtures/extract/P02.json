@@ -1,0 +1,13 @@
+{
+  "id": "P02",
+  "phrase": "Сдать отчёт 15.12.2026 12:00 — важно",
+  "expected": {
+    "due_at": null,
+    "title_keyword": "отч",
+    "priority": 2,
+    "tags": [
+      "работа"
+    ],
+    "phone": null
+  }
+}
