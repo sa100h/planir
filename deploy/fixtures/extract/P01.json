@@ -1,0 +1,13 @@
+{
+  "id": "P01",
+  "phrase": "Срочно позвонить маме завтра в 18:00",
+  "expected": {
+    "due_at": null,
+    "title_keyword": "маме",
+    "priority": 3,
+    "tags": [
+      "семья"
+    ],
+    "phone": null
+  }
+}

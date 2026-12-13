@@ -1,0 +1,13 @@
+{
+  "id": "P13",
+  "phrase": "Важно: позвонить завтра в 18 за 30 минут",
+  "expected": {
+    "due_at": null,
+    "title_keyword": "позвонить",
+    "priority": 2,
+    "tags": [
+      "работа"
+    ],
+    "phone": null
+  }
+}

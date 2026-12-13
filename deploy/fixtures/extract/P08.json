@@ -1,0 +1,13 @@
+{
+  "id": "P08",
+  "phrase": "Напомни мне в 9 утра позвонить в школу",
+  "expected": {
+    "due_at": null,
+    "title_keyword": "школ",
+    "priority": 1,
+    "tags": [
+      "школа"
+    ],
+    "phone": null
+  }
+}

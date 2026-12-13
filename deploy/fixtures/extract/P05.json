@@ -1,0 +1,13 @@
+{
+  "id": "P05",
+  "phrase": "Через 3 дня позвонить в офис",
+  "expected": {
+    "due_at": null,
+    "title_keyword": "офис",
+    "priority": 1,
+    "tags": [
+      "работа"
+    ],
+    "phone": null
+  }
+}
