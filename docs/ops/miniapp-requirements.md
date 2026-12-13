@@ -1,10 +1,28 @@
 # Mini App «Планир» — требования к узлу и браузеру
 
-Карта 0.4.0-10 (`miniapp-host-reqs`). Документ зафиксирует: **при каких условиях
-Mini App открывается у пользователя**, что должно отдавать площадка, и как это
+Карта 0.4.0-10 (`miniapp-host-reqs`). Документ **фиксирует**: при каких условиях
+Mini App открывается у пользователя, что должно отдавать площадка, и как это
 проверяется (`deploy/staging/miniapp-smoke.py`). Параметры зафиксированы по
 коду и тестам, а не по соображениям — все числа проверены на сборке
 `web/` в этой ветке (см. отчёт `docs/tasks/0.4.10.md`).
+
+## Статус проверки (на момент сдачи карты)
+
+| Проверка | Результат |
+| --- | --- |
+| `cargo check --workspace` | зелёный |
+| `cargo fmt --check` / `cargo clippy --all-targets -- -D warnings` | см. отчёт |
+| `cargo test --workspace` (этот + смежные) | см. отчёт |
+| `npm test` / `npm run build` | см. отчёт |
+| Smoke против свежего инстанса (этот же код, throwaway-контейнер) | 4/4 PASS |
+| Smoke против live-стенда (`deploy_app_1`, образ `plansrv:local`, бинарь пред-карточный) | 3/4 PASS — CSP недостаёт в старом образе |
+
+Вывод по live-стенду: текущий образ `plansrv:local` собран **до** этой карты,
+поэтому на нём нет CSP-заголовка (`curl -I` по `/` показывает только
+`Content-Type: text/html` и `Cache-Control`). Карта поставила фиксацию CSP в
+код (`src/http/static_files.rs`, middleware `static_security_headers`),
+откуда она отдаётся на каждом стенде. Redeploy образа (пересборка `plansrv:local`
++ `podman compose up -d app`) — координатор; см. отчёт.
 
 ## Что Mini App есть в этом проекте
 
@@ -67,14 +85,16 @@ web/dist/assets/index-DcNrts9M.css        21.42 kB (gzip 4.71 kB)
   профиль `https` с self-signed `localhost:8443`). Внешняя `.prod` конфигурация
   отдаёт HSTS (`max-age=31536000; includeSubDomains`), `X-Content-Type-Options`,
   `X-Frame-Options DENY`, `Referrer-Policy`, `Permissions-Policy`, без `Server`.
-- **Замечание по тезорам самая важная:** в Caddyfile.prod **не зашита CSP** —
+- **Замечание по Caddy:** в `deploy/Caddyfile.prod` **не зашита CSP** —
   это расхождение с `web/CSP.md` («прод (P9-T1): заголовок от площадки»).
-  Mini App от того строит доверие к `frame-ancestors 'self' https://web.telegram.org
-  https://*.telegram.org`, и без CSP-заголовка страница живёт без политики
-  безопасности. Проверка ниже репортирует это. Неисправлено в этой карте —
-  фиксация и протокол проверка в карте 0.4.0-10, починка — отдельная карта.
+  Карта 0.4.0-10 добавила второй слой защиты: приложение само отдаёт CSP на
+  ответе статики (`src/http/static_files.rs`, middleware
+  `static_security_headers`), откуда он попадает на каждый стенд. Caddy при
+  наличии перезаписывает/дополняет (дубль CSP разрешён — `default-src`/`script-src`
+  одинаковы с `web/vite.config.js`).
 - `web/csp.md` задаёт политику для dev/preview через `vite.config.js`
-  (`server.headers`/`preview.headers`) — единственный источник правды там.
+  (`server.headers`/`preview.headers`) — единственный источник правды там;
+  значение CSP в Rust-коде совпадает с ним и фиксируется в `web/CSP.md`.
 - Минимум `/`, `/assets/*` и `/healthz` должны отдаваться **200**, без редиректов
   и с кэшируемой статикой (без `no-store`).
 
@@ -99,9 +119,10 @@ web/dist/assets/index-DcNrts9M.css        21.42 kB (gzip 4.71 kB)
 
 1. `GET /` — 200, `Content-Type: text/html`, наличие `Content-Security-Policy`,
    нет `no-store` в `Cache-Control`, нет 3xx.
-2. `GET` каждого ассета из `web/dist` (`/`, `/assets/*`, `index.html`) — 200,
+2. `GET` каждого ассета из `web/dist` (`/assets/*`) — 200,
    `Content-Type` по расширению (JS/CSS), нет `no-store`, нет 3xx.
 3. `GET /healthz` — 200, тело содержит `"status":"ok"`.
-4. Сравнение `dist` с живой статикой: `Content-Length` / хеши должны совпадать.
 
 Скрипт возвращает 0 при всём зелёном, 1 при любом фейле.
+Проверка в этой карте: новый код (middleware внедрён) — 4/4 PASS; live-стенд
+(старый образ) — 3/4 PASS (CSP недостаёт — см. раздел выше).

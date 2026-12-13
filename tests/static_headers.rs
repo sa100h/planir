@@ -13,7 +13,7 @@ use std::net::SocketAddr;
 use clap::Parser as _;
 use plannir::config::Config;
 use plannir::state::AppState;
-use sqlx::postgres::{PgPool, PgPoolOptions};
+use sqlx::postgres::PgPoolOptions;
 use tokio::net::TcpListener;
 
 /// Заведомо недоступный Redis (loopback, порт 1) — state строится, но не соединяется.
@@ -54,15 +54,16 @@ async fn app() -> Result<(), Box<dyn Error>> {
         .build()?;
 
     // Сначала CSP и hygiene-заголовки на `/`.
-    let root = client
-        .get(format!("http://{addr}/"))
-        .send()
-        .await?;
+    let root = client.get(format!("http://{addr}/")).send().await?;
     let status = root.status();
     let headers = root.headers().clone();
     let body = root.text().await?;
 
-    assert_eq!(status.as_u16(), 200, "GET / должен отдавать 200, а не {status}");
+    assert_eq!(
+        status.as_u16(),
+        200,
+        "GET / должен отдавать 200, а не {status}"
+    );
     assert!(
         body.contains("<html") || body.contains("<!doctype") || body.contains("<!DOCTYPE"),
         "GET / должен отдавать HTML"
@@ -78,11 +79,23 @@ async fn app() -> Result<(), Box<dyn Error>> {
             && csp.contains("frame-ancestors 'self'"),
         "CSP на `/` должен содержать default-src/script-src/frame-ancestors, получил: {csp:?}"
     );
-    let nosniff = headers.get("x-content-type-options").and_then(|v| v.to_str().ok());
-    assert_eq!(nosniff, Some("nosniff"), "нужен X-Content-Type-Options: nosniff");
+    let nosniff = headers
+        .get("x-content-type-options")
+        .and_then(|v| v.to_str().ok());
+    assert_eq!(
+        nosniff,
+        Some("nosniff"),
+        "нужен X-Content-Type-Options: nosniff"
+    );
     let referrer = headers.get("referrer-policy").and_then(|v| v.to_str().ok());
-    assert_eq!(referrer, Some("no-referrer"), "нужен Referrer-Policy: no-referrer");
-    let permissions = headers.get("permissions-policy").and_then(|v| v.to_str().ok());
+    assert_eq!(
+        referrer,
+        Some("no-referrer"),
+        "нужен Referrer-Policy: no-referrer"
+    );
+    let permissions = headers
+        .get("permissions-policy")
+        .and_then(|v| v.to_str().ok());
     assert!(
         permissions.is_some_and(|v| v.contains("microphone")),
         "нужен Permissions-Policy с microphone, получил: {permissions:?}"
@@ -103,12 +116,19 @@ async fn app() -> Result<(), Box<dyn Error>> {
             }
         }
         if let Some(asset) = js_asset {
-            let name = asset.file_name().and_then(|n| n.to_str()).unwrap_or_default();
+            let name = asset
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or_default();
             let asset_resp = client
                 .get(format!("http://{addr}/assets/{name}"))
                 .send()
                 .await?;
-            assert_eq!(asset_resp.status().as_u16(), 200, "ассет должен отдавать 200");
+            assert_eq!(
+                asset_resp.status().as_u16(),
+                200,
+                "ассет должен отдавать 200"
+            );
             let ct = asset_resp
                 .headers()
                 .get("content-type")
@@ -133,7 +153,9 @@ async fn app() -> Result<(), Box<dyn Error>> {
             eprintln!("static: web/dist/assets/*.js не найден — проверка ассета пропущена");
         }
     } else {
-        eprintln!("static: web/dist/assets не найден целиком — проверка ассета пропущена (собирает CI)");
+        eprintln!(
+            "static: web/dist/assets не найден целиком — проверка ассета пропущена (собирает CI)"
+        );
     }
 
     Ok(())
