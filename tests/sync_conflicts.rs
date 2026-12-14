@@ -443,24 +443,30 @@ fn our_event(task: &plannir::tasks::domain::Task) -> String {
     event_from_task(task).expect("событие из задачи")
 }
 
-/// Счётчик испытаний: делает `tg_user_id` уникальным даже внутри одной
-/// наносекунды (параллельные испытания стартуют одновременно).
+/// База для `tg_user_id` этого прогона: снимается с часов ровно один раз.
+static BASE: std::sync::OnceLock<i64> = std::sync::OnceLock::new();
+
+/// Счётчик вызовов внутри прогона: каждое испытание получает своё значение.
 static SEQ: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(0);
 
 /// Уникальный отрицательный `tg_user_id` (настоящие id положительны).
 ///
-/// Основа — наносекунды, сдвинутые в отрицательную область, плюс монотонный
-/// счётчик: одно и то же значение не выдаётся дважды, даже если два испытания
-/// стартовали в одну наносекунду (измерено: `rem_euclid` по микросекундам давал
-/// совпадения и вставка падала на уникальности `tg_user_id`).
+/// Основа — наносекунды, снятые один раз, дальше строго монотонный счётчик:
+/// значение монотонно убывает и не повторяется. Складывать `nanos + step` было
+/// нельзя: два потока читают часы до `fetch_add` в разном порядке, и суммы
+/// сходятся (ловлено в CI: `users_tg_user_id_key` — duplicate key). Для
+/// нескольких прогонов база разная (сдвиг на 10⁷ вызовов не даёт пересечься).
 fn unique_tg_user_id() -> i64 {
     use std::sync::atomic::Ordering as AtomicOrdering;
-    let nanos = Utc::now()
-        .timestamp_nanos_opt()
-        .unwrap_or_default()
-        .rem_euclid(1_000_000_000_000);
-    let step = SEQ.fetch_add(1, AtomicOrdering::SeqCst);
-    -(nanos + step + 1)
+    let base = *BASE.get_or_init(|| {
+        let nanos = Utc::now()
+            .timestamp_nanos_opt()
+            .unwrap_or_default()
+            .rem_euclid(1_000_000_000_000);
+        // −(10×наносекунды + 10⁷): вниз от базы ещё 10⁷ уникальных значений
+        -(nanos * 10 + 10_000_000)
+    });
+    base + SEQ.fetch_add(1, AtomicOrdering::SeqCst)
 }
 
 fn keyring() -> Keyring {
