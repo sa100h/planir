@@ -6,9 +6,15 @@
 //! ответе `/` и на ответе `/assets/*`. Это проверка противоположного
 //! `deploy/staging/miniapp-smoke.py`: скрипт визуализирует стенд, испытание
 //! закрепляет контракт в CI.
+//!
+//! Каталог статики испытание собирает само (временный `index.html` +
+//! `assets/app.js`): в CI джобы `test` и `web` разные, сборки фронтенда в
+//! джобе испытаний нет. Зависеть от артефакта другой джобы нельзя — иначе
+//! `GET /` отвечает 404 и контракт заголовков не проверяется.
 
 use std::error::Error;
 use std::net::SocketAddr;
+use std::path::{Path, PathBuf};
 
 use clap::Parser as _;
 use plannir::config::Config;
@@ -21,25 +27,44 @@ const UNREACHABLE_REDIS: &str = "redis://127.0.0.1:1";
 /// Строка PG, до которой соединение не устанавливается (`connect_lazy`).
 const UNUSED_PG: &str = "postgres://unused:***@127.0.0.1:5432/unused";
 
-/// Строка подключения для испытания: всегда ленивая, соединение не устанавливается.
-fn test_config() -> Config {
+/// Собрать временный каталог статики: минимальный `index.html` и один JS-ассет.
+fn static_fixture() -> Result<PathBuf, Box<dyn Error>> {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)?
+        .as_nanos();
+    let dir = std::env::temp_dir().join(format!("plannir-static-{}-{nanos}", std::process::id()));
+    std::fs::create_dir_all(dir.join("assets"))?;
+    std::fs::write(
+        dir.join("index.html"),
+        "<!doctype html>\n<html><head><title>Планир</title></head><body>ok</body></html>\n",
+    )?;
+    std::fs::write(dir.join("assets/app.js"), "console.log('ok');\n")?;
+    Ok(dir)
+}
+
+/// Конфигурация испытания: ленивый PG, недоступный Redis, свой каталог статики.
+fn test_config(static_dir: &Path) -> Config {
     Config::parse_from([
         "plannir",
         "--database-url",
         UNUSED_PG,
         "--redis-url",
         UNREACHABLE_REDIS,
+        "--static-dir",
+        static_dir.to_str().expect("путь статики в UTF-8"),
     ])
 }
 
 async fn app() -> Result<(), Box<dyn Error>> {
+    let static_dir = static_fixture()?;
+
     // Не нужен доступный пул: static-слой отвечает только на пути статики
-    // и SPA-фолбэка, в него пул никогда не лезет.
+    // и SPA-фолбэк, в него пул никогда не лезет.
     let pool = PgPoolOptions::new()
         .max_connections(1)
         .connect_lazy(UNUSED_PG)?;
     let redis = redis::Client::open(UNREACHABLE_REDIS)?;
-    let app_state = AppState::new(test_config(), pool, redis);
+    let app_state = AppState::new(test_config(&static_dir), pool, redis);
 
     let app = plannir::http::router(app_state);
     let listener = TcpListener::bind("127.0.0.1:0").await?;
@@ -101,63 +126,38 @@ async fn app() -> Result<(), Box<dyn Error>> {
         "нужен Permissions-Policy с microphone, получил: {permissions:?}"
     );
 
-    // Теперь `/assets/*`: один реальный файл из `web/dist/assets`.
-    // Если статика в worktree не собрана — проверка пропускается с честным
-    // сообщением, а не молча падает (CI собирает фронтенд перед этим тестом).
-    let assets_dir = std::path::Path::new("web/dist/assets");
-    if assets_dir.is_dir() {
-        let mut js_asset: Option<std::path::PathBuf> = None;
-        for entry in std::fs::read_dir(assets_dir)? {
-            let entry = entry?;
-            let path = entry.path();
-            if path.extension().and_then(|e| e.to_str()) == Some("js") {
-                js_asset = Some(path);
-                break;
-            }
-        }
-        if let Some(asset) = js_asset {
-            let name = asset
-                .file_name()
-                .and_then(|n| n.to_str())
-                .unwrap_or_default();
-            let asset_resp = client
-                .get(format!("http://{addr}/assets/{name}"))
-                .send()
-                .await?;
-            assert_eq!(
-                asset_resp.status().as_u16(),
-                200,
-                "ассет должен отдавать 200"
-            );
-            let ct = asset_resp
-                .headers()
-                .get("content-type")
-                .and_then(|v| v.to_str().ok())
-                .unwrap_or_default()
-                .to_owned();
-            assert!(
-                ct.contains("javascript") || ct.contains("ecmascript"),
-                "ассет JS должен отдаваться как javascript, получил: {ct:?}"
-            );
-            let asset_csp = asset_resp
-                .headers()
-                .get("content-security-policy")
-                .and_then(|v| v.to_str().ok())
-                .unwrap_or_default()
-                .to_owned();
-            assert!(
-                asset_csp.contains("default-src 'self'"),
-                "у ассета тоже должна стоять CSP, получил: {asset_csp:?}"
-            );
-        } else {
-            eprintln!("static: web/dist/assets/*.js не найден — проверка ассета пропущена");
-        }
-    } else {
-        eprintln!(
-            "static: web/dist/assets не найден целиком — проверка ассета пропущена (собирает CI)"
-        );
-    }
+    // Теперь `/assets/*`: единственный файл из собранного фикстурой каталога.
+    let asset_resp = client
+        .get(format!("http://{addr}/assets/app.js"))
+        .send()
+        .await?;
+    assert_eq!(
+        asset_resp.status().as_u16(),
+        200,
+        "ассет должен отдавать 200"
+    );
+    let ct = asset_resp
+        .headers()
+        .get("content-type")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or_default()
+        .to_owned();
+    assert!(
+        ct.contains("javascript") || ct.contains("ecmascript"),
+        "ассет JS должен отдаваться как javascript, получил: {ct:?}"
+    );
+    let asset_csp = asset_resp
+        .headers()
+        .get("content-security-policy")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or_default()
+        .to_owned();
+    assert!(
+        asset_csp.contains("default-src 'self'"),
+        "у ассета тоже должна стоять CSP, получил: {asset_csp:?}"
+    );
 
+    let _ = std::fs::remove_dir_all(&static_dir);
     Ok(())
 }
 
