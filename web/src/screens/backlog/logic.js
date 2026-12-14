@@ -23,6 +23,8 @@ export function initialState() {
     busy: false,
     cardError: null,
     menuTask: null,
+    // Категории справочника для формы редактирования (0.4.1).
+    categories: [],
   };
 }
 
