@@ -32,7 +32,8 @@
 use axum::Router;
 use axum::body::Body;
 use axum::extract::{Request, State};
-use axum::http::{Method, StatusCode};
+use axum::http::{HeaderName, HeaderValue, Method, StatusCode};
+use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use tower_http::services::{ServeDir, ServeFile};
 
@@ -41,13 +42,55 @@ use crate::state::AppState;
 /// Точка входа SPA — файл, который отдаётся вместо ненайденного пути.
 const SPA_ENTRY: &str = "index.html";
 
+/// CSP и гигиенические заголовки Mini App.
+///
+/// Значение политики совпадает с `web/CSP.md` и `web/vite.config.js`:
+/// один источник правды — `web/vite.config.js`, копия здесь нужна, потому что
+/// прод-площадка (Caddy) не обязана их отдавать (см. таблицу «Кто отдаёт
+/// заголовки» в `web/CSP.md`). Задаём заголовки на самом ответе статики —
+/// тогда Mini App открывается под CSP на каждом стенде, а не только
+/// там, где стоит Caddy, и сборка `deploy/staging/miniapp-smoke.py`
+/// проходит против локалки.
+const CSP_POLICY: &str = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'self' https://web.telegram.org https://*.telegram.org";
+const PERMISSIONS_POLICY: &str = "microphone=(self), camera=(), geolocation=()";
+
+/// Заголовки безопасности на статических ответах.
+///
+/// Middleware применяется к ответу целиком, включая SPA-фолбэк и 404ы от
+/// `ServeDir`: SPA обязан иметь CSP, иначе человек увидит голый HTML без
+/// защитных директив.
+async fn static_security_headers(req: Request, next: Next) -> Response {
+    let mut response = next.run(req).await;
+    let headers = response.headers_mut();
+    headers.insert(
+        HeaderName::from_static("content-security-policy"),
+        HeaderValue::from_static(CSP_POLICY),
+    );
+    headers.insert(
+        HeaderName::from_static("x-content-type-options"),
+        HeaderValue::from_static("nosniff"),
+    );
+    headers.insert(
+        HeaderName::from_static("referrer-policy"),
+        HeaderValue::from_static("no-referrer"),
+    );
+    headers.insert(
+        HeaderName::from_static("permissions-policy"),
+        HeaderValue::from_static(PERMISSIONS_POLICY),
+    );
+    response
+}
+
 /// Собрать фолбэк роутера: статика `web/dist` и SPA поверх неё.
 ///
 /// Вызывается один раз при сборке роутера (`crate::http::router`), поэтому
 /// предупреждение об отсутствующем каталоге печатается ровно один раз — на
 /// старте процесса, а не на каждый запрос. Стенд без собранного фронта должен
 /// подниматься: вместо статики он честно отдаёт 404.
-pub fn route(state: &AppState) -> ServeDir<Router> {
+///
+/// Возвращает `Router`, потому что его ветки SPA и `ServeDir` нужно обернуть
+/// единой цепочкой заголовков безопасности.
+pub fn route(state: &AppState) -> Router {
     let static_dir = state.config().static_dir.clone();
 
     if !std::path::Path::new(&static_dir).is_dir() {
@@ -63,9 +106,13 @@ pub fn route(state: &AppState) -> ServeDir<Router> {
     // POST/PUT/DELETE: иначе `ServeDir` сам отвечает на них `405 Method Not
     // Allowed`, а прежнее поведение роутера на неразобранный путь — `404`
     // (`tests/webhook_security.rs` это проверяет на ненастроенном webhook).
-    ServeDir::new(static_dir)
+    let serve = ServeDir::new(static_dir)
         .call_fallback_on_method_not_allowed(true)
-        .fallback(spa)
+        .fallback(spa);
+
+    Router::new()
+        .fallback_service(serve)
+        .layer(axum::middleware::from_fn(static_security_headers))
 }
 
 /// Фолбэк [`ServeDir`]: SPA-путь отдаёт `index.html`, путь с расширением — 404.
