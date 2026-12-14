@@ -16,7 +16,7 @@ use std::time::Instant;
 
 use chrono::{DateTime, Utc};
 use plannir::config::Secret;
-use plannir::voice::extract::{from_transcript, DateParser, Extraction, LlmExtractor};
+use plannir::voice::extract::{DateParser, Extraction, LlmExtractor, from_transcript};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Default, Deserialize, Serialize)]
@@ -205,22 +205,23 @@ fn main() {
             "fixtures_dir": args.fixtures,
             "results": results,
         });
-        println!("{}", serde_json::to_string_pretty(&doc).expect("serialize results"));
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&doc).expect("serialize results")
+        );
         return;
     }
 
     let api_key = std::env::var(&args.api_key_env)
         .ok()
         .filter(|v| !v.trim().is_empty())
-        .map(|v| Secret::new(v));
+        .map(Secret::new);
     let model = args
         .llm_model
         .clone()
         .or_else(|| std::env::var("EXTRACT_MODEL").ok())
         .unwrap_or_else(|| {
-            eprintln!(
-                "модель не задана ни через --llm-model, ни через EXTRACT_MODEL"
-            );
+            eprintln!("модель не задана ни через --llm-model, ни через EXTRACT_MODEL");
             std::process::exit(2);
         });
 
@@ -259,5 +260,8 @@ fn main() {
         "fixtures_dir": args.fixtures,
         "results": results,
     });
-    println!("{}", serde_json::to_string_pretty(&doc).expect("serialize results"));
+    println!(
+        "{}",
+        serde_json::to_string_pretty(&doc).expect("serialize results")
+    );
 }

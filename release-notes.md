@@ -1,37 +1,43 @@
-# Планир 0.4.0 — релиз волны 0.4.0
+# Планир 0.4.1 — волна 0.4.0 целиком в `main`
 
-0.4.0 — релиз поверх v0.3.12: волна 0.4.0 (sqlx 0.9 + chrono-проверка) + всё, что ушло в `main`
-(релизы 0.3.8–0.3.12).
+0.4.1 — это `v0.4.0` плюс все карты волны, которые приёмка закрыла, но ветки которых не были
+влиты в `rc-0.4.0`/`main`. Код и отчёты сохранились на ветках в `origin`, поэтому 0.4.1 собирает
+их вместе; поведение 0.4.0 не меняется.
 
-## Что вошло (сборка из `origin/rc-0.4.0` + `origin/main`)
+## Что вошло (по сравнению с 0.4.0)
 
-**0.4.0-1 · sqlx 0.8 → 0.9, закрытие RUSTSEC-2026-0459 (t_0abd65b9 / t_7d883585)**
-- Merge `task/0.4.0-sqlx-0-9` в `rc-0.4.0`: `sqlx` 0.9.1 (`sqlx-core`, `sqlx-postgres`, `sqlx-macros-core`).
-- `cargo deny check` — advisories/bans/licenses/sources ок; `RUSTSEC-2026-0459` закрыт.
+**0.4.0-1 · sqlx 0.8 → 0.9, RUSTSEC-2026-0459** — уже был в 0.4.0 (`sqlx 0.9.1`).
+**0.4.0-2 · chrono-проверка** — уже был в 0.4.0 (риск зафиксирован).
 
-**0.4.0-2 · Проверка обновлений chrono — риск остаётся (t_4734ade1)**
-- Merge `task/0.4.0-chrono-to-time` в `rc-0.4.0`: chrono-проверка, риск остаётся (зафиксировано).
+Новые в 0.4.1:
 
-Изменено в rc-0.4.0: 5 коммитов над `main` (0.3.12).
+- **0.4.0-3 · хост-хардненинг**: `deploy/hardening/apply.sh`, `nftables.conf`,
+  `planner-hardening.conf`, README — эмпирически проверенный порядок применения.
+- **0.4.0-4 · STT GigaAM**: отчёт живой приёмки против `gigaam-rnnt` на macstudio
+  (кода в репозитории нет — провайдер внешний).
+- **0.4.0-5 · staging-вебхук**: `deploy/staging/webhook-check.sh`
+  (`setWebhook`/`getWebhookInfo`/`deleteWebhook`, `--dry-run`) + README.
+- **0.4.0-6 · MinIO round-trip**: `deploy/staging/s3-roundtrip.sh` — put/get/delete,
+  проверка `Content-Type`/размера и 403 на анонимный GET.
+- **0.4.0-7 · живой extract**: 14 фикстур `deploy/fixtures/extract/P01…P14.json`,
+  `deploy/staging/extract-eval.py`, `examples/extract_eval.rs`.
+- **0.4.0-8 · очистка кэша**: `deploy/hardening/cache-clean.sh` +
+  `planner-cache-clean.service`/`.timer` (user-юниты, без root).
+- **0.4.0-9 · сертификаты Минцифры**: бандл НУЦ в `deploy/certs/`, установка в образ на этапе
+  сборки (`update-ca-certificates`), документация по обновлению.
+- **0.4.0-10 · требования Mini App**: CSP-middleware в `src/http/static_files.rs`, контрактный
+  тест `tests/static_headers.rs`, `deploy/staging/miniapp-smoke.py`,
+  `docs/ops/miniapp-requirements.md`.
 
-Из `main` (0.3.8–0.3.12): единый часовой пояс пользователя везде, кнопка «+», свайпы на задачах,
-описание задачи дословный транскрипт, отчёт релиза 0.3.12.
-
-> Примечание: карты волны 0.4.0, чей код НЕ слит в `rc-0.4.0` (0.4.0-3 хост-хардненинг,
-> 0.4.0-4 STT GigaAM, 0.4.0-5 staging webhook check, 0.4.0-6 minio S3 round-trip, 0.4.0-7,
-> 0.4.0-8 очистка кэша, 0.4.0-10 Mini App host reqs, P10-T3 сертификаты Минцифры),
-> в этот релиз НЕ входят — их ветки не слиты в rc-0.4.0. См. отчёт карты и комментарий координатору.
-
-## Проверка (rc-0.4.0 @ 76d8c3a + origin/main)
+## Проверка
 
 - `cargo fmt --check` — exit 0.
-- `cargo clippy --all-targets -- -D warnings` — exit 0 (один future-incompat warning про proc-macro-error2,
-  не ошибка).
-- `cargo test --workspace` — все пакеты ok (0 failed).
-- `cargo deny check` — advisories ok, bans ok, licenses ok, sources ok.
-- `web`: `npm test` — 288/288 pass, `npm run build` — exit 0.
+- `cargo clippy --all-targets -- -D warnings` — exit 0.
+- `cargo test --workspace` — зелёный (в CI, с живыми PostgreSQL 18 и Redis).
+- `cargo deny check` — advisories/bans/licenses/sources ok.
+- `web`: `npm test` 288/288, `npm run build` — exit 0.
 
 ## Раскатка
 
-Образ публикуется автоматически по тегу (`release.yml` → `publish-image`) в
-`ghcr.io/sa100h/planir`; прод обновляется вручную. Откат — предыдущий тег (v0.3.12).
+Образ публикуется по тегу в `ghcr.io/sa100h/planir` (`release.yml`), прод обновляется
+`podman auto-update`. Откат — тег `v0.4.0`.
