@@ -1,0 +1,13 @@
+{
+  "id": "P04",
+  "phrase": "В пятницу в 10 утра встреча — важно",
+  "expected": {
+    "due_at": null,
+    "title_keyword": "встреч",
+    "priority": 2,
+    "tags": [
+      "работа"
+    ],
+    "phone": null
+  }
+}
