@@ -104,6 +104,12 @@ function makeButton() {
   const cell = {
     querySelector: (sel) => (sel === '.add-caption' ? caption : null),
   };
+  const listeners = new Map();
+  const addListener = (type, handler) => {
+    const handlers = listeners.get(type) ?? [];
+    handlers.push(handler);
+    listeners.set(type, handlers);
+  };
   const btn = {
     classList: {
       add: (c) => classSet.add(c),
@@ -115,21 +121,20 @@ function makeButton() {
     parentElement: cell,
     setPointerCapture() {},
     releasePointerCapture() {},
-    addEventListener() {},
-    removeEventListener() {},
     replaceChildren(...nodes) { btn._children = nodes.filter(Boolean); },
     _children: [],
     _caption: caption,
-  };
-  // DOM-подобная подписка: жесты привязываются через addEventListener.
-  const listeners = new Map();
-  const origAdd = btn.addEventListener;
-  btn.addEventListener = (t, h) => { (listeners.get(t) ?? listeners.set(t, []).get(t)).push(h); };
-  btn.removeEventListener = (t, h) => { const l = listeners.get(t) ?? []; const i = l.indexOf(h); if (i !== -1) l.splice(i, 1); };
-  btn.dispatch = (type, event = {}) => {
-    for (const h of listeners.get(type) ?? []) {
-      h({ preventDefault() {}, stopPropagation() {}, clientX: 200, clientY: 300, pointerId: 1, ...event });
-    }
+    _listeners: listeners,
+    dispatch(type, event = {}) {
+      for (const h of listeners.get(type) ?? []) {
+        h({ preventDefault() {}, stopPropagation() {}, clientX: 200, clientY: 300, pointerId: 1, ...event });
+      }
+    },
+    addEventListener: addListener,
+    removeEventListener(type, handler) {
+      const handlers = (listeners.get(type) ?? []).filter((h) => h !== handler);
+      listeners.set(type, handlers);
+    },
   };
   return btn;
 }
