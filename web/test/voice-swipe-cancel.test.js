@@ -195,7 +195,6 @@ test('свайп влево: запись отменяется, ни загру�
     };
     const voice = createVoiceScreen({ client, container, onApproved() {} });
     await voice.mount();
-    console.log('MOUNT OK');
 
     const btn = makeButton();
     let feedCalls = 0;
