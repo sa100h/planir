@@ -142,7 +142,15 @@ function makeTask(overrides = {}) {
   };
 }
 
-function baseClient(tasks, calls = []) {
+function defaultCategories() {
+  return [
+    { id: 'cat-1', name: 'дом' },
+    { id: 'cat-2', name: 'работа' },
+    { id: 'cat-3', name: 'личное' },
+  ];
+}
+
+function baseClient(tasks, calls = [], categories = defaultCategories()) {
   return {
     async get(path) {
       if (path === '/tasks') {
@@ -150,6 +158,9 @@ function baseClient(tasks, calls = []) {
       }
       if (path === '/tasks/counts') {
         return { all: tasks.length, done: 0, p0: 0, p1: 0, p2: 0, p3: 0 };
+      }
+      if (path === '/categories') {
+        return { categories };
       }
       throw new Error(`unexpected path: ${path}`);
     },
@@ -298,4 +309,68 @@ test('bottom-sheet меняет приоритет и статус', async () =>
   const patch = calls.find((call) => call.path === '/tasks/task-1');
   assert.equal(patch.body.priority, 2, 'приоритет отправлен');
   assert.equal(patch.body.status, undefined, 'статус PATCH /tasks/{id} не меняет');
+});
+
+test('bottom-sheet редактирует категорию существующей задачи (регресс)', async () => {
+  const tasks = [makeTask({ tags: ['дом'] })];
+  const calls = [];
+  const { container } = await makeScreen(tasks, calls);
+
+  await openSheet(container, 'task-1');
+
+  const tagCheckboxes = () =>
+    findAll(container, 'input').filter((node) => node.attrs.type === 'checkbox' && node.attrs.name === 'tags');
+
+  assert.ok(
+    tagCheckboxes().some((node) => node.value === 'дом' && node.checked),
+    'тег «дом» из задачи уже отмечен',
+  );
+  const workBox = tagCheckboxes().find((node) => node.value === 'работа');
+  assert.ok(workBox, 'категория «работа» доступна в форме');
+  workBox.checked = true;
+  workBox.dispatch('change');
+
+  await save(container);
+  await waitFor(() => calls.some((call) => call.path === '/tasks/task-1'));
+  const call = calls.find((call) => call.path === '/tasks/task-1');
+  assert.deepEqual(
+    [...call.body.tags].sort(),
+    ['дом', 'работа'].sort(),
+    'PATCH несёт новые теги',
+  );
+
+  // Регресс: правка видна в списке сразу после сохранения.
+  await waitFor(() =>
+    findAll(container, 'span').some((node) => node.textContent === '#работа'),
+  );
+  assert.ok(
+    findAll(container, 'span').some((node) => node.textContent === '#дом'),
+    'старый тег «дом» тоже виден в списке',
+  );
+});
+
+test('bottom-sheet сохраняет пустое поле категорий (снять тег)', async () => {
+  const tasks = [makeTask({ tags: ['дом'] })];
+  const calls = [];
+  const { container } = await makeScreen(tasks, calls);
+
+  await openSheet(container, 'task-1');
+
+  const houseBox = findAll(container, 'input').find(
+    (node) => node.attrs.type === 'checkbox' && node.attrs.name === 'tags' && node.value === 'дом',
+  );
+  assert.ok(houseBox && houseBox.checked, 'тег «дом» отмечен');
+  houseBox.checked = false;
+  houseBox.dispatch('change');
+
+  await save(container);
+  await waitFor(() => calls.some((call) => call.path === '/tasks/task-1'));
+  const call = calls.find((call) => call.path === '/tasks/task-1');
+  assert.deepEqual(call.body.tags, [], 'PATCH несёт пустой список тегов');
+
+  await waitFor(() => findAll(container, 'span').some((node) => node.textContent === 'Первая задача') === false || findAll(container, 'span').every((node) => node.textContent !== '#дом'));
+  assert.ok(
+    !findAll(container, 'span').some((node) => node.textContent === '#дом'),
+    'тег «дом» исчез из списка',
+  );
 });
