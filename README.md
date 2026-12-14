@@ -49,3 +49,24 @@
 - Локальная сборкаHeavy-зависимостей (teloxide+sqlx+aws-sdk-s3+LTO) может быть медленной.
 - `cargo check` по всему workspace допустим (~10–20 минут).
 - Секреты и токены в файлах не хранятся (см. `.env.example`, `.gitignore`).
+
+## Прод-хост: слой hardening
+
+Слой ужесточения прод-хоста живёт в `deploy/hardening/` (nftables + systemd
+drop-in) и работает в паре с `deploy/firewall.sh` (P8-T2). Подробности и матрица
+поведения «обе таблицы присутствуют» — в `deploy/hardening/README.md`. Ключевые
+моменты:
+
+- `inet planner_host` (этот слой) — default-drop для всего, кроме 22/443/loopback/
+  tailnet; порт 8080 открыт ЯВНО, потому что policy drop уничтожил бы SYN, который
+  `firewall.sh` уже принял. **Без `deploy/firewall.sh` 8080 открыт от всех —
+  `firewall.sh` обязателен** (см. `deploy/hardening/README.md`, «Риск 8080»).
+- `ProtectSystem=full` (read-only `/usr` и `/boot`; `/etc`, `/var/lib` записываемы;
+  при strict `/var/lib` был бы read-only, поэтому выбран full) — см. блокер 1
+  ревью t_b29e7fad. `RestrictAddressFamilies` включает `AF_NETLINK` (netavark).
+- Применение: `bash -n deploy/hardening/apply.sh` → `sudo deploy/hardening/apply.sh
+  --dry-run` (без sudo синтаксис не проверяется — честная печать «без CAP_NET_ADMIN
+  синтаксис не проверяется», exit 0) → `sudo deploy/hardening/apply.sh`. Ошибок в
+  dry-run без sudo — нет, но и реальной проверки синтаксиса тоже нет.
+- Подробнее — `deploy/hardening/README.md`; откат — `sudo nft delete table
+  inet planner_host` + бэкап в `/var/backups/nftables/`.
