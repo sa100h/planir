@@ -195,6 +195,7 @@ test('свайп влево: запись отменяется, ни загру�
     };
     const voice = createVoiceScreen({ client, container, onApproved() {} });
     await voice.mount();
+    console.log('MOUNT OK');
 
     const btn = makeButton();
     let feedCalls = 0;
@@ -246,4 +247,23 @@ test('свайп влево: запись отменяется, ни загру�
   }
 });
 
+test('обычный тап по «+» всё ещё создаёт текстовую задачу', async () => {
+  const fake = installFakeMedia();
+  try {
+    const btn = makeButton();
+    let tapCalls = 0;
+    const gesture = attachAddGesture(btn, {
+      onText: () => { tapCalls++; },
+      onVoiceRecorded: () => { throw new Error('тап не должен запускать обработчик записи'); },
+      onUnsupported: null,
+    });
 
+    btn.dispatch('pointerdown', { clientX: 200, clientY: 300 });
+    btn.dispatch('pointerup', { clientX: 200, clientY: 300 });
+
+    assert.equal(tapCalls, 1, 'тап открывает экран создания текстовой задачи');
+    gesture.destroy();
+  } finally {
+    fake.restore();
+  }
+});
