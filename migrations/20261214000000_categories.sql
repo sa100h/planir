@@ -7,7 +7,7 @@
 -- Таблица заполняется из текущих тегов существующих задач, чтобы именами
 -- работать сразу, без миграции данных.
 
-CREATE TABLE categories (
+CREATE TABLE IF NOT EXISTS categories (
     id          UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     user_id     UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
     name        TEXT NOT NULL CHECK (char_length(name) BETWEEN 1 AND 50),
@@ -15,7 +15,7 @@ CREATE TABLE categories (
     UNIQUE (user_id, name)
 );
 
-CREATE INDEX categories_user ON categories (user_id);
+CREATE INDEX IF NOT EXISTS categories_user ON categories (user_id);
 
 -- Задел: заведём категории из существующих тегов (только непустые).
 INSERT INTO categories (user_id, name)
