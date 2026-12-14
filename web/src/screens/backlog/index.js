@@ -178,6 +178,18 @@ export function createBacklogScreen({ client, container, view = 'list', now = ()
     render: () => render(),
   };
 
+  // Справочник категорий — для ячеек «Категория» в форме редактирования.
+  // Загружается при каждом открытии формы; ошибка не блокирует форму (теги
+  // задачи всегда остаются доступными как чекбоксы из `draft.tags`).
+  async function loadCategories() {
+    try {
+      const data = await client.get('/categories');
+      state.categories = Array.isArray(data?.categories) ? data.categories : [];
+    } catch {
+      state.categories = state.categories ?? [];
+    }
+  }
+
   const handlers = {
     onOpen: (opened) => {
       state.selected = opened;
@@ -185,6 +197,9 @@ export function createBacklogScreen({ client, container, view = 'list', now = ()
       state.cardError = null;
       state.fieldErrors = {};
       render();
+      loadCategories().then(() => {
+        if (state.selected) render();
+      });
     },
     onMore: () => loadPage(ctx, { reset: false }),
     onRetry: () => loadPage(ctx, { reset: true }),
@@ -203,6 +218,9 @@ export function createBacklogScreen({ client, container, view = 'list', now = ()
       state.selected = task;
       state.editDraft = draftFromTask(task);
       render();
+      loadCategories().then(() => {
+        if (state.selected) render();
+      });
     },
     onMenuPriority: (task, priority) => {
       state.menuTask = null;
@@ -276,6 +294,7 @@ export function createBacklogScreen({ client, container, view = 'list', now = ()
       const sheet = createTaskEditSheet({
         task: state.selected,
         draft: state.editDraft ?? draftFromTask(state.selected),
+        categories: state.categories ?? [],
         saving: state.busy,
         errorMessage: state.cardError,
         fieldErrors: state.fieldErrors ?? {},
