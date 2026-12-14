@@ -48,12 +48,10 @@ pub async fn list_or_seed(pool: &PgPool, user_id: Uuid) -> Result<Vec<Category>,
     .execute(pool)
     .await?;
 
-    let rows = sqlx::query(
-        "SELECT id, name FROM categories WHERE user_id = $1 ORDER BY name ASC",
-    )
-    .bind(user_id)
-    .fetch_all(pool)
-    .await?;
+    let rows = sqlx::query("SELECT id, name FROM categories WHERE user_id = $1 ORDER BY name ASC")
+        .bind(user_id)
+        .fetch_all(pool)
+        .await?;
 
     Ok(rows.iter().map(row_to_category).collect())
 }
