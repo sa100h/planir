@@ -17,6 +17,7 @@ pub mod admin;
 pub mod auth;
 pub mod bot;
 pub mod calendar;
+pub mod categories;
 pub mod crypto;
 pub mod db;
 pub mod http;
