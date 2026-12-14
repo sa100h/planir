@@ -1360,27 +1360,38 @@ body.compact .gantt-label { font-size: 12px; }
   display: none;
 }
 
-/* ── Bottom-sheet редактирования задачи (0.3.0-4) ─────────────────────────── */
+/* ── Полноэкранный экран редактирования задачи (0.4.1) ────────────────────── */
 
-.sheet-edit {
-  max-height: 92vh;
-  overflow-y: auto;
-  gap: 14px;
+/* Экран — полноэкранная колонка: шапка + прокручиваемое тело + прилипающие
+   кнопки. Никаких масков/анимаций: лист не «плывёт» и не «вложен». */
+.edit-screen.sheet-edit {
+  position: fixed;
+  inset: 0;
+  z-index: 20;
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  height: 100dvh;
+  background: var(--bg);
 }
 
-.sheet-edit .sheet-head {
+.edit-screen .edit-head {
+  flex: none;
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 12px;
+  padding: calc(10px + env(safe-area-inset-top)) 16px 10px;
+  border-bottom: 1px solid var(--border-head);
+  background: var(--bg-secondary);
 }
 
-.sheet-edit .sheet-title {
+.edit-screen .sheet-title {
   margin: 0;
   font-size: 16px;
 }
 
-.sheet-edit .sheet-close {
+.edit-screen .sheet-close {
   flex: none;
   width: 34px;
   height: 34px;
@@ -1394,25 +1405,30 @@ body.compact .gantt-label { font-size: 12px; }
   cursor: pointer;
 }
 
-.sheet-edit .sheet-close svg {
+.edit-screen .sheet-close svg {
   width: 20px;
   height: 20px;
   display: block;
 }
 
-.sheet-edit .sheet-body {
+.edit-screen .sheet-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
   display: flex;
   flex-direction: column;
   gap: 12px;
+  padding: 14px 16px 8px;
 }
 
-.sheet-edit .sheet-field {
+.edit-screen .sheet-field {
   display: flex;
   flex-direction: column;
   gap: 6px;
 }
 
-.sheet-edit .sheet-field-label {
+.edit-screen .sheet-field-label {
   font-size: 12px;
   font-weight: 600;
   color: var(--hint);
@@ -1420,34 +1436,34 @@ body.compact .gantt-label { font-size: 12px; }
   letter-spacing: 0.03em;
 }
 
-.sheet-edit .sheet-input {
+.edit-screen .sheet-input {
   width: 100%;
   padding: 10px 12px;
   border: 1px solid var(--border);
   border-radius: 9px;
-  background: var(--bg);
+  background: var(--bg-secondary);
   color: var(--text);
   font: inherit;
   font-size: 14px;
 }
 
-.sheet-edit .sheet-textarea {
+.edit-screen .sheet-textarea {
   resize: vertical;
   min-height: 64px;
 }
 
-.sheet-edit .sheet-input-time {
+.edit-screen .sheet-input-time {
   max-width: 110px;
 }
 
-.sheet-edit .sheet-due-row {
+.edit-screen .sheet-due-row {
   display: flex;
   gap: 8px;
   align-items: center;
   flex-wrap: wrap;
 }
 
-.sheet-checkbox-row {
+.edit-screen .sheet-checkbox-row {
   display: inline-flex;
   align-items: center;
   gap: 6px;
@@ -1456,44 +1472,59 @@ body.compact .gantt-label { font-size: 12px; }
   white-space: nowrap;
 }
 
-.sheet-edit .sheet-checkbox {
+.edit-screen .sheet-checkbox {
   width: 18px;
   height: 18px;
   accent-color: var(--accent);
 }
 
-.sheet-edit .sheet-field-error {
+.edit-screen .sheet-field-error {
   color: var(--danger);
   font-size: 12px;
   margin: 0;
 }
 
-.sheet-edit .sheet-field-error-block .sheet-field-error {
-  margin: 2px 0;
-}
-
-.sheet-edit .sheet-tags {
+.edit-screen .sheet-tags {
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: 6px;
 }
 
-.sheet-edit .sheet-tags-list {
+.edit-screen .sheet-tag {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 9px 12px;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  background: var(--bg-secondary);
+  font-size: 14px;
+  cursor: pointer;
+}
+
+.edit-screen .sheet-tag-checkbox {
+  width: 18px;
+  height: 18px;
+  flex: none;
+  accent-color: var(--accent);
+}
+
+.edit-screen .sheet-tags-empty {
   font-size: 13px;
   color: var(--hint);
 }
 
-.sheet-segmented {
+.edit-screen .sheet-segmented {
   display: grid;
   grid-template-columns: repeat(4, 1fr);
   gap: 6px;
 }
 
-.sheet-segment {
+.edit-screen .sheet-segment {
   padding: 8px 4px;
   border: 1px solid var(--border);
   border-radius: 9px;
-  background: var(--bg);
+  background: var(--bg-secondary);
   color: var(--text);
   font: inherit;
   font-size: 13px;
@@ -1501,26 +1532,46 @@ body.compact .gantt-label { font-size: 12px; }
   cursor: pointer;
 }
 
-.sheet-segment.selected {
+.edit-screen .sheet-segment.selected {
   background: var(--accent);
   color: var(--accent-text);
   border-color: transparent;
 }
 
-.sheet-edit .sheet-actions {
-  display: flex;
-  gap: 10px;
-  margin-top: 4px;
-}
-
-.sheet-edit .sheet-actions .button-primary {
-  flex: 1;
-}
-
-.sheet-edit .sheet-status-row {
+.edit-screen .sheet-status-row {
   display: flex;
   flex-direction: column;
   gap: 6px;
+}
+
+.edit-screen .sheet-status-row .button-row {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+/* Нижняя панель действий: всегда в пределах экрана (safe-area). */
+.edit-screen .edit-actions {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 10px 16px calc(10px + env(safe-area-inset-bottom));
+  border-top: 1px solid var(--border-head);
+  background: var(--bg-secondary);
+}
+
+.edit-screen .edit-actions-row {
+  display: flex;
+  gap: 10px;
+}
+
+.edit-screen .edit-actions-row .button-primary {
+  flex: 1;
+}
+
+.edit-screen .edit-delete {
+  width: 100%;
 }
 
 /* ── Быстрые свайпы карточки (0.3.0-10) ───────────────────────────────────── */
