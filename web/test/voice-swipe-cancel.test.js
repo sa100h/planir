@@ -1,14 +1,15 @@
-// Регресс: свайп влево по кнопке «+» отменяет запись — и НИКАКОГО побочного
-// эффекта: ни загрузки файла, ни создания задачи, ни «pending» в экране «Голос».
+// Регресс: свайп влево по кнопке «+» отменяет запись — и НЕ создаёт задачу.
 //
-// Путь, который ловим: gesture (свайп влево) → feedRecording → uploadRecord →
-// pollJob → confirm. После отмены запись должна выродиться в ничего.
+// Путь, который ловим: жест (свайп влево) → feedRecording → uploadRecord →
+// pollJob → confirm. После отмены запись должна выродиться в ничего: ни
+// загрузки, ни задачи, ни карточки/строки задачи в экране «Голос».
 //
-// Обычный тап по «+» (без удержания) — отчётно создаёт текстовую задачу:
-// этот путь тоже зафиксирован здесь, чтобы правка не сломала его молча.
+// Обычный тап по «+» (без удержания) — открывает экран создания текстовой
+// задачи: этот путь зафиксирован, чтобы правка не сломала его молча.
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { mock } from 'node:test';
 
 import { attachAddGesture, HOLD_MS } from '../src/components/add-gesture.js';
 import { createVoiceScreen } from '../src/screens/voice/index.js';
@@ -40,14 +41,6 @@ class TestNode {
     if (index !== -1) this.childNodes.splice(index, 1);
     return child;
   }
-  addClass(cls) {
-    if (!(this.className ?? '').split(' ').includes(cls)) {
-      this.className = ((this.className ?? '') + ' ' + cls).trim();
-    }
-  }
-  removeClass(cls) {
-    this.className = (this.className ?? '').split(' ').filter((c) => c !== cls).join(' ');
-  }
   setAttribute(name, value) { this.attributes.set(name, String(value)); }
   getAttribute(name) { return this.attributes.get(name); }
   addEventListener(type, handler) {
@@ -58,11 +51,6 @@ class TestNode {
   removeEventListener(type, handler) {
     const handlers = (this.listeners.get(type) ?? []).filter((h) => h !== handler);
     this.listeners.set(type, handlers);
-  }
-  dispatch(type, event = {}) {
-    for (const handler of this.listeners.get(type) ?? []) {
-      handler({ preventDefault() {}, stopPropagation() {}, pointerId: 1, currentTarget: this, target: this, ...event });
-    }
   }
   querySelector(sel) {
     const want = sel.replace(/^\./, '');
@@ -77,10 +65,6 @@ class TestNode {
       return null;
     };
     return walk(this);
-  }
-  replaceChildren(...nodes) {
-    this.childNodes = nodes.filter(Boolean);
-    this._text = null;
   }
   set textContent(value) {
     this._text = String(value);
@@ -105,11 +89,6 @@ function makeButton() {
     querySelector: (sel) => (sel === '.add-caption' ? caption : null),
   };
   const listeners = new Map();
-  const addListener = (type, handler) => {
-    const handlers = listeners.get(type) ?? [];
-    handlers.push(handler);
-    listeners.set(type, handlers);
-  };
   const btn = {
     classList: {
       add: (c) => classSet.add(c),
@@ -126,11 +105,14 @@ function makeButton() {
     _caption: caption,
     _listeners: listeners,
     dispatch(type, event = {}) {
-      for (const h of listeners.get(type) ?? []) {
-        h({ preventDefault() {}, stopPropagation() {}, clientX: 200, clientY: 300, pointerId: 1, ...event });
-      }
+      const evt = { preventDefault() {}, stopPropagation() {}, clientX: 200, clientY: 300, pointerId: 1, ...event };
+      for (const h of listeners.get(type) ?? []) h(evt);
     },
-    addEventListener: addListener,
+    addEventListener(type, handler) {
+      const handlers = listeners.get(type) ?? [];
+      handlers.push(handler);
+      listeners.set(type, handlers);
+    },
     removeEventListener(type, handler) {
       const handlers = (listeners.get(type) ?? []).filter((h) => h !== handler);
       listeners.set(type, handlers);
@@ -139,9 +121,14 @@ function makeButton() {
   return btn;
 }
 
-const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+function flush() {
+  return new Promise((resolve) => setImmediate(resolve));
+}
 
 function installFakeMedia() {
+  const origNav = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+  const origMR = Object.getOwnPropertyDescriptor(globalThis, 'MediaRecorder');
+  const origRAF = Object.getOwnPropertyDescriptor(globalThis, 'requestAnimationFrame');
   const state = { getUserMediaCalls: 0, stopCalls: 0 };
   Object.defineProperty(globalThis, 'navigator', {
     value: {
@@ -182,70 +169,100 @@ function installFakeMedia() {
   }
   Object.defineProperty(globalThis, 'MediaRecorder', { value: FakeRecorder, configurable: true, writable: true });
   Object.defineProperty(globalThis, 'requestAnimationFrame', { value: undefined, configurable: true, writable: true });
-  return state;
+  return {
+    state,
+    restore() {
+      if (origNav) Object.defineProperty(globalThis, 'navigator', origNav);
+      else delete globalThis.navigator;
+      if (origMR) Object.defineProperty(globalThis, 'MediaRecorder', origMR);
+      else delete globalThis.MediaRecorder;
+      if (origRAF) Object.defineProperty(globalThis, 'requestAnimationFrame', origRAF);
+      else delete globalThis.requestAnimationFrame;
+    },
+  };
 }
 
-test('свайп влево: запись отменяется, в сторе/DOM/клиенте нет новой задачи', async () => {
-  installFakeMedia();
-  const container = new TestNode('section');
-  const client = {
-    uploadCalls: 0,
-    upload: async () => { client.uploadCalls++; return { id: 'job-1' }; },
-    get: async () => ({ status: 'done' }),
-    postCalls: 0,
-    post: async () => { client.postCalls++; return { id: 'task-new' }; },
-  };
+test('свайп влево: запись отменяется, ни загрузки, ни задачи, ни карточки в DOM', async () => {
+  const fake = installFakeMedia();
+  try {
+    const container = new TestNode('section');
+    const client = {
+      uploads: 0,
+      posts: 0,
+      upload: async () => { client.uploads++; return { id: 'job-1' }; },
+      get: async () => ({ status: 'done' }),
+      post: async () => { client.posts++; return { id: 'task-new' }; },
+    };
+    const voice = createVoiceScreen({ client, container, onApproved() {} });
+    await voice.mount();
 
-  const voice = createVoiceScreen({ client, container, onApproved() {} });
-  await voice.mount();
+    const btn = makeButton();
+    let feedCalls = 0;
+    let tapCalls = 0;
+    const gesture = attachAddGesture(btn, {
+      onVoiceRecorded: (result) => {
+        feedCalls++;
+        voice.feedRecording(result);
+      },
+      onText: () => { tapCalls++; },
+      onUnsupported: null,
+    });
 
-  const btn = makeButton();
-  let feedCalls = 0;
-  let tapCalls = 0;
-  const gesture = attachAddGesture(btn, {
-    onVoiceRecorded: (result) => {
-      feedCalls++;
-      voice.feedRecording(result);
-    },
-    onText: () => { tapCalls++; },
-    onUnsupported: null,
-  });
+    mock.timers.enable({ apis: ['setTimeout', 'setInterval'] });
+    try {
+      btn.dispatch('pointerdown', { clientX: 200, clientY: 300 });
+      mock.timers.tick(HOLD_MS);
+      await flush();
 
-  // удержание > HOLD_MS → запись; свайп влево по горизонтали ≥ 36 px
-  btn.dispatch('pointerdown', { clientX: 200, clientY: 300 });
-  await wait(HOLD_MS + 40);
-  btn.dispatch('pointermove', { clientX: 150, clientY: 300 });
-  btn.dispatch('pointerup', { clientX: 150, clientY: 300 });
-  await wait(30);
+      assert.equal(fake.state.getUserMediaCalls, 1, 'микрофон должен открыться');
+      assert.equal(btn.classList.has('recording'), true, 'кнопка в режиме записи');
 
-  assert.equal(feedCalls, 0, 'отмена записи не должна вызывать обработчик результата (feedRecording)');
-  assert.equal(tapCalls, 0, 'свайп влево не должен вызывать тап-обработчик');
-  assert.equal(client.uploadCalls, 0, 'upload не вызывался — поток «Голос» не стартовал');
-  assert.equal(client.postCalls, 0, 'задача через текстовый путь не создаётся');
+      // Свайп влево 50 px — отмена записи.
+      btn.dispatch('pointermove', { clientX: 150, clientY: 300 });
+      await flush();
 
-  // DOM экрана: не должно быть карточки/строки задачи
-  const taskNode = container.querySelector('.task-item');
-  const confirmNode = container.querySelector('.confirm');
-  assert.equal(taskNode, null, 'в DOM экрана нет строки задачи');
-  assert.equal(confirmNode, null, 'в DOM экрана нет карточки подтверждения');
-  gesture.destroy();
+      assert.equal(feedCalls, 0, 'отмена не вызывает обработчик результата (feedRecording)');
+      assert.equal(tapCalls, 0, 'свайп влево не вызывает тап-обработчик');
+      assert.equal(client.uploads, 0, 'запись не должна уезжать на загрузку');
+      assert.equal(client.posts, 0, 'задача не создаётся');
+
+      // Подъём пальца после отмены — ничего не отправляет.
+      btn.dispatch('pointerup', { clientX: 150, clientY: 300 });
+      await flush();
+      assert.equal(feedCalls, 0, 'после отмены и подъёма ничего не отправляется');
+      assert.equal(client.uploads, 0, 'после подъёма ничего не отправляется');
+      assert.equal(client.posts, 0, 'задача не создаётся и после подъёма');
+    } finally {
+      mock.timers.reset();
+    }
+    gesture.destroy();
+
+    assert.equal(btn.classList.has('recording'), false, 'после отмены запись снята');
+    assert.equal(container.querySelector('.task-item'), null, 'в DOM экрана нет строки задачи');
+    assert.equal(container.querySelector('.confirm'), null, 'в DOM экрана нет карточки подтверждения');
+    assert.equal(container.querySelector('.created'), null, 'в DOM экрана нет карточки создания');
+  } finally {
+    fake.restore();
+  }
 });
 
-test('обычный тап по «+» всё ещё создаёт текстовую задачу (как и раньше)', async () => {
-  installFakeMedia();
-  let tapCalls = 0;
-  const btn = makeButton();
-  const gesture = attachAddGesture(btn, {
-    onText: () => { tapCalls++; },
-    onVoiceRecorded: () => { throw new Error('тап не должен запускать обработчик записи'); },
-    onUnsupported: null,
-  });
+test('обычный тап по «+» всё ещё создаёт текстовую задачу', async () => {
+  const fake = installFakeMedia();
+  try {
+    const btn = makeButton();
+    let tapCalls = 0;
+    const gesture = attachAddGesture(btn, {
+      onText: () => { tapCalls++; },
+      onVoiceRecorded: () => { throw new Error('тап не должен запускать обработчик записи'); },
+      onUnsupported: null,
+    });
 
-  btn.dispatch('pointerdown', { clientX: 200, clientY: 300 });
-  await wait(20); // тап короче удержания
-  btn.dispatch('pointerup', { clientX: 200, clientY: 300 });
-  await wait(30);
+    btn.dispatch('pointerdown', { clientX: 200, clientY: 300 });
+    btn.dispatch('pointerup', { clientX: 200, clientY: 300 });
 
-  assert.equal(tapCalls, 1, 'тап открывает экран создания текстовой задачи');
-  gesture.destroy();
+    assert.equal(tapCalls, 1, 'тап открывает экран создания текстовой задачи');
+    gesture.destroy();
+  } finally {
+    fake.restore();
+  }
 });
