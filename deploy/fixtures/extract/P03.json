@@ -1,0 +1,13 @@
+{
+  "id": "P03",
+  "phrase": "Купить билеты 2027-01-25",
+  "expected": {
+    "due_at": null,
+    "title_keyword": "билеты",
+    "priority": 1,
+    "tags": [
+      "билеты"
+    ],
+    "phone": null
+  }
+}
