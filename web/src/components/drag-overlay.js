@@ -107,16 +107,16 @@ export function attachTaskDrag(item, task, { onAction, draggingClass = 'task-ite
       entry.node.addEventListener('pointerleave', () => { if (activeZone === entry) setZone(null); });
     }
 
-    const rect = typeof item.getBoundingClientRect === 'function' ? item.getBoundingClientRect() : null;
-    if (rect && (rect.width || rect.height)) {
-      setGhostPosition(ghost, rect.left + rect.width / 2, rect.top + rect.height / 2);
-    }
-
     const setGhostPosition = (node, x, y) => {
       if (node && node.style) {
         node.style.transform = `translate(${Math.round(x)}px, ${Math.round(y)}px) translate(-50%, -50%)`;
       }
     };
+
+    const rect = typeof item.getBoundingClientRect === 'function' ? item.getBoundingClientRect() : null;
+    if (rect && (rect.width || rect.height)) {
+      setGhostPosition(ghost, rect.left + rect.width / 2, rect.top + rect.height / 2);
+    }
 
     const onMove = (event) => {
       setGhostPosition(ghost, event.clientX ?? 0, event.clientY ?? 0);
