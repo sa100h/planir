@@ -5,6 +5,7 @@
 //! `/healthz`/`/readyz` и middleware.
 
 pub mod calendars;
+pub mod categories;
 pub mod confirmations;
 pub mod me;
 pub mod privacy;
