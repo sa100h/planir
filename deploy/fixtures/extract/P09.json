@@ -1,0 +1,13 @@
+{
+  "id": "P09",
+  "phrase": "Завтра в 9 утра стрижка",
+  "expected": {
+    "due_at": null,
+    "title_keyword": "стрижк",
+    "priority": 1,
+    "tags": [
+      "здоровье"
+    ],
+    "phone": null
+  }
+}

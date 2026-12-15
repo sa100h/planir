@@ -62,6 +62,7 @@ pub fn router(state: AppState) -> Router {
         .merge(routes::me::router())
         .merge(routes::tasks::router())
         .merge(routes::calendars::router())
+        .merge(routes::categories::router())
         .merge(routes::confirmations::router())
         // P8-T1: `DELETE /api/v1/me` (задача удаления данных) и публичная
         // страница политики `/privacy-policy`. Метод `delete` на `me` не
