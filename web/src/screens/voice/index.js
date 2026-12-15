@@ -189,12 +189,6 @@ export function createVoiceScreen({
       node.textContent = `Уже идёт ${state.elapsedSec} с…`;
     }
   }, 500);
-  // Таймер в браузере живёт вечно (без unref); в Node (испытания) он
-  // отвязывается от событийного цикла, иначе экран удерживает процесс —
-  // runner тестов не завершается после последнего теста.
-  if (typeof elapsedTimer === 'object' && typeof elapsedTimer.unref === 'function') {
-    elapsedTimer.unref();
-  }
 
   // `reset` не пересоздаёт таймер — он сам гаснет, пока фазы не обрабатываемы.
 
