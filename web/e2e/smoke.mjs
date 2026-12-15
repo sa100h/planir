@@ -1,0 +1,225 @@
+// Web E2E smoke: реальный headless Chromium поверх собранного web/dist.
+// Поднимает локальный Node HTTP-сервер (раздача dist + мок /api/v1/* и заглушка
+// window.Telegram.WebApp с валидным initData), открывает страницу в Chromium и
+// прогоняет проверки — в т.ч. регресс 0.4.3/0.4.4/0.4.5: capture-перехватчик в
+// attachAddGesture на <nav class="bottom-dock"> блокировал клики по меню,
+// переключателю видов и кнопке «Отмена» в доке.
+//
+// Запуск: `npm run test:e2e` (из web/). Требует установленного chromium:
+// `npx playwright install chromium`.
+
+import { createServer } from 'node:http';
+import { readFile } from 'node:fs/promises';
+import { chromium } from 'playwright';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const WEB_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const DIST_DIR = path.join(WEB_DIR, 'dist');
+
+const todayIso = new Date().toISOString().slice(0, 10);
+const tomorrowIso = new Date(Date.now() + 86400000).toISOString().slice(0, 10);
+
+const MOCK_TASKS = [
+  { id: 't-1', title: 'Подготовить презентацию', status: 'active', priority: 1, dueAt: todayIso, tags: ['work'] },
+  { id: 't-2', title: 'Зарегистрировать демо', status: 'active', priority: 2, dueAt: tomorrowIso, tags: [] },
+  { id: 't-3', title: 'Закрыть тикет поддержки', status: 'done', priority: 3, dueAt: null, tags: ['ops'] },
+];
+
+const MOCK_PROFILE = {
+  id: 'u1',
+  tgUserId: 42,
+  firstName: 'Smoke',
+  consentAt: '2026-01-01T00:00:00Z',
+  crossBorderConsentAt: null,
+  reminderOffsetMin: 30,
+  notifyEnabled: true,
+  tzOffsetMinutes: 0,
+};
+
+const INIT_DATA = `auth_date=${Math.floor(Date.now() / 1000)}&hash=smoke-placeholder-hash&signature=smoke-placeholder-signature`;
+
+const MIME = {
+  '.html': 'text/html; charset=utf-8',
+  '.js': 'text/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.svg': 'image/svg+xml',
+  '.png': 'image/png',
+  '.ico': 'image/x-icon',
+  '.json': 'application/json',
+  '.webmanifest': 'application/manifest+json',
+};
+
+function json(res, status, body) {
+  const text = JSON.stringify(body);
+  res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Content-Length': Buffer.byteLength(text) });
+  res.end(text);
+}
+
+function apiHandler(req, res) {
+  const url = new URL(req.url, 'http://127.0.0.1');
+  const p = url.pathname;
+  if (req.method === 'POST' && p === '/api/v1/auth/whoami') return json(res, 200, MOCK_PROFILE);
+  if (req.method === 'GET' && p === '/api/v1/tasks') return json(res, 200, { tasks: MOCK_TASKS, hasMore: false, cursor: null });
+  if (req.method === 'GET' && p === '/api/v1/tasks/counts') return json(res, 200, { all: 3, done: 1, p0: 0, p1: 1, p2: 1, p3: 1 });
+  if (req.method === 'GET' && p === '/api/v1/categories') return json(res, 200, []);
+  if (req.method === 'GET' && p === '/api/v1/calendars') return json(res, 200, []);
+  return json(res, 404, { error: { code: 'not_found', message: 'no mock for ' + p } });
+}
+
+async function serveStatic(req, res) {
+  const url = new URL(req.url, 'http://127.0.0.1');
+  let p = decodeURIComponent(url.pathname);
+  if (p === '/' || p === '') p = '/index.html';
+  if (p === '/favicon.ico') { res.writeHead(204); res.end(); return; }
+  const file = path.join(DIST_DIR, p.replace(/^[/\\]+/, ''));
+  if (!file.startsWith(DIST_DIR)) { res.writeHead(403); res.end('forbidden'); return; }
+  let data;
+  try { data = await readFile(file); } catch { res.writeHead(404); res.end('not found'); return; }
+  res.writeHead(200, { 'Content-Type': MIME[path.extname(file)] ?? 'application/octet-stream' });
+  res.end(data);
+}
+
+const server = createServer((req, res) => {
+  if (req.url.startsWith('/api/v1/')) return apiHandler(req, res);
+  return serveStatic(req, res);
+});
+await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+const port = server.address().port;
+const url = `http://127.0.0.1:${port}/?tgWebAppPlatform=tdesktop&tgWebAppVersion=6.0&tgWebAppData=${encodeURIComponent(INIT_DATA)}`;
+
+const consoleErrors = [];
+const pageErrors = [];
+const results = [];
+
+function record(name, ok, detail = '') {
+  results.push({ name, ok, detail });
+  console.log(`${ok ? '✓' : '✗'} ${name}${detail ? ` — ${detail}` : ''}`);
+}
+
+async function step(name, fn) {
+  try {
+    await fn();
+    record(name, true);
+  } catch (err) {
+    record(name, false, err?.message ?? String(err));
+  }
+}
+
+let browser;
+try {
+  browser = await chromium.launch({
+    args: ['--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream', '--no-sandbox'],
+  });
+  const ctx = await browser.newContext({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 2 });
+  const page = await ctx.newPage();
+  // Заглушка Telegram-окружения: SDK (@tma.js/sdk) при init() публикует события через
+  // TelegramWebviewProxy.postEvent, иначе бросает UnknownEnvError. urlLaunchParams
+  // прокидываются через query (tgWebAppData).
+  await page.addInitScript(() => {
+    window.TelegramWebviewProxy = { postEvent: () => {} };
+  });
+  page.on('console', (msg) => { if (msg.type() === 'error') consoleErrors.push(msg.text()); });
+  page.on('pageerror', (err) => pageErrors.push(String(err)));
+
+  await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 30000 });
+
+  await step('check 1: страница открылась, задачи из мок-списка видны', async () => {
+    if (pageErrors.length) throw new Error(`pageerror: ${pageErrors[0]}`);
+    await page.waitForSelector('.task-item', { timeout: 15000 });
+    const count = await page.locator('.task-item').count();
+    if (count < 1) throw new Error(`ожидали >= 1 задачи, их ${count}`);
+    const firstTitle = await page.locator('.task-item').first().innerText();
+    if (!firstTitle.includes('Подготовить презентацию')) throw new Error(`первый заголовок: ${firstTitle}`);
+  });
+
+  await step('check 2: клики по 4 кнопкам видов — контент меняется, активная кнопка обновляется', async () => {
+    const expected = [
+      ['list', '.task-item'],
+      ['matrix', '.matrix'],
+      ['gantt', '.gantt'],
+      ['cal', '.cal'],
+    ];
+    for (const [view, sel] of expected) {
+      await page.locator(`.view-seg .v-btn[data-view="${view}"]`).click();
+      await page.waitForSelector(sel, { timeout: 8000 });
+      const active = await page.locator('.view-seg .v-btn.active').getAttribute('data-view');
+      if (active !== view) throw new Error(`ожидалась кнопка «${view}» активной, пришла «${active}»`);
+    }
+  });
+
+  await step('check 3: ☰ Меню → шторка, переключение темы, закрытие по фону', async () => {
+    await page.locator('.sq-menu').click();
+    await page.waitForSelector('.sheet-mask.open', { timeout: 8000 });
+    const themeBefore = await page.evaluate(() => document.body.className);
+    await page.locator('.seg-3-btn[data-theme="light"]').click();
+    await page.waitForFunction(() => document.body.classList.contains('theme-light'), { timeout: 5000 });
+    const themeAfter = await page.evaluate(() => document.body.className);
+    if (themeBefore === themeAfter) throw new Error('тема не изменилась');
+    if (!themeAfter.includes('theme-')) throw new Error(`класс тела после переключения: ${themeAfter}`);
+    // закрыть по фону (клик по краю маски, не по шторке)
+    await page.locator('.sheet-mask').click({ position: { x: 5, y: 5 } });
+    await page.waitForFunction(() => !document.querySelector('.sheet-mask')?.classList.contains('open'), { timeout: 8000 });
+  });
+
+  await step('check 5: клик по задаче открывает редактирование, «Назад» закрывает', async () => {
+    await page.locator('.view-seg .v-btn[data-view="list"]').click();
+    await page.waitForSelector('.task-item', { timeout: 8000 });
+    await page.locator('.task-item').first().click();
+    await page.waitForSelector('.edit-screen.sheet-edit', { timeout: 8000 });
+    const title = await page.locator('.edit-screen.sheet-edit h2').innerText();
+    if (!title.includes('Редактировать')) throw new Error(`заголовок карточки: ${title}`);
+    const inputTitle = await page.locator('.edit-screen.sheet-edit input[name="title"]').inputValue();
+    if (!inputTitle.includes('Подготовить')) throw new Error(`поле заголовка: ${inputTitle}`);
+    await page.locator('.sheet-close').click();
+    await page.waitForFunction(() => !document.querySelector('.edit-screen'), { timeout: 8000 });
+  });
+
+  await step('check 6 (регресс 0.4.3/0.4.4): режим записи + «Отмена» в доке — экран создания НЕ открывается, док возвращается', async () => {
+    await page.locator('[data-role="add"]').dispatchEvent('pointerdown', { pointerId: 99, clientX: 40, clientY: 40 });
+    await page.waitForTimeout(900); // удержание > 500мс — включается режим записи
+    if (!await page.locator('.cancel-btn').isVisible()) throw new Error('кнопка «Отмена» в доке не появилась');
+    if (await page.locator('.view-seg').isVisible()) throw new Error('переключатель видов не скрылся в режиме записи');
+    await page.locator('.cancel-btn').click();
+    await page.waitForFunction(() => {
+      const seg = document.querySelector('.view-seg');
+      return seg && seg.style.display !== 'none';
+    }, { timeout: 8000 });
+    if (await page.locator('.cancel-btn').isVisible().catch(() => false)) throw new Error('кнопка «Отмена» осталась видимой');
+    if (await page.locator('form.screen').isVisible().catch(() => false)) throw new Error('открылся экран создания после «Отмены» — регресс!');
+    await page.locator('.view-seg .v-btn[data-view="matrix"]').click();
+    await page.waitForSelector('.matrix', { timeout: 8000 });
+  });
+
+  await step('check 4: клик по + открывает экран создания', async () => {
+    await page.locator('[data-role="add"]').dispatchEvent('pointerdown', { pointerId: 77, clientX: 40, clientY: 40 });
+    await page.waitForTimeout(120); // короткий тап
+    await page.locator('[data-role="add"]').dispatchEvent('pointerup', { pointerId: 77, clientX: 40, clientY: 40 });
+    await page.waitForSelector('form.screen', { timeout: 8000 });
+    const h2 = await page.locator('form.screen h2').innerText();
+    if (!h2.includes('Новая задача')) throw new Error(`заголовок: ${h2}`);
+    await page.locator('form.screen input[name="title"]').waitFor({ timeout: 4000 });
+  });
+
+  await step('check 1+: ноль console.error и pageerror', async () => {
+    if (pageErrors.length) throw new Error(`pageerror: ${pageErrors[0]}`);
+    const real = consoleErrors.filter((e) => !/favicon|favicon\.ico/i.test(e));
+    if (real.length) throw new Error(`console.error: ${real[0]}`);
+  });
+
+  await ctx.close();
+} catch (err) {
+  record('fatal', false, err?.message ?? String(err));
+} finally {
+  if (browser) await browser.close().catch(() => {});
+  server.close();
+}
+
+const failed = results.filter((r) => !r.ok);
+console.log('');
+console.log(`E2E: ${results.length - failed.length}/${results.length} проверок прошло`);
+if (failed.length) {
+  console.log('Проваленные проверки:');
+  for (const f of failed) console.log(`  ✗ ${f.name} — ${f.detail}`);
+  process.exit(1);
+}
