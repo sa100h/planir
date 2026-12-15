@@ -13,6 +13,7 @@ import { el, formatDue, isOverdue } from './dom.js';
 import { renderIcon } from './icons.js';
 import { STATUS_LABELS, priorityLabel } from './statuses.js';
 import { swipeAction, SWIPE_THRESHOLD } from './task-swipe.js';
+import { attachTaskDrag } from './drag-overlay.js';
 
 /** Порог сдвига для подавления клика: drag, не достигший порога свайпа,
  *  всё равно не должен раскрывать карточку (тап без сдвига — это `onOpen`). */
@@ -26,10 +27,12 @@ const DRAG_SUPPRESS_PX = 12;
  * @param {(task: object) => void} options.onOpen открыть карточку.
  * @param {(task: object) => void} [options.onDone] свайп вправо — выполнить.
  * @param {(task: object) => void} [options.onMenu] свайп влево — меню действий.
+ * @param {(task: object, action: object) => void} [options.onDragAction]
+ *   long-press drag: `{ type: 'priority', priority }` | `{ type: 'delete' }` | null (отмена).
  * @param {Date} [options.now] текущее время (для испытаний).
  * @returns {HTMLElement}
  */
-export function createTaskItem(task, { onOpen, onDone, onMenu, now = new Date() }) {
+export function createTaskItem(task, { onOpen, onDone, onMenu, onDragAction, now = new Date() }) {
   const done = task.status === 'done';
   const due = formatDue(task.dueAt, now, task.dueHasTime);
   const overdue = isOverdue(task, now);
@@ -81,6 +84,7 @@ export function createTaskItem(task, { onOpen, onDone, onMenu, now = new Date() 
   let startX = null;
   let startY = null;
   let suppressClick = false;
+  let drag = null;
 
   const resetSwipe = () => {
     if (item) {
@@ -101,13 +105,14 @@ export function createTaskItem(task, { onOpen, onDone, onMenu, now = new Date() 
     },
     on: {
       click: () => {
-        if (suppressClick) {
+        if (drag?.consumeSuppress() || suppressClick) {
           suppressClick = false;
           return;
         }
         onOpen(task);
       },
       keydown: (event) => {
+        if (drag?.isDragging()) return;
         if (event.key === 'Enter' || event.key === ' ') {
           event.preventDefault();
           onOpen(task);
@@ -122,6 +127,9 @@ export function createTaskItem(task, { onOpen, onDone, onMenu, now = new Date() 
         suppressClick = false;
       },
       pointermove: (event) => {
+        if (drag?.isDragging()) {
+          return;
+        }
         if (startX === null || startY === null) {
           return;
         }
@@ -133,6 +141,13 @@ export function createTaskItem(task, { onOpen, onDone, onMenu, now = new Date() 
         }
       },
       pointerup: (event) => {
+        if (drag?.wasDrag()) {
+          // Drag-жест: свайп не использовать, карточка не откроется (click подавлен через consumeSuppress).
+          resetSwipe();
+          startX = null;
+          startY = null;
+          return;
+        }
         if (startX === null || startY === null) {
           return;
         }
@@ -170,5 +185,9 @@ export function createTaskItem(task, { onOpen, onDone, onMenu, now = new Date() 
   if (overdue) {
     item.classList.add('task-item-overdue');
   }
+
+  // Long-press drag (0.4.5): оверлей с зонами P0–P3 + «Удалить».
+  drag = attachTaskDrag(item, task, { onAction: onDragAction, draggingClass: 'task-item-dragging' });
+
   return item;
 }
