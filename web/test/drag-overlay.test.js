@@ -316,3 +316,16 @@ test('long-press: обычное нажатие (без drag) клик откр�
 
   assert.equal(s.opened, 1);
 });
+
+test('long-press: ненулевой rect → ghost получает transform без ReferenceError', async () => {
+  const { doc, item } = setup();
+  item.getBoundingClientRect = () => ({ left: 10, top: 20, width: 100, height: 40, right: 110, bottom: 60 });
+  dispatch(item, 'pointerdown', { clientX: 60, clientY: 40, pointerType: 'touch' });
+  await wait(400);
+
+  const overlay = findByClass(doc.body, 'drag-overlay');
+  assert.ok(overlay, 'оверлей появился');
+  const ghost = overlay.childNodes.find((n) => n.className === 'drag-ghost');
+  assert.ok(ghost, 'ghost есть');
+  assert.match(ghost.style.transform ?? '', /translate\(60px, 40px\)/, 'ghost позиционирован по rect');
+});
