@@ -40,6 +40,14 @@ class TestNode {
     }
     return this;
   }
+  removeChild(child) {
+    const index = this.childNodes.indexOf(child);
+    if (index !== -1) {
+      this.childNodes.splice(index, 1);
+      child.parentElement = null;
+    }
+    return child;
+  }
   replaceChildren(...nodes) {
     this._text = null;
     this.childNodes = [];
@@ -356,3 +364,63 @@ test('pointercancel во время записи: отмена, экран со�
     fake.restore();
   }
 });
+
+test('кнопка «Отменить» на экране подтверждения отменяет ПОДТВЕРЖДЕНИЕ, а не запись (регресс 0.4.3)', async () => {
+  // Реальный путь: mount → feedRecording → удалённый сервер «дочитывается» → confirm.
+  // Наш долг факультативно: проверить, что «Отменить» доходит до cancelConfirm,
+  // а не до cancelRecording (ляп 0.4.3: confirmView прокидывал handlers целиком).
+  const fake = installFakeMedia();
+  try {
+    const container = new TestNode('section');
+    const client = {
+      uploads: 0,
+      posts: 0,
+      gets: 0,
+      upload: async () => { client.uploads++; return { id: 'job-1' }; },
+      get: async () => {
+        client.gets++;
+        return { status: 'done', pendingId: 'pending-1', fields: { title: 'Позвонить маме', confidence: 0.9 } };
+      },
+      post: async () => { client.posts++; return { id: 'task-new' }; },
+    };
+
+    const { createVoiceScreen } = await import('../src/screens/voice/index.js');
+    const voice = createVoiceScreen({
+      client,
+      container,
+      onApproved() {},
+      pollIntervalMs: 1,
+    });
+    await voice.mount();
+
+    await voice.feedRecording({ blob: new Blob(['chunk']), mimeType: 'audio/webm', seconds: 1.2 });
+    await flush();
+
+    assert.equal(container.textContent.includes('Проверьте задачу'), true, 'экран подтверждения открыт');
+    assert.equal(client.posts, 0, 'до отмены задача не создана');
+
+    const cancelBtn = collectButtons(container).find((b) => b.textContent.trim() === 'Отменить');
+    assert.ok(cancelBtn, 'на экране подтверждения есть кнопка «Отменить»');
+
+    cancelBtn.dispatch('click');
+    await flush();
+
+    assert.equal(container.textContent.includes('Проверьте задачу'), false, 'экран подтверждения закрыт');
+    assert.equal(container.textContent.includes('Задача не создана'), true,
+      'отмена подтверждения — hint cancelConfirm, а не cancelRecording');
+    assert.equal(client.posts, 0, 'задача не создана');
+  } finally {
+    fake.restore();
+  }
+});
+
+function collectButtons(node) {
+  const out = [];
+  const visit = (n) => {
+    if (!n) return;
+    if (n.tag === 'button') out.push(n);
+    for (const child of n.childNodes ?? []) visit(child);
+  };
+  visit(node);
+  return out;
+}
