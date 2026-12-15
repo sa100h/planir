@@ -63,11 +63,20 @@ function devJobFromLocation() {
 function viewForPhase(state, handlers, { onApproved, botUsername }) {
   const byPhase = {
     idle: () => idleView(state, handlers),
-    recording: () => recordingView(state, handlers),
+    // Запись: отмена — cancelRecording (снять запись и вернуться в idle).
+    recording: () => recordingView(state, { onCancel: handlers.onCancel, onStop: handlers.onStop }),
     uploading: () => progressView(state),
     recognizing: () => progressView(state),
     parsing: () => progressView(state),
-    confirm: () => confirmView(state, handlers),
+    // Подтверждение: отмена — cancelConfirm (не дублирует запись, а закрывает
+    // подтверждение). Раньше сюда прокидывался handlers целиком, и кнопка
+    // «Отменить» вешалась на onCancel → cancelRecording; получался ложный рекордер.
+    confirm: () => confirmView(state, {
+      onConfirm: handlers.onConfirm,
+      onEdit: handlers.onEdit,
+      onCancel: handlers.onCancelConfirm,
+      onEditInput: handlers.onEditInput,
+    }),
     created: () => createdView(state, { onAgain: handlers.onReset, onApproved }),
     failed: () => failedView(state, { onRetry: handlers.onRetry, botUsername }),
   };
