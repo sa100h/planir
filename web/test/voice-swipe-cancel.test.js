@@ -414,6 +414,60 @@ test('кнопка «Отменить» на экране подтвержден
   }
 });
 
+test('attachAddGesture на bottom-dock НЕ глушит клики по видам, меню ☰ и кнопке «Отмена»', async () => {
+  const fake = installFakeMedia();
+  try {
+    const selectedViews = [];
+    let menuClicks = 0;
+    let cancelClicks = 0;
+    let addClicks = 0;
+    const dock = createDock({
+      view: 'list',
+      onMenu: () => { menuClicks += 1; },
+      onSelectView: (id) => selectedViews.push(id),
+      onAdd: () => { addClicks += 1; },
+      onCancel: () => { cancelClicks += 1; },
+    });
+
+    const addBtn = collectButtons(dock.root).find((b) => b.getAttribute('data-role') === 'add');
+    assert.ok(addBtn, 'кнопка + найдена в доке');
+    const gesture = attachAddGesture(addBtn, {
+      onText: () => {},
+      onVoiceRecorded: () => {},
+      isSupported: () => true,
+    });
+
+    try {
+      const viewBtns = collectButtons(dock.root).filter((b) => b.getAttribute('data-view'));
+      assert.equal(viewBtns.length >= 3, true, 'кнопки переключения видов найдены');
+      for (const btn of viewBtns) {
+        btn.dispatch('click', { target: btn });
+      }
+      assert.deepEqual(
+        selectedViews,
+        viewBtns.map((b) => b.getAttribute('data-view')),
+        'все кнопки видов срабатывают при клике',
+      );
+
+      const menuBtn = collectButtons(dock.root).find((b) => b.getAttribute('aria-label') === 'Меню');
+      assert.ok(menuBtn, 'кнопка меню ☰ найдена');
+      menuBtn.dispatch('click', { target: menuBtn });
+      assert.equal(menuClicks, 1, 'кнопка меню ☰ срабатывает при клике');
+
+      dock.setRecording(true);
+      dock.cancelBtn.dispatch('click', { target: dock.cancelBtn });
+      assert.equal(cancelClicks, 1, 'кнопка «Отмена» срабатывает при клике');
+
+      addBtn.dispatch('click', { target: addBtn });
+      assert.equal(addClicks, 0, 'нативный click по кнопке + по-прежнему глушится');
+    } finally {
+      gesture.destroy();
+    }
+  } finally {
+    fake.restore();
+  }
+});
+
 function collectButtons(node) {
   const out = [];
   const visit = (n) => {
