@@ -425,16 +425,28 @@ export function attachAddGesture(button, {
 
   button.addEventListener('contextmenu', onContextMenu);
 
-  // Глушит нативный click по кнопке «+» (захват на предке, до всплытия к
-  // кнопке). Без этого после свайпа влево/фиксации/отмены браузер всё равно
-  // шлёт click, который dock ловит через onAdd → show('create'): открывается
-  // экран создания, хотя запись отменили (регресс 0.4.3). Тап открывает
-  // экран через onText → show('create') и живёт только через onText — дубль
-  // через click подавляется тем же слушателем.
+  function isInsideButton(target) {
+    let node = target;
+    while (node) {
+      if (node === button) {
+        return true;
+      }
+      node = node.parentElement ?? node.parentNode ?? null;
+    }
+    return false;
+  }
+
+  // Глушит нативный click только по кнопке «+» (захват на предке, до
+  // всплытия к кнопке). Важно проверять target: с 0.4.4 кнопка «+» лежит
+  // напрямую в `<nav class="bottom-dock">`, и без проверки target перехватчик
+  // блокировал клики по переключателю видов, меню ☰ и кнопке «Отмена».
   const parent = button.parentElement ?? null;
   let suppressClick = null;
   if (parent && typeof parent.addEventListener === 'function') {
     suppressClick = (event) => {
+      if (event?.target && !isInsideButton(event.target)) {
+        return;
+      }
       event.preventDefault?.();
       event.stopImmediatePropagation?.();
     };
