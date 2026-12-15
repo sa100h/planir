@@ -1,10 +1,15 @@
-//! Bottom-sheet редактирования задачи (0.3.0-4).
+//! Экран редактирования задачи (0.4.1).
 //!
-//! По тапу на карточку открывается панель с названием, описанием, сроком
-//! (дата + время + «без времени» из 0.3.1), стартом, приоритетом и статусом,
-//! а также «Удалить». Все поля — чистый DOM-представление: валидацию и
-//! отправку делает экран (`screens/backlog/flow.js`), сюда приходит только
-//! подписка на изменения черновика и intent'ы.
+//! Полноэкранный экран (не нижний лист и не «окно в окне»): шапка с кнопкой
+//! «назад», прокручиваемое тело и прилипающая нижняя панель действий с
+//! safe-area. Текущее поведение (`.sheet-edit`) убирает эффект вложенной
+//! модальной панели: никаких затемняющих масков, анимаций и скейлов — экран
+//! как у любого другого (заголовок + тело + низ экрана).
+//!
+//! Все поля — чистый DOM-представление: валидацию и отправку делает экран
+//! (`screens/backlog/flow.js`), сюда приходит только подписка на изменения
+//! черновика и intent'ы. Категории (теги) редактируются через чекбоксы
+//! справочника `GET /categories`: выбранные значения уходят в `PATCH`.
 
 import { el } from './dom.js';
 import { renderIcon } from './icons.js';
@@ -16,6 +21,10 @@ export const PRIORITY_MAX = 3;
 export const TITLE_MIN_LEN = 3;
 export const TITLE_MAX_LEN = 512;
 export const DESCRIPTION_MAX_LEN = 10_000;
+
+/** Лимит тегов и их длины — зеркало домена (`src/tasks/domain.rs`, `TAGS_MAX_*`). */
+export const TAGS_MAX_COUNT = 20;
+export const TAG_MAX_LEN = 50;
 
 /** Локальная дата «YYYY-MM-DD» (не UTC — как в `formatFull`). */
 export function toLocalDateString(date) {
@@ -32,6 +41,21 @@ export function toLocalTimeString(date) {
   return `${hours}:${minutes}`;
 }
 
+/** Очистить массив тегов: только строки, непустые, без дублей. */
+export function cleanTags(tags) {
+  if (!Array.isArray(tags)) return [];
+  const seen = new Set();
+  const out = [];
+  for (const tag of tags) {
+    if (typeof tag !== 'string') continue;
+    const name = tag.trim();
+    if (!name || seen.has(name)) continue;
+    seen.add(name);
+    out.push(name);
+  }
+  return out;
+}
+
 /** Собрать черновик из задачи (все поля, которые правит экран). */
 export function draftFromTask(task) {
   return {
@@ -42,6 +66,7 @@ export function draftFromTask(task) {
     noTime: Boolean(task.dueAt) && !task.dueHasTime,
     startDate: task.startAt ? toLocalDateString(new Date(task.startAt)) : '',
     priority: Number.isInteger(task.priority) ? task.priority : DEFAULT_PRIORITY,
+    tags: cleanTags(task.tags),
   };
 }
 
@@ -61,7 +86,8 @@ function parseDateInput(date, time = '') {
 }
 
 /**
- * Валидация черновика — как в домене (title 3..512, start_at ≤ due_at).
+ * Валидация черновика — как в домене (title 3..512, start_at ≤ due_at,
+ * tags: ≤20, каждый 1..50).
  *
  * @returns {{valid: boolean, errors: Object<string, string>, payload: object|null}}
  * payload — тело PATCH: `null` у поля означает «очистить».
@@ -91,11 +117,23 @@ export function checkEditDraft(draft, now = new Date()) {
     errors.startAt = 'Дата начала не раньше срока.';
   }
 
+  const tags = cleanTags(draft.tags);
+  if (tags.length > TAGS_MAX_COUNT) {
+    errors.tags = `Не больше ${TAGS_MAX_COUNT} категорий.`;
+  } else {
+    for (const tag of tags) {
+      if (tag.length > TAG_MAX_LEN) {
+        errors.tags = `Название категории не должно превышать ${TAG_MAX_LEN} символов.`;
+        break;
+      }
+    }
+  }
+
   if (Object.keys(errors).length > 0) {
     return { valid: false, errors, payload: null };
   }
 
-  const payload = { title, description: description || null };
+  const payload = { title, description: description || null, tags };
   if (draft.dueDate || dueAt) {
     payload.dueAt = dueAt.toISOString();
     payload.dueHasTime = Boolean(draft.dueTime && !draft.noTime);
@@ -112,15 +150,18 @@ export function checkEditDraft(draft, now = new Date()) {
 }
 
 /**
- * Собрать нижний лист «Редактировать».
+ * Собрать экран редактирования задачи.
  *
  * @param {object} options
  * @param {object} options.task задача, которую редактируют.
  * @param {object} options.draft черновик из `draftFromTask`/`checkEditDraft`.
+ * @param {Array<{id: string, name: string}>} [options.categories] категории
+ *   справочника `GET /categories` (человекочитаемые имена). Теги задачи без
+ *   категории в справочнике показываются тоже — чтобы их можно было снять.
  * @param {boolean} [options.saving] идут дозапросы.
  * @param {string|null} [options.errorMessage] общая ошибка действия.
  * @param {Object<string, string>} [options.fieldErrors] ошибки по полям.
- * @param {() => void} [options.onClose] закрыть лист (крестик/клик по затемнению).
+ * @param {() => void} [options.onClose] закрыть экран («назад»/«Отмена»).
  * @param {(draft: object) => void} [options.onSave] «Сохранить».
  * @param {(status: string) => void} [options.onStatus] смена статуса.
  * @param {() => void} [options.onDelete] удалить задачу (подтверждение — на экране).
@@ -130,6 +171,7 @@ export function checkEditDraft(draft, now = new Date()) {
 export function createTaskEditSheet({
   task,
   draft,
+  categories = [],
   saving = false,
   errorMessage = null,
   fieldErrors = {},
@@ -139,7 +181,7 @@ export function createTaskEditSheet({
   onDelete,
   onDraftChange,
 }) {
-  const values = { ...draft };
+  const values = { ...draft, tags: cleanTags(draft.tags) };
 
   function setField(name, value) {
     values[name] = value;
@@ -187,7 +229,6 @@ export function createTaskEditSheet({
       change: (event) => {
         setField('noTime', event.target.checked);
         if (event.target.checked) setField('dueTime', '');
-        // Скрываем/показываем время живьём, без перерисовки листа.
         if (timeInput.style) {
           timeInput.style.display = event.target.checked ? 'none' : '';
         }
@@ -226,25 +267,74 @@ export function createTaskEditSheet({
     }),
   );
 
+  // Категории: справочник + теги задачи, которых нет в справочнике (чтобы их
+  // можно было снять). Названия — человекочитаемые, как в данных.
+  const tagNames = new Set(cleanTags(values.tags));
+  const categoryNames = new Set();
+  for (const category of Array.isArray(categories) ? categories : []) {
+    if (category && typeof category.name === 'string' && category.name.trim()) {
+      categoryNames.add(category.name.trim());
+    }
+  }
+  const extraTags = cleanTags(values.tags).filter((name) => !categoryNames.has(name));
+  const effectiveNames = [
+    ...[...categoryNames].sort((a, b) => a.localeCompare(b, 'ru')),
+    ...extraTags.sort((a, b) => a.localeCompare(b, 'ru')),
+  ];
+
+  const tagsField = el('div', {
+    className: 'sheet-field',
+    children: [
+      el('span', { className: 'sheet-field-label', text: 'Категория' }),
+      el('div', {
+        className: 'sheet-tags',
+        attrs: { role: 'group', 'aria-label': 'Категории' },
+        children:
+          effectiveNames.length === 0
+            ? [el('span', { className: 'sheet-tags-empty', text: 'В справочнике нет категорий' })]
+            : effectiveNames.map((name) => {
+                const checked = tagNames.has(name);
+                const checkbox = el('input', {
+                  className: 'sheet-tag-checkbox',
+                  attrs: { type: 'checkbox', name: 'tags', value: name },
+                  on: {
+                    change: () => {
+                      const next = new Set(cleanTags(values.tags));
+                      if (checkbox.checked) next.add(name);
+                      else next.delete(name);
+                      setField('tags', [...next]);
+                    },
+                  },
+                });
+                checkbox.checked = checked;
+                return el('label', {
+                  className: 'sheet-tag',
+                  children: [checkbox, el('span', { text: name })],
+                });
+              }),
+      }),
+      fieldError('tags'),
+    ],
+  });
+
   const errorBlockEl = errorMessage
     ? errorBlock({ userMessage: errorMessage }, { title: 'Не удалось сохранить' })
     : null;
 
-  const sheet = el('div', {
-    className: 'sheet sheet-edit',
+  const screen = el('div', {
+    className: 'edit-screen sheet-edit',
     attrs: { role: 'dialog', 'aria-modal': 'true', 'aria-label': 'Редактировать задачу' },
     children: [
-      el('div', { className: 'sheet-bar' }),
-      el('div', {
-        className: 'sheet-head',
+      el('header', {
+        className: 'edit-head',
         children: [
-          el('h2', { className: 'sheet-title', text: 'Редактировать' }),
           el('button', {
             className: 'sheet-close',
-            attrs: { type: 'button', 'aria-label': 'Закрыть' },
+            attrs: { type: 'button', 'aria-label': 'Назад' },
             on: { click: close },
             children: [renderIcon('cross')],
           }),
+          el('h2', { className: 'sheet-title', text: 'Редактировать' }),
         ],
       }),
       el('div', {
@@ -297,36 +387,8 @@ export function createTaskEditSheet({
               fieldError('priority'),
             ],
           }),
-          task.tags?.length
-            ? el('div', {
-                className: 'sheet-tags',
-                children: [
-                  el('span', { className: 'sheet-field-label', text: 'Теги' }),
-                  el('span', {
-                    className: 'sheet-tags-list',
-                    text: task.tags.map((tag) => `#${tag}`).join(' '),
-                  }),
-                ],
-              })
-            : null,
+          tagsField,
           errorBlockEl,
-          el('div', {
-            className: 'sheet-actions',
-            children: [
-              el('button', {
-                className: 'button button-primary',
-                text: saving ? 'Сохраняю…' : 'Сохранить',
-                attrs: { type: 'button', disabled: saving ? 'disabled' : null },
-                on: { click: () => onSave?.({ ...values }) },
-              }),
-              el('button', {
-                className: 'button button-danger',
-                text: 'Удалить',
-                attrs: { type: 'button', disabled: saving ? 'disabled' : null },
-                on: { click: () => onDelete?.() },
-              }),
-            ],
-          }),
           statusButtons.length
             ? el('div', {
                 className: 'sheet-status-row',
@@ -338,20 +400,38 @@ export function createTaskEditSheet({
             : null,
         ],
       }),
+      el('div', {
+        className: 'edit-actions',
+        children: [
+          el('div', {
+            className: 'edit-actions-row',
+            children: [
+              el('button', {
+                className: 'button button-ghost',
+                text: 'Отмена',
+                attrs: { type: 'button' },
+                on: { click: close },
+              }),
+              el('button', {
+                className: 'button button-primary',
+                text: saving ? 'Сохраняю…' : 'Сохранить',
+                attrs: { type: 'button', disabled: saving ? 'disabled' : null },
+                on: { click: () => onSave?.({ ...values }) },
+              }),
+            ],
+          }),
+          el('button', {
+            className: 'button button-danger edit-delete',
+            text: 'Удалить',
+            attrs: { type: 'button', disabled: saving ? 'disabled' : null },
+            on: { click: () => onDelete?.() },
+          }),
+        ],
+      }),
     ],
   });
 
-  const mask = el('div', {
-    className: 'sheet-mask open',
-    children: [sheet],
-    on: {
-      click: (event) => {
-        if (event.target === mask) close();
-      },
-    },
-  });
-
-  return mask;
+  return screen;
 }
 
 // ===== Внутренние помощники =====
@@ -362,4 +442,3 @@ function noTimeCheckboxWrapper(checkbox) {
     children: [checkbox, el('span', { className: 'sheet-checkbox-label', text: 'без времени' })],
   });
 }
-

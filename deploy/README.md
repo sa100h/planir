@@ -149,6 +149,27 @@ https-S3 и https-STT требуют CA-бандл — он ставится в�
 хост-монтажом. Хост-монтаж `/etc/ssl/certs/ca-certificates.crt` в юнитах
 больше не нужен и убран (P10-T2).
 
+## Сертификаты российских УЦ
+
+Российские TLS-эндпоинты (например `s3.regcloud` / `regru.cloud`) подписаны
+сертификатами, выданными российским НУЦ Минцифры — без этих корневых
+сертификатов верификация TLS падает.
+
+- **Файлы:** `deploy/certs/russian_trusted_root_ca_pem.crt`,
+  `deploy/certs/russian_trusted_sub_ca_pem.crt` — в репозитории (данные, не крейты).
+- **Источник:** `https://gu-st.ru/content/lending/russian_trusted_root_ca_pem.crt`
+  и `https://gu-st.ru/content/lending/russian_trusted_sub_ca_pem.crt`
+  (страница `/content/lending/` отвечает 403 с некоторыми клиентами —
+  скачивай по прямым URL файлов).
+- **Срок действия:** Root CA — 2022-03-01 → 2032-02-27; Sub CA — 2022-03-02 → 2027-03-06.
+  Перепроверяй даты при каждом обновлении.
+- **Как обновлять:** ежегодно (и заранее до истечения Sub CA — 2027-03-06):
+  скачай свежие файлы с `gu-st.ru/content/lending/`, замени в `deploy/certs/`,
+  пересобери образ (`podman build -t plansrv:local .`), проверь наличие в бандле
+  (`podman run --rm plansrv:local sh -c 'grep -c "Russian Trusted" /etc/ssl/certs/ca-certificates.crt'` ≥ 1).
+- **Ответственный:** координатор волны 0.4.0 (`@sa100h`); напоминание заводить
+  минимум за 90 дней до истечения Sub CA.
+
 ## Экология секретов
 
 Секреты в `compose.yaml` **не** дублируются (см. `..` `.gitignore`).

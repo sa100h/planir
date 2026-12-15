@@ -1,0 +1,13 @@
+{
+  "id": "P07",
+  "phrase": "Починить кран к 14:30",
+  "expected": {
+    "due_at": null,
+    "title_keyword": "кран",
+    "priority": 1,
+    "tags": [
+      "дом"
+    ],
+    "phone": null
+  }
+}
