@@ -10,6 +10,10 @@
 //! визуальный: переключение сохранено в `localStorage` и переживает перезагрузку
 //! (в R3+ появятся Matrix/Gantt — здесь переключатель уже хранит выбор). Каждая
 //! кнопка вида — иконка (list/matrix/gantt/calendar) + подпись.
+//!
+//! В режиме записи док показывает крупную кнопку «Отмена» вместо
+//! переключателя (как в Telegram): замок показывает состояние фиксации, подпись
+//! под кнопкой «+» убрана.
 
 import { el } from './dom.js';
 import { renderIcon } from './icons.js';
@@ -30,11 +34,16 @@ export const VIEWS = [
  * @param {() => void} [options.onMenu] вызов при нажатии ☰.
  * @param {(view: string) => void} [options.onSelectView] вызов по переключению.
  * @param {() => void} [options.onAdd] вызов при нажатии +.
- * @returns {{root: HTMLElement, refresh: (view: string) => void}}
+ * @param {() => void} [options.onCancel] вызов при нажатии кнопки «Отмена»
+ *   (видна в режиме записи/фиксации).
+ * @returns {{root: HTMLElement, refresh: (view: string) => void,
+ *   setRecording: (active: boolean) => void}}
  *   `root` — навигация; `refresh(view)` переключает состояние активной кнопки
- *   без пересборки узла (экраны и оболочка остаются нетронутыми).
+ *   без пересборки узла (экраны и оболочка остаются нетронутыми);
+ *   `setRecording(active)` переключает док между переключателем представлений
+ *   и кнопкой «Отмена».
  */
-export function createDock({ view = 'list', onMenu, onSelectView, onAdd } = {}) {
+export function createDock({ view = 'list', onMenu, onSelectView, onAdd, onCancel } = {}) {
   const viewButtons = new Map();
 
   const menuBtn = el('button', {
@@ -51,20 +60,20 @@ export function createDock({ view = 'list', onMenu, onSelectView, onAdd } = {}) 
     children: [renderIcon('plus')],
   });
 
-  // Тонкая подпись под кнопкой «+» — состояние жеста (0.3.0-5). Пустое
-  // значение скрывается CSS (`.add-caption:empty { display: none }`),
-  // поэтому док не перерисовывается при каждой смене состояния.
-  const addCaption = el('span', {
-    className: 'add-caption',
-    text: '',
-    attrs: { 'aria-live': 'polite' },
-  });
-  const addCell = el('div', { className: 'add-cell', children: [addBtn, addCaption] });
-
   const seg = el('div', {
     className: 'view-seg',
     attrs: { role: 'tablist', 'aria-label': 'Представление списка' },
   });
+
+  // Кнопка «Отмена» вместо переключателя в режиме записи/фиксации (0.4.3).
+  // Крупная и удобная для большого пальца — как в Telegram.
+  const cancelBtn = el('button', {
+    className: 'cancel-btn',
+    attrs: { type: 'button', 'aria-label': 'Отмена', 'data-role': 'cancel' },
+    on: { click: () => onCancel?.() },
+    children: [el('span', { className: 'cancel-label', text: 'Отмена' })],
+  });
+  cancelBtn.style.display = 'none';
 
   for (const v of VIEWS) {
     const btn = el('button', {
@@ -86,11 +95,17 @@ export function createDock({ view = 'list', onMenu, onSelectView, onAdd } = {}) 
   }
   refresh(view);
 
+  function setRecording(active) {
+    const isRecording = !!active;
+    seg.style.display = isRecording ? 'none' : '';
+    cancelBtn.style.display = isRecording ? '' : 'none';
+  }
+
   const root = el('nav', {
     className: 'bottom-dock',
     attrs: { 'aria-label': 'Нижний док' },
-    children: [menuBtn, seg, addCell],
+    children: [menuBtn, seg, cancelBtn, addBtn],
   });
 
-  return { root, refresh };
+  return { root, refresh, setRecording };
 }

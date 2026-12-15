@@ -32,6 +32,7 @@ class TestNode {
     this.listeners = new Map();
     this.childNodes = [];
     this._text = null;
+    this.style = {};
     // `dialog.showModal` есть в современных движках — confirm.js выбирает путь.
     this.showModal = () => {};
     this.returnValue = '';

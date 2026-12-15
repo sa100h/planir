@@ -365,6 +365,10 @@ export async function bootstrapPage({ fetchImpl = undefined } = {}) {
         document.body.append(created.root);
       }
 
+      // R6: жесты кнопки «+» (тап / удержание 🎙 + пульс / свайп вверх 🔒).
+      // Сперва пробный док, затем жесты — док нужна ссылка на жесты, а
+      // жесты — ссылка на док (переключение режима «Отмена»).
+      let gesture = null;
       const dock = createDock({
         view,
         onMenu: () => openMenuSheet(),
@@ -375,15 +379,16 @@ export async function bootstrapPage({ fetchImpl = undefined } = {}) {
           screens.backlog.setView?.(id);
         },
         onAdd: () => show('create'),
+        onCancel: () => gesture?.cancel(),
       });
 
-      // R6: жесты кнопки «+» (тап / удержание 🎙 + пульс / свайп вверх 🔒).
       const addButton = dock.root.querySelector('[data-role="add"]');
       if (addButton) {
-        attachAddGesture(addButton, {
+        gesture = attachAddGesture(addButton, {
           onText: () => show('create'),
           onVoiceRecorded: (result) => screens.voice.feedRecording(result),
           onUnsupported: () => show('voice'),
+          onStateChange: (state) => dock.setRecording(state !== 'idle'),
         });
       }
 
