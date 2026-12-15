@@ -129,7 +129,7 @@ test('машина: обе ветви done (с recognizing и с parsing)', () =
 // --- Текст этапов и удержание ------------------------------------------------------
 
 test('stageText: каждый этап говорит своё', () => {
-  assert.equal(stageText('recording'), 'Записываю…');
+  assert.equal(stageText('recording'), 'Слушаю…');
   assert.match(stageText('uploading', { size: 2048 }), /2 КБ/);
   assert.equal(stageText('recognizing'), 'Распознаю речь…');
   assert.equal(stageText('parsing'), 'Разбираю задачу…');
