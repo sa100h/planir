@@ -96,7 +96,7 @@ export function headerView(state, { onSearchToggle, onSearchInput }) {
 }
 
 /** Список задач (или заглушка вместо него). */
-export function listView(state, { onOpen, onDone, onMenu, onMore, onRetry, onSelectDay, onMonthChange, now }) {
+export function listView(state, { onOpen, onDone, onMenu, onDragAction, onMore, onRetry, onSelectDay, onMonthChange, now }) {
   const placeholder = listPlaceholder(state);
   if (placeholder === 'loading') {
     return loadingBlock('Загружаю задачи…');
@@ -117,10 +117,10 @@ export function listView(state, { onOpen, onDone, onMenu, onMore, onRetry, onSel
 
   const visible = visibleTasks(state);
   const body = state.view === 'matrix'
-    ? matrixView(state, { onOpen })
+    ? matrixView(state, { onOpen, onDragAction })
     : el('ul', {
         className: 'task-list',
-        children: visible.map((task) => createTaskItem(task, { onOpen, onDone, onMenu })),
+        children: visible.map((task) => createTaskItem(task, { onOpen, onDone, onMenu, onDragAction })),
       });
 
   const tail = [];
@@ -211,6 +211,16 @@ export function createBacklogScreen({ client, container, view = 'list', now = ()
       state.menuTask = task;
       state.cardError = null;
       render();
+    },
+    onDragAction: (task, action) => {
+      if (action === null) {
+        return; // отмена жеста (вне зон / Escape / отмена) — ничего не делаем
+      }
+      if (action.type === 'priority') {
+        setTaskPriority(ctx, task, action.priority);
+      } else if (action.type === 'delete') {
+        removeTask(ctx, task);
+      }
     },
     onMenuEdit: (task) => {
       state.menuTask = null;
