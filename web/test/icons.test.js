@@ -121,3 +121,56 @@ test('+/mic/lock (доку) — одинаковый bounding box и цвет', 
     assert.ok(widths.every((w) => w === '2'));
   }
 });
+
+// --- 0.4.4: доработка «огонёк»/«песочные часы» и цвет стрелки P2 ----------------
+
+test('flame и hourglass — проработанные чертежи: stroke 2, currentColor, без заливки', () => {
+  for (const id of ['flame', 'hourglass']) {
+    const svg = renderIcon(id);
+    const shapesList = shapes(svg);
+    assert.ok(shapesList.length >= 1, `${id}: есть формы`);
+    for (const shape of shapesList) {
+      assert.equal(shape.getAttribute('stroke'), 'currentColor', `${id}: stroke currentColor`);
+      assert.equal(shape.getAttribute('stroke-width'), '2', `${id}: stroke-width 2`);
+      assert.equal(shape.getAttribute('fill'), 'none', `${id}: заливка отключена`);
+    }
+  }
+});
+
+test('hourglass — 4 чертежа: верхняя/нижняя планка, левая и правая воронки', () => {
+  const svg = renderIcon('hourglass');
+  const shapesList = shapes(svg);
+  assert.equal(shapesList.length, 4);
+});
+
+test('P2 (arrow-up) — синяя, через токен var(--p2), не зелёный hex', () => {
+  return import('../src/components/filters.js').then(({ FILTERS }) => {
+    const p2 = FILTERS.find((f) => f.id === '2');
+    assert.ok(p2, 'фильтр P2 существует');
+    assert.equal(p2.icon, 'arrow-up');
+    assert.equal(p2.blue, true, 'P2 — синий флаг');
+    assert.equal('green' in p2, false, 'зелёного флага нет');
+  });
+});
+
+test('chip-ico-blue — класс синей стрелки, ведёт к токену --p2, без хардкода hex', async () => {
+  const fs = await import('node:fs');
+  const path = await import('node:path');
+  const css = fs.readFileSync(new URL('../src/styles.css', import.meta.url), 'utf8');
+  const m = css.match(/\.chip-ico-blue\s*\{[^}]*\}/);
+  assert.ok(m, 'есть правило .chip-ico-blue');
+  assert.match(m[0], /var\(--p2\)/, 'цвет через var(--p2)');
+  assert.doesNotMatch(m[0], /#[0-9a-fA-F]{3,6}/, 'нет hex в .chip-ico-blue');
+  assert.doesNotMatch(css, /#3fb950/, 'старый зелёный hex отсутствует');
+  assert.doesNotMatch(css, /chip-ico-green/, 'старый класс chip-ico-green отсутствует');
+});
+
+test('все иконки набора — по-прежнему stroke 2 и currentColor', () => {
+  for (const id of ICON_IDS) {
+    const svg = renderIcon(id);
+    for (const shape of shapes(svg)) {
+      assert.equal(shape.getAttribute('stroke'), 'currentColor', `${id}`);
+      assert.equal(shape.getAttribute('stroke-width'), '2', `${id}`);
+    }
+  }
+});
