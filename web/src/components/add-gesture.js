@@ -5,9 +5,10 @@
 // `createGestureCore` — чистая машина переходов (без DOM и таймеров), её
 // покрывают юнит-тесты в web/test/add-gesture.test.js. `attachAddGesture` —
 // привязка к DOM-кнопке: таймер удержания, вибро, иконка «+» → 🎙 → 🔒,
-// тонкая подпись состояния под кнопкой, AnalyserNode, показывающий громкость
-// сигнала. Запись уходит существующему потоку «Голос» (POST /api/v1/voice);
-// отмена (свайп влево) не отправляет файл никуда.
+// AnalyserNode, показывающий громкость сигнала. Запись уходит существующему
+// потоку «Голос» (POST /api/v1/voice); отмена (свайп влево или кнопка «Отмена»
+// в доке) не отправляет файл никуда. Текстовой подписи под кнопкой нет: замок
+// сам показывает состояние фиксации, а док переключается на кнопку «Отмена».
 
 import { createRecorder, isRecordSupported } from '../screens/voice/recorder.js';
 import { renderIcon } from './icons.js';
@@ -162,20 +163,26 @@ function haptic(style) {
  * Привязать жесты к кнопке `+`.
  *
  * @param {HTMLElement} button кнопка, созданная `createDock` (`data-role='add'`).
- *   Кнопка должна стоять внутри `.add-cell`: подпись состояния ищется в ней
- *   (`.add-caption`). Если подписи нет — подпись молча пропускается.
  * @param {object} [options]
  * @param {() => void} [options.onText] тап — нужно открыть экран создания.
  * @param {(result: {blob: Blob, mimeType: string, seconds: number}) => void} [options.onVoiceRecorded]
  *   готовая запись — отправить через существующий поток «Голос» (вне этого модуля).
  * @param {() => void} [options.onUnsupported] запись недоступна или не началась —
  *   открыть экран «Голос» (он сам покажет запасной путь боту).
- * @returns {{destroy: () => void}} отписка от событий кнопки.
+ * @param {(state: string) => void} [options.onStateChange] вызов при смене режима:
+ *   'idle' | 'recording' | 'locked' — оболочка переключает док на «Отмена».
+ * @param {() => boolean} [options.isSupported] поддержка записи (испытания — фейк).
+ * @returns {{destroy: () => void, cancel: () => void,
+ *   get state(): string}}
+ *   `destroy()` отписывается от событий кнопки; `cancel()` отменяет запись и
+ *   возвращает док в режим просмотра (вызывается кнопкой «Отмена»); `state` —
+ *   текущий режим жеста.
  */
 export function attachAddGesture(button, {
   onText = null,
   onVoiceRecorded = null,
   onUnsupported = null,
+  onStateChange = null,
   isSupported = () => isRecordSupported(),
 } = {}) {
   const core = createGestureCore();
@@ -205,26 +212,12 @@ export function attachAddGesture(button, {
     button.append?.(node);
   }
 
-  function captionEl() {
-    const cell = button.parentElement;
-    if (!cell || typeof cell.querySelector !== 'function') {
-      return null;
-    }
-    return cell.querySelector('.add-caption');
-  }
-
-  function setCaption(text) {
-    const caption = captionEl();
-    if (caption) {
-      caption.textContent = text;
-    }
-  }
-
   function restoreButton() {
     button.classList.remove('recording', 'locked');
     button.style.transform = '';
+    button.setAttribute?.('aria-label', 'Создать задачу');
+    button.setAttribute?.('title', 'Создать задачу');
     setIcon(ICON_PLUS);
-    setCaption('');
   }
 
   function stopPulse() {
@@ -274,12 +267,15 @@ export function attachAddGesture(button, {
   async function beginRecording() {
     haptic('medium');
     button.classList.add('recording');
+    button.setAttribute?.('aria-label', 'Остановить');
+    button.setAttribute?.('title', 'Остановить');
     setIcon(ICON_MIC);
-    setCaption('Запись…');
+    onStateChange?.('recording');
 
     if (!isSupported()) {
       core.reset();
       restoreButton();
+      onStateChange?.('idle');
       onUnsupported?.();
       return;
     }
@@ -302,6 +298,7 @@ export function attachAddGesture(button, {
         core.reset();
         stopPulse();
         restoreButton();
+        onStateChange?.('idle');
         onUnsupported?.();
       }
       return;
@@ -328,6 +325,7 @@ export function attachAddGesture(button, {
     recordingStarted = false;
     stopPulse();
     restoreButton();
+    onStateChange?.('idle');
     if (!current || !wasStarted) {
       return;
     }
@@ -340,12 +338,14 @@ export function attachAddGesture(button, {
 
   function cancelRecording() {
     clearHoldTimer();
+    core.reset();
     const current = recorder;
     recorder = null;
     stream = null;
     recordingStarted = false;
     stopPulse();
     restoreButton();
+    onStateChange?.('idle');
     current?.cancel();
   }
 
@@ -385,7 +385,7 @@ export function attachAddGesture(button, {
       button.classList.remove('recording');
       button.classList.add('locked');
       setIcon(ICON_LOCK);
-      setCaption('Зафиксировано');
+      onStateChange?.('locked');
     } else if (result.action === 'cancel') {
       // Свайп влево — отмена: вибро-отдача, файл не отправляется.
       haptic('light');
@@ -425,6 +425,22 @@ export function attachAddGesture(button, {
 
   button.addEventListener('contextmenu', onContextMenu);
 
+  // Глушит нативный click по кнопке «+» (захват на предке, до всплытия к
+  // кнопке). Без этого после свайпа влево/фиксации/отмены браузер всё равно
+  // шлёт click, который dock ловит через onAdd → show('create'): открывается
+  // экран создания, хотя запись отменили (регресс 0.4.3). Тап открывает
+  // экран через onText → show('create') и живёт только через onText — дубль
+  // через click подавляется тем же слушателем.
+  const parent = button.parentElement ?? null;
+  let suppressClick = null;
+  if (parent && typeof parent.addEventListener === 'function') {
+    suppressClick = (event) => {
+      event.preventDefault?.();
+      event.stopImmediatePropagation?.();
+    };
+    parent.addEventListener('click', suppressClick, { capture: true });
+  }
+
   return {
     destroy() {
       clearHoldTimer();
@@ -435,6 +451,14 @@ export function attachAddGesture(button, {
       button.removeEventListener('pointerup', onPointerUp);
       button.removeEventListener('pointercancel', onPointerCancel);
       button.removeEventListener('contextmenu', onContextMenu);
+      if (suppressClick && parent && typeof parent.removeEventListener === 'function') {
+        parent.removeEventListener('click', suppressClick, { capture: true });
+        suppressClick = null;
+      }
+    },
+    cancel: cancelRecording,
+    get state() {
+      return core.state;
     },
   };
 }

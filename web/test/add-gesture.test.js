@@ -337,15 +337,10 @@ function fakeClassList() {
 
 function fakeButton() {
   const listeners = {};
-  const caption = { className: 'add-caption', textContent: '' };
-  const cell = {
-    querySelector: (sel) => (sel === '.add-caption' ? caption : null),
-  };
   const btn = {
     classList: fakeClassList(),
     style: {},
     textContent: '',
-    parentElement: cell,
     setPointerCapture() {},
     addEventListener(t, h) {
       (listeners[t] ??= []).push(h);
@@ -359,7 +354,18 @@ function fakeButton() {
     },
     _children: [],
     _listeners: listeners,
-    _caption: caption,
+    _ariaLabel: 'Создать задачу',
+    setAttribute(name, value) {
+      if (name === 'aria-label' || name === 'title') {
+        btn._ariaLabel = value;
+      }
+    },
+    getAttribute(name) {
+      if (name === 'aria-label' || name === 'title') {
+        return btn._ariaLabel;
+      }
+      return null;
+    },
   };
   return btn;
 }
@@ -438,7 +444,7 @@ function installFakeMedia() {
   };
 }
 
-test('свайп влево: запись отменена — ничего не отправлено, иконка «+», подпись пуста', async () => {
+test('свайп влево: запись отменена — ничего не отправлено, иконка «+»', async () => {
   const fake = installFakeMedia();
   try {
     const btn = fakeButton();
@@ -458,14 +464,13 @@ test('свайп влево: запись отменена — ничего не
 
       assert.equal(fake.state.getUserMediaCalls, 1, 'микрофон должен открыться');
       assertSvgIcon(btn, ICON_MIC);
-      assert.equal(btn._caption.textContent, 'Запись…');
+      assert.equal(btn._ariaLabel, 'Остановить');
 
       // Свайп влево 40 px — отмена.
       emit(btn, 'pointermove', { clientX: X0 - 40, clientY: Y0 });
       await flush();
 
       assertSvgIcon(btn, ICON_PLUS);
-      assert.equal(btn._caption.textContent, '');
       assert.deepEqual(sent, [], 'файл НЕ отправляется');
       assert.deepEqual(unsupported, []);
 
@@ -473,6 +478,71 @@ test('свайп влево: запись отменена — ничего не
       emit(btn, 'pointerup', { clientX: X0 - 40, clientY: Y0 });
       await flush();
       assert.deepEqual(sent, [], 'после отмены и подъёма ничего не отправляется');
+    } finally {
+      mock.timers.reset();
+    }
+    detach.destroy();
+  } finally {
+    fake.restore();
+  }
+});
+
+test('onStateChange: тап с удержанием → recording → locked → idle (cancel)', async () => {
+  const fake = installFakeMedia();
+  try {
+    const btn = fakeButton();
+    const states = [];
+    const detach = attachAddGesture(btn, {
+      onVoiceRecorded: () => {},
+      onStateChange: (s) => states.push(s),
+      isSupported: () => true,
+    });
+
+    mock.timers.enable({ apis: ['setTimeout', 'setInterval'] });
+    try {
+      emit(btn, 'pointerdown', { clientX: X0, clientY: Y0 });
+      mock.timers.tick(HOLD_MS);
+      await flush();
+      assert.deepEqual(states, ['recording']);
+
+      emit(btn, 'pointermove', { clientX: X0, clientY: Y0 - 40 });
+      await flush();
+      assert.deepEqual(states, ['recording', 'locked']);
+
+      // cancel() — публичный API для кнопки «Отмена» в доке.
+      detach.cancel();
+      assert.deepEqual(states, ['recording', 'locked', 'idle']);
+      assert.equal(detach.state, 'idle');
+    } finally {
+      mock.timers.reset();
+    }
+    detach.destroy();
+  } finally {
+    fake.restore();
+  }
+});
+
+test('cancel() отменяет запись БЕЗ жеста (без движения пальца) — док возвращается в idle', async () => {
+  const fake = installFakeMedia();
+  try {
+    const btn = fakeButton();
+    const states = [];
+    const detach = attachAddGesture(btn, {
+      onVoiceRecorded: () => {},
+      onStateChange: (s) => states.push(s),
+      isSupported: () => true,
+    });
+
+    mock.timers.enable({ apis: ['setTimeout', 'setInterval'] });
+    try {
+      emit(btn, 'pointerdown', { clientX: X0, clientY: Y0 });
+      mock.timers.tick(HOLD_MS);
+      await flush();
+      assert.deepEqual(states, ['recording']);
+
+      detach.cancel();
+      assert.deepEqual(states, ['recording', 'idle']);
+      assert.equal(detach.state, 'idle');
     } finally {
       mock.timers.reset();
     }
@@ -502,7 +572,6 @@ test('фиксация свайпом вверх: замок; палец отп�
       emit(btn, 'pointermove', { clientX: X0, clientY: Y0 - 40 });
       await flush();
       assertSvgIcon(btn, ICON_LOCK);
-      assert.equal(btn._caption.textContent, 'Зафиксировано');
 
       // Подъём пальца — запись остаётся (ничего не отправляется).
       emit(btn, 'pointerup', { clientX: X0, clientY: Y0 - 40 });
@@ -612,7 +681,6 @@ test('свайп влево во время pending start: рекордер и �
       emit(btn, 'pointermove', { clientX: X0 - 40, clientY: Y0 });
       await flush();
       assertSvgIcon(btn, ICON_PLUS);
-      assert.equal(btn._caption.textContent, '');
 
       // Микрофон наконец открылся — пульс создаётся и тут же гасится.
       resolveMedia({ getTracks: () => [{ stop() {} }] });

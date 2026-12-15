@@ -96,6 +96,10 @@ async fn fresh_pool() -> PgPool {
         .execute(&pool)
         .await
         .expect("drop users");
+    sqlx::query("DROP TABLE IF EXISTS categories CASCADE")
+        .execute(&pool)
+        .await
+        .expect("drop categories");
 
     // Накат всех миграций из migrations/ относительно CARGO_MANIFEST_DIR.
     sqlx::migrate!("./migrations")
@@ -131,6 +135,7 @@ async fn all_tables_and_indexes_exist() {
         "public.pending_confirms",
         "public.voice_uploads",
         "public.audit_log",
+        "public.categories",
     ];
     for t in tables {
         assert!(object_exists(&pool, t).await, "таблица {t} отсутствует");
@@ -156,6 +161,7 @@ async fn all_tables_and_indexes_exist() {
         // P4-T2: идемпотентность приёма аудио + выборка по пользователю.
         "public.voice_uploads_unique_file",
         "public.voice_uploads_user",
+        "public.categories_user",
     ];
     for idx in indexes {
         assert!(object_exists(&pool, idx).await, "индекс {idx} отсутствует");

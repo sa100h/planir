@@ -288,5 +288,7 @@ export function createApiClient({
     syncCalendar: (id, options) =>
       request('POST', `/calendars/${id}/sync`, options),
     deleteCalendar: (id, options) => request('DELETE', `/calendars/${id}`, options),
+    /** Справочник категорий пользователя (0.4.1). */
+    listCategories: (options) => request('GET', '/categories', options),
   };
 }

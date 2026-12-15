@@ -1,0 +1,13 @@
+{
+  "id": "P06",
+  "phrase": "Послезавтра срочно купить лекарства",
+  "expected": {
+    "due_at": null,
+    "title_keyword": "лекарств",
+    "priority": 3,
+    "tags": [
+      "здоровье"
+    ],
+    "phone": null
+  }
+}

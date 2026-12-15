@@ -1,0 +1,13 @@
+{
+  "id": "P10",
+  "phrase": "Купить продукты",
+  "expected": {
+    "due_at": null,
+    "title_keyword": "продукты",
+    "priority": 1,
+    "tags": [
+      "продукты"
+    ],
+    "phone": null
+  }
+}
