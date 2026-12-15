@@ -198,6 +198,8 @@ export function createVoiceScreen({
       node.textContent = `Уже идёт ${state.elapsedSec} с…`;
     }
   }, 500);
+  // Не должен удерживать процесс Node (тесты): в браузере unref нет — no-op.
+  elapsedTimer?.unref?.();
 
   // `reset` не пересоздаёт таймер — он сам гаснет, пока фазы не обрабатываемы.
 
