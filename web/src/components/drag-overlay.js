@@ -175,7 +175,7 @@ export function attachTaskDrag(item, task, { onAction, draggingClass = 'task-ite
       });
       zone.append(renderIcon(quad.icon));
       zone.append(el('span', { className: 'drag-zone-label', text: `P${quad.id} · ${quad.title}` }));
-      const entry = { node: zone, action: { type: 'priority', priority: quad.id } };
+      const entry = { node: zone, action: { type: 'priority', priority: Number(quad.id) } };
       entries.push(entry);
       grid.append(zone);
     }
