@@ -113,6 +113,12 @@ try {
   });
   const ctx = await browser.newContext({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 2 });
   const page = await ctx.newPage();
+  // Заглушка Telegram-окружения: SDK (@tma.js/sdk) при init() публикует события через
+  // TelegramWebviewProxy.postEvent, иначе бросает UnknownEnvError. urlLaunchParams
+  // прокидываются через query (tgWebAppData).
+  await page.addInitScript(() => {
+    window.TelegramWebviewProxy = { postEvent: () => {} };
+  });
   page.on('console', (msg) => { if (msg.type() === 'error') consoleErrors.push(msg.text()); });
   page.on('pageerror', (err) => pageErrors.push(String(err)));
 
