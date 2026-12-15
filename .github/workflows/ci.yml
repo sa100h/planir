@@ -213,6 +213,16 @@ jobs:
       - name: Сборка статики Mini App
         working-directory: web
         run: npm run build
+      # E2E smoke на реальном браузере (карта t_01d7c376). Отдельно от `npm test`:
+      # быстрый прогон не тянет Chromium и остаётся <2с без браузера. Браузер ставится
+      # только в CI (кэш этого шага — залог скорости прогона); `--with-deps` добавляет
+      # системные библиотеки, без которых headless Chromium не стартует.
+      - name: Установить Chromium для Playwright
+        working-directory: web
+        run: npx playwright install chromium --with-deps
+      - name: E2E smoke (headless Chromium)
+        working-directory: web
+        run: npm run test:e2e
       # Проверки статики: без них «сборка проходит» ничего не говорит о CSP.
       - name: Статика без инлайновых скриптов и dev-ветки
         working-directory: web
