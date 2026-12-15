@@ -338,6 +338,7 @@ export function attachAddGesture(button, {
 
   function cancelRecording() {
     clearHoldTimer();
+    core.reset();
     const current = recorder;
     recorder = null;
     stream = null;

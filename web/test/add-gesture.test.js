@@ -444,7 +444,7 @@ function installFakeMedia() {
   };
 }
 
-test('свайп влево: запись отменена — ничего не отправлено, иконка «+», подпись пуста', async () => {
+test('свайп влево: запись отменена — ничего не отправлено, иконка «+»', async () => {
   const fake = installFakeMedia();
   try {
     const btn = fakeButton();
@@ -478,6 +478,71 @@ test('свайп влево: запись отменена — ничего не
       emit(btn, 'pointerup', { clientX: X0 - 40, clientY: Y0 });
       await flush();
       assert.deepEqual(sent, [], 'после отмены и подъёма ничего не отправляется');
+    } finally {
+      mock.timers.reset();
+    }
+    detach.destroy();
+  } finally {
+    fake.restore();
+  }
+});
+
+test('onStateChange: тап с удержанием → recording → locked → idle (cancel)', async () => {
+  const fake = installFakeMedia();
+  try {
+    const btn = fakeButton();
+    const states = [];
+    const detach = attachAddGesture(btn, {
+      onVoiceRecorded: () => {},
+      onStateChange: (s) => states.push(s),
+      isSupported: () => true,
+    });
+
+    mock.timers.enable({ apis: ['setTimeout', 'setInterval'] });
+    try {
+      emit(btn, 'pointerdown', { clientX: X0, clientY: Y0 });
+      mock.timers.tick(HOLD_MS);
+      await flush();
+      assert.deepEqual(states, ['recording']);
+
+      emit(btn, 'pointermove', { clientX: X0, clientY: Y0 - 40 });
+      await flush();
+      assert.deepEqual(states, ['recording', 'locked']);
+
+      // cancel() — публичный API для кнопки «Отмена» в доке.
+      detach.cancel();
+      assert.deepEqual(states, ['recording', 'locked', 'idle']);
+      assert.equal(detach.state, 'idle');
+    } finally {
+      mock.timers.reset();
+    }
+    detach.destroy();
+  } finally {
+    fake.restore();
+  }
+});
+
+test('cancel() отменяет запись БЕЗ жеста (без движения пальца) — док возвращается в idle', async () => {
+  const fake = installFakeMedia();
+  try {
+    const btn = fakeButton();
+    const states = [];
+    const detach = attachAddGesture(btn, {
+      onVoiceRecorded: () => {},
+      onStateChange: (s) => states.push(s),
+      isSupported: () => true,
+    });
+
+    mock.timers.enable({ apis: ['setTimeout', 'setInterval'] });
+    try {
+      emit(btn, 'pointerdown', { clientX: X0, clientY: Y0 });
+      mock.timers.tick(HOLD_MS);
+      await flush();
+      assert.deepEqual(states, ['recording']);
+
+      detach.cancel();
+      assert.deepEqual(states, ['recording', 'idle']);
+      assert.equal(detach.state, 'idle');
     } finally {
       mock.timers.reset();
     }

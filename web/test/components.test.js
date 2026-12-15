@@ -414,6 +414,44 @@ test('createDock: refresh переключает активную кнопку �
   assert.equal(active.getAttribute('data-view'), 'matrix');
 });
 
+test('createDock: setRecording(true) прячет переключатель и показывает «Отмена»', () => {
+  const { root, setRecording, cancelBtn } = createDock({ view: 'list', onMenu: () => {}, onSelectView: () => {}, onAdd: () => {} });
+  assert.equal(cancelBtn.style.display, 'none');
+  const seg = byClass(root, 'view-seg');
+  setRecording(true);
+  assert.equal(cancelBtn.style.display, '');
+  assert.equal(seg.style.display, 'none');
+  assert.equal(byClass(cancelBtn, 'cancel-label').textContent, 'Отмена');
+});
+
+test('createDock: setRecording(false) возвращает док переключателю', () => {
+  const { root, setRecording, cancelBtn } = createDock({ view: 'list', onMenu: () => {}, onSelectView: () => {}, onAdd: () => {} });
+  const seg = byClass(root, 'view-seg');
+  setRecording(true);
+  setRecording(false);
+  assert.equal(cancelBtn.style.display, 'none');
+  assert.equal(seg.style.display, '');
+});
+
+test('createDock: клик по «Отмена» вызывает onCancel', () => {
+  const cancels = [];
+  const { root, setRecording, cancelBtn } = createDock({ view: 'list', onMenu: () => {}, onSelectView: () => {}, onAdd: () => {}, onCancel: () => cancels.push('cancel') });
+  setRecording(true);
+  click(cancelBtn);
+  assert.deepEqual(cancels, ['cancel']);
+});
+
+test('createDock: «Отмена» в режиме записи не трогает жесты кнопки «+»', () => {
+  // Кнопка «+» остаётся на месте (ее жесты управляют переключением);
+  // «Отмена» — только отдельная кнопка, она не создаёт задачу и не
+  // открывает экран создания.
+  const { root, setRecording, cancelBtn } = createDock({ view: 'list', onMenu: () => {}, onSelectView: () => {}, onAdd: () => {}, onCancel: () => {} });
+  const addBtn = byAttrAll(root, 'data-role').find((b) => b.getAttribute('data-role') === 'add');
+  setRecording(true);
+  assert.notEqual(addBtn.style.display, 'none');
+  assert.equal(addBtn.getAttribute('aria-expanded') ?? null, null);
+});
+
 // --- menu-sheet.js: нижний лист меню (R2) ──────────────────────────────────
 
 test('THEMES: состав, порядок и подписи закреплены литералами', () => {

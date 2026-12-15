@@ -37,11 +37,11 @@ export const VIEWS = [
  * @param {() => void} [options.onCancel] вызов при нажатии кнопки «Отмена»
  *   (видна в режиме записи/фиксации).
  * @returns {{root: HTMLElement, refresh: (view: string) => void,
- *   setRecording: (active: boolean) => void}}
+ *   setRecording: (active: boolean) => void, cancelBtn: HTMLElement}}
  *   `root` — навигация; `refresh(view)` переключает состояние активной кнопки
  *   без пересборки узла (экраны и оболочка остаются нетронутыми);
  *   `setRecording(active)` переключает док между переключателем представлений
- *   и кнопкой «Отмена».
+ *   и кнопкой «Отмена»; `cancelBtn` — кнопка «Отмена» (для тестирования).
  */
 export function createDock({ view = 'list', onMenu, onSelectView, onAdd, onCancel } = {}) {
   const viewButtons = new Map();
@@ -107,5 +107,5 @@ export function createDock({ view = 'list', onMenu, onSelectView, onAdd, onCance
     children: [menuBtn, seg, cancelBtn, addBtn],
   });
 
-  return { root, refresh, setRecording };
+  return { root, refresh, setRecording, cancelBtn };
 }
