@@ -237,6 +237,13 @@ test('свайп влево: запись отменяется, ни загру�
     }
     gesture.destroy();
 
+    // Отмена не оставляет «pending»/«created» состояния экрана: возврат на
+    // экран (как возврат на список после отмены) не создаёт ничего.
+    await voice.mount();
+    assert.equal(container.querySelector('.confirm'), null, 'после возврата нет карточки подтверждения');
+    assert.equal(container.querySelector('.created'), null, 'после возврата нет карточки создания');
+    assert.equal(client.posts, 0, 'после возврата задачи нет');
+
     assert.equal(btn.classList.has('recording'), false, 'после отмены запись снята');
     assert.equal(container.querySelector('.task-item'), null, 'в DOM экрана нет строки задачи');
     assert.equal(container.querySelector('.confirm'), null, 'в DOM экрана нет карточки подтверждения');
