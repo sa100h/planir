@@ -138,7 +138,7 @@ try {
       ['list', '.task-item'],
       ['matrix', '.matrix'],
       ['gantt', '.gantt'],
-      ['calendar', '.cal'],
+      ['cal', '.cal'],
     ];
     for (const [view, sel] of expected) {
       await page.locator(`.view-seg .v-btn[data-view="${view}"]`).click();
@@ -168,7 +168,9 @@ try {
     await page.locator('.task-item').first().click();
     await page.waitForSelector('.edit-screen.sheet-edit', { timeout: 8000 });
     const title = await page.locator('.edit-screen.sheet-edit h2').innerText();
-    if (!title.includes('Подготовить')) throw new Error(`заголовок карточки: ${title}`);
+    if (!title.includes('Редактировать')) throw new Error(`заголовок карточки: ${title}`);
+    const inputTitle = await page.locator('.edit-screen.sheet-edit input[name="title"]').inputValue();
+    if (!inputTitle.includes('Подготовить')) throw new Error(`поле заголовка: ${inputTitle}`);
     await page.locator('.sheet-close').click();
     await page.waitForFunction(() => !document.querySelector('.edit-screen'), { timeout: 8000 });
   });
