@@ -3,7 +3,7 @@
 //! Шапка: заголовок «Планир» слева, кнопка «🔍» справа; по тапу раскрывается
 //! строка поиска (кнопка — SVG 24×24 из icons.js, 0.3.0-6). Ниже — 6 кнопок-
 //! фильтров без текста с счётчиком в правом верхнем углу: список все (по
-//! умолчанию), пламя P0, молния P1, зелёная стрелка вверх P2, песочные часы
+//! умолчанию), пламя P0, молния P1, синяя стрелка вверх P2, песочные часы
 //! P3, галочка выполненные. Счётчики приходят с сервера (0.3.0-2) — агрегат
 //! по всем задачам; перерасчёт на клиенте убран.
 
@@ -15,7 +15,7 @@ export const FILTERS = [
   { id: 'all', icon: 'list', label: 'Все задачи' },
   { id: '0', icon: 'flame', label: 'P0 · Срочно' },
   { id: '1', icon: 'bolt', label: 'P1 · Обычно' },
-  { id: '2', icon: 'arrow-up', label: 'P2 · Позже', green: true },
+  { id: '2', icon: 'arrow-up', label: 'P2 · Позже', blue: true },
   { id: '3', icon: 'hourglass', label: 'P3 · Низкий' },
   { id: 'done', icon: 'check', label: 'Выполненные' },
 ];
@@ -124,7 +124,7 @@ export function createFilterBar({ value, onChange, counts = null }) {
     const counter = el('span', { className: 'b', text: String(resolved[def.id] ?? 0) });
     const icon = el('span', { className: 'i', children: [renderIcon(def.icon)] });
     const btn = el('button', {
-      className: `chip-ico${def.green ? ' chip-ico-green' : ''}${value.filter === def.id ? ' active' : ''}`,
+      className: `chip-ico${def.blue ? ' chip-ico-blue' : ''}${value.filter === def.id ? ' active' : ''}`,
       attrs: {
         type: 'button',
         'data-f': def.id,
