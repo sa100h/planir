@@ -62,7 +62,16 @@ Permissions-Policy: microphone=(self), camera=(), geolocation=()
 | --- | --- | --- |
 | dev (`npm run dev`) | `server.headers` из `vite.config.js` | `curl -I` по адресу dev-сервера |
 | preview (`npm run build && npm run preview`) | `preview.headers` из `vite.config.js` | то же по адресу preview |
-| прод (P9-T1) | **заголовком HTTP от площадки**: Caddy — `header { Content-Security-Policy "…" }`, Cloudflare/Vercel — `_headers`/`vercel.json` | `curl -I` по публичному адресу |
+| прод (P9-T1) | **заголовком HTTP от площадки** (Caddy — `header { … }`, Cloudflare/Vercel — `_headers`/`vercel.json`) **плюс** ответами самого приложения | `curl -I` по публичному адресу |
+| любой, где сайт отдаёт Rust-приложение напрямую | статический слой `src/http/static_files.rs` (middleware `static_security_headers`) | `deploy/staging/miniapp-smoke.py` |
+
+Защита второго уровня нужна намеренно: в карте 0.4.0-10 выявлено, что Caddy-конфигурация
+в этом репозитории (`deploy/Caddyfile.prod`) CSP не выставляет — приложение отдаёт CSP
+само, на ответе статики (и SPA-фолбэк), поэтому Mini App открывается под политикой
+даже в стендах без Caddy. Конфликт политик не возникает: значение CSP здесь совпадает
+с `web/vite.config.js`, а Caddy при наличии перезаписывает/дополняет своим заголовком
+(дубль `Content-Security-Policy` от двух слоёв разрешён: первые директивные значения
+объединяются, `default-src`/`script-src` одинаковые).
 
 Важно: **GitHub Pages заголовки отдавать не умеет** (ТЗ перечисляет его как
 вариант статического хостинга). Если выбирать его, CSP придётся дублировать

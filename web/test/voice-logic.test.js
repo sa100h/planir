@@ -169,7 +169,7 @@ test('stageText: этапы прогресса называют себя', () =>
   assert.match(stageText('uploading', { size: 4096 }), /4 КБ/);
   assert.equal(stageText('recognizing'), 'Распознаю речь…');
   assert.equal(stageText('parsing'), 'Разбираю задачу…');
-  assert.equal(stageText('recording'), 'Записываю…');
+  assert.equal(stageText('recording'), 'Слушаю…');
 });
 
 test('attemptsHint: остаток и исчерпание говорят разное', () => {

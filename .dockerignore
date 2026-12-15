@@ -14,7 +14,8 @@ web/dist
 
 # — CI / infra / meta — не нужны при сборке
 .github
-deploy
+deploy/*
+!deploy/certs
 *.md
 LICENSE*
 docs

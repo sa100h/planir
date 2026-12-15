@@ -267,7 +267,7 @@ export function stageHoldMs(now, stageSince, minMs = MIN_STAGE_MS) {
 export function stageText(phase, { size = 0 } = {}) {
   switch (phase) {
     case 'recording':
-      return 'Записываю…';
+      return 'Слушаю…';
     case 'uploading':
       return `Отправляю запись (${Math.round(size / 1024)} КБ)…`;
     case 'recognizing':
