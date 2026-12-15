@@ -374,7 +374,9 @@ export async function bootstrapPage({ fetchImpl = undefined } = {}) {
           dock.refresh(id);
           screens.backlog.setView?.(id);
         },
-        onAdd: () => show('create'),
+        // Кнопка «+» открывается жестом (onText → show('create')), а НЕ через
+        // dock-onAdd: нативный click по кнопке после записи/отмены открывать
+        // экран не должен (регресс 0.4.3).
       });
 
       // R6: жесты кнопки «+» (тап / удержание 🎙 + пульс / свайп вверх 🔒).
