@@ -126,6 +126,11 @@ export async function editSelectedTask(ctx, draft) {
   if (payload.dueHasTime !== undefined) optimisticPatch.dueHasTime = payload.dueHasTime;
   if (payload.startAt !== (task.startAt ?? null)) optimisticPatch.startAt = payload.startAt;
   if (payload.priority !== task.priority) optimisticPatch.priority = payload.priority;
+  const originalTags = Array.isArray(task.tags) ? task.tags : [];
+  const newTags = Array.isArray(payload.tags) ? payload.tags : null;
+  if (newTags && JSON.stringify(newTags) !== JSON.stringify(originalTags)) {
+    optimisticPatch.tags = newTags;
+  }
   const rollback = optimisticUpdate(state, task.id, optimisticPatch);
   render();
   try {
