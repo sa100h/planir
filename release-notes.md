@@ -1,29 +1,30 @@
-# Планир 0.4.9 — бот: без дублей меню и кнопок после выполнения задачи
+# Планир 0.4.10 — iCloud CalDAV discovery: подключение по Apple ID и паролю приложения
 
-0.4.9 — бот не дублирует задачу из Mini App и больше не показывает кнопки над закрытой задачей:
-задача закрыта в Mini App (done/canceled), а сообщение бота скрыло все inline-кнопки
-(ранее кнопка «🗑 Удалить» зависала над закрытой задачей).
+0.4.10 — подключение к iCloud Calendar по Apple ID и паролю приложения: вместо прямого
+`https://caldav.icloud.com/tasks/` планер сам находит коллекцию CalDAV (RFC 4791 / RFC 6764),
+выбирает подходящий календарь и ходит в него напрямую.
 
-## Что вошло (`v0.4.8..HEAD`)
+## Что вошло (`v0.4.9..HEAD`)
 
-- **`src/bot/handlers/tasks/render.rs`** — закрытая задача (`status.next() == None`, done/canceled)
-  рендерится **без кнопок вообще** (filter по `status.next().is_some()`); открытые — как раньше
-  (детали + следующий статус + удаление). Подпись внизу обновлена.
-- **`src/bot/handlers/tasks/mod.rs`** — тесты:
-  `closed_task_keyboard_offers_no_buttons` (done и canceled → `inline_keyboard` пуст)
-  + усиленный `keyboard_offers_next_status_only_where_it_exists` (ряды только для открытых задач).
-- **`docs/tasks/0.4.7-bot-no-duplicates.md`** — отчёт приёмки (Диагностика: дубль-сообщения
-  не существует — HTTP-путь (`POST /api/v1/tasks`) не шлёт ничего в бота; проблема была в
-  stale-рендере клавиатуры, закрыта filter-ом по статусу).
+- **`src/calendar/caldav.rs`** — discovery-цепочка:
+  `PROPFIND` (`Depth: 0`) на `base_url` (fallback `/.well-known/caldav`) с
+  `<D:current-user-principal/>` → `PROPFIND` на principal с `<C:calendar-home-set/>` →
+  `PROPFIND` (`Depth: 1`) на calendar-home-set (абсолютный URL, может указывать на другой
+  хост/партицию iCloud) с `<D:displayname/>` и `<D:resourcetype/>`.
+- **Выбор коллекции**: служебные (`/inbox/`, `/notification/`, `/outbox/`, корневой
+  `calendars/` без UUID) отбрасываются; предпочтение «Планир»/«Tasks»/«Календарь»
+  (без учёта регистра), иначе первый рабочий календарь.
+- **`resolve_collection()`**: сначала прямой `PROPFIND` на `<base_url>/<folder>/`
+  (обратная совместимость с Radicale и стендом) — при успехе возвращает прямой URL;
+  при 404 — для явного `folder` сначала `MKCALENDAR`, затем discovery (iCloud); для
+  пустого/`/tasks` — сначала discovery, затем `MKCALENDAR`.
+- Все сетевые операции (`connect`/`put`/`list`/`pull`/`delete`) резолвят URL коллекции
+  через `resolve_collection()` и ходят в найденный хост/путь.
+
+Секреты (Apple ID / пароли приложения) не выводятся в логи и отчёты.
 
 ## Проверка
 
-- Локально: `cargo fmt --check` — ✓; `cargo test --workspace` — ✓ все сьюты (250 lib + integration, 0 failed).
-- CI @ 761d22e (parent t_033ca902): CI — success (49855058567), Security — success (49855058118).
+- Локально: `cargo fmt --check` ✓; `cargo clippy --all-targets -- -D warnings` ✓;
+  `cargo test --workspace` ✓ (0 failed).
 - CI на коммите релиза — ниже после пуша.
-
-## Ограничения
-
-- Авто-правка старых сообщений бота при смене статуса в Mini App (`editMessageText` при закрытии)
-  не реализована: нужны хранение message_id + HTTP→bot hook — вынесено в отдельную карту.
-- Отчёт не запускал живой Telegram (нет токена); гейты — unit-тесты рендера + cargo test.
