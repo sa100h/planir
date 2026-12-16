@@ -1640,6 +1640,127 @@ body.theme-light .task-item-swipe-right { border-color: #16a34a; }
   z-index: 1;
 }
 
+
+/* ── Перетаскивание задачи по зонам (0.4.5) ───────────────────────────────── */
+
+.task-item[data-dragging='true'],
+.q-item[data-dragging='true'] {
+  outline: none;
+}
+
+.task-item-dragging,
+.q-item-dragging {
+  opacity: 0.45;
+  outline: 2px dashed var(--accent);
+  outline-offset: 2px;
+}
+
+.drag-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 14px;
+  padding: 24px;
+  background: rgba(15, 23, 32, 0.62);
+  pointer-events: none;
+}
+
+body.theme-light .drag-overlay {
+  background: rgba(255, 255, 255, 0.74);
+}
+
+.drag-zones {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+  width: 100%;
+  max-width: 420px;
+  margin: 0 auto;
+  pointer-events: auto;
+}
+
+.drag-zone {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-height: 104px;
+  padding: 14px 10px;
+  border-radius: var(--radius);
+  border: 2px solid transparent;
+  background: var(--chip-bg);
+  color: var(--text);
+  cursor: pointer;
+  font: inherit;
+  pointer-events: auto;
+  transition: border-color 120ms ease, transform 120ms ease, background 120ms ease;
+}
+
+.drag-zone svg {
+  width: 30px;
+  height: 30px;
+}
+
+.drag-zone-label {
+  font-size: 14px;
+  font-weight: 600;
+  text-align: center;
+  line-height: 1.3;
+}
+
+.drag-zone-active {
+  border-color: var(--accent);
+  background: var(--accent);
+  color: var(--accent-text);
+  transform: scale(1.04);
+}
+
+.drag-zone-p0 { border-color: var(--p0-bd); }
+.drag-zone-p0 .drag-zone-label { color: var(--p0-tx); }
+.drag-zone-active.drag-zone-p0 { color: var(--p0-tx); }
+.drag-zone-p1 { border-color: var(--p1-bd); }
+.drag-zone-p2 { border-color: var(--p2-bd); }
+.drag-zone-p3 { border-color: var(--p3-bd); }
+
+.drag-zone-delete {
+  width: 100%;
+  max-width: 420px;
+  margin: 0 auto;
+  min-height: 64px;
+  border-color: var(--danger);
+  color: var(--danger);
+  flex-direction: row;
+  justify-content: center;
+  gap: 10px;
+}
+
+.drag-zone-delete.drag-zone-active {
+  background: var(--danger);
+  color: #fff;
+}
+
+.drag-ghost {
+  position: fixed;
+  top: 0;
+  left: 0;
+  max-width: 320px;
+  padding: 12px 16px;
+  border-radius: var(--radius);
+  background: var(--chip-bg);
+  color: var(--text);
+  border: 1px solid var(--border);
+  box-shadow: 0 12px 28px rgba(0, 0, 0, 0.28);
+  font-weight: 600;
+  text-align: center;
+  pointer-events: none;
+  z-index: 61;
+  will-change: transform;
+}
+
 /* ── Меню действий листа (0.3.0-10) ───────────────────────────────────────── */
 .sheet-menu-task {
   padding: 0 2px 2px;
