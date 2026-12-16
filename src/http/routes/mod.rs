@@ -7,6 +7,7 @@
 pub mod calendars;
 pub mod categories;
 pub mod confirmations;
+pub mod feedback;
 pub mod me;
 pub mod privacy;
 pub mod tasks;

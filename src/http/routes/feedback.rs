@@ -1,13 +1,16 @@
-//! 0.5.0-1 · `POST /api/v1/feedback` — приём заявки из Mini App (multipart).
+//! 0.5.0-1 · Маршруты заявок обратной связи (ТЗ §6.1–§6.3).
 //!
-//! Контракт (ТЗ §6.1–§6.3):
-//! - поле `file` — скриншот (опционально, `image/jpeg|png|webp` ≤ 5 МБ);
-//! - метаданные: `kind`, `screen`, `title`, `body`, `importance`, `context`
-//!   (JSON-строка);
-//! - лимит тела 6 МБ (отдельный `DefaultBodyLimit` на группе маршрутов);
+//! - `POST /api/v1/feedback` — заявка из Mini App (multipart, ≤ 6 МБ, 10/сутки);
+//! - `GET /api/v1/me/feedback` — мои заявки (новые сверху, пагинация);
+//! - `GET /api/v1/me/feedback/{id}/screenshot` — файл заявки (только свой, иначе 404).
+//!
+//! Контракт:
+//! - поле `file` — скриншот (опционально, `image/jpeg|png|webp` по сигнатуре, ≤ 5 МБ);
+//! - метаданные: `kind`, `screen`, `title`, `body`, `importance` (опционально), `context` (JSON);
+//! - лимит тела 6 МБ — свой `DefaultBodyLimit` на группе (как у voice);
 //! - rate-limit: 10 заявок/сутки на пользователя (Redis; fail-open);
-//! - согласование ПДн — `consented_profile` (403 без согласия);
-//! - MIME — по сигнатуре файла, не по заголовку клиента.
+//! - согласие на ПДн — `consented_profile` (403 без согласия);
+//! - MIME — по сигнатуре файла, не по заголовку клиента (§7).
 //!
 //! Порядок: авторизация → rate-limit → согласие → парсинг → валидация →
 //! S3 → вставка строки → хук уведомления → ответ `201`. Заявка без файла
@@ -18,21 +21,19 @@ use axum::http::StatusCode;
 use axum::response::Response;
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use sqlx::PgPool;
 use uuid::Uuid;
 
 use crate::auth::AuthUser;
 use crate::error::AppError;
-use crate::feedback::repo;
+use crate::feedback::repo::{self, NewFeedback};
 use crate::feedback::{
-    FeedbackKind, FeedbackRow, FeedbackStatus, Importance, MAX_BODY_BYTES, MAX_MAX_BYTES,
+    FeedbackKind, FeedbackStatus, Importance, MAX_BODY_LEN, MAX_CONTEXT_BYTES,
     MAX_SCREENSHOT_BYTES, MAX_TITLE_LEN, MIN_BODY_LEN, MIN_TITLE_LEN,
 };
 use crate::http::reject::MultipartBody;
 use crate::http::routes::consented_profile;
-use crate::ratelimit::{self, Scope};
+use crate::ratelimit::{self, Decision, Scope};
 use crate::state::AppState;
-use crate::users::UserProfile;
 
 /// Группа маршрутов обратной связи.
 pub fn router() -> Router<AppState> {
@@ -42,37 +43,6 @@ pub fn router() -> Router<AppState> {
         .route("/api/v1/me/feedback/{id}/screenshot", get(screenshot))
 }
 
-/// Ответ `POST /api/v1/feedback` (201, §6.1).
-#[derive(Debug, serde::Serialize)]
-struct CreateResponse {
-    /// Идентификатор заявки.
-    pub id: Uuid,
-    /// Короткий идентификатор (первые 8 hex-символов, §6.1).
-    pub short: String,
-    /// Статус (`new`).
-    pub status: String,
-    /// Время создания (§6.1).
-    pub created_at: chrono::DateTime<chrono::Utc>,
-}
-
-impl CreateResponse {
-    pub fn from_row(row: &FeedbackRow) -> Self {
-        Self {
-            id: row.id,
-            short: row.short(),
-            status: row.status.clone(),
-            created_at: row.created_at,
-        }
-    }
-}
-
-/// Тело списка (§6.2).
-#[derive(Debug, serde::Serialize)]
-struct ListResponse {
-    items: Vec<crate::feedback::dto::FeedbackItem>,
-    total: i64,
-}
-
 /// Запрос списка (§6.2). `limit` — 1..=100 (по умолчанию 50), `offset` ≥ 0.
 #[derive(Debug, serde::Deserialize)]
 struct ListQuery {
@@ -80,72 +50,67 @@ struct ListQuery {
     offset: Option<i64>,
 }
 
-/// `POST /api/v1/feedback` — принять заявку (201) или отказ с текстом.
+/// `POST /api/v1/feedback` — принять заявку (201) или отказ.
 async fn create(
     State(state): State<AppState>,
     user: AuthUser,
     MultipartBody(multipart): MultipartBody,
 ) -> Result<(StatusCode, Json<serde_json::Value>), AppError> {
-    // Rate-limit 10/сутки на пользователя (ТЗ §6.1; fail-open при недоступном Redis).
+    // Rate-limit 10/сутки на пользователя (ТЗ §6.1; fail-open при Redis).
     let subject = crate::http::middleware::ratelimit::user_subject(user.id);
-    match ratelimit::check(&state, Scope::Feedback, &subject).await {
-        ratelimit::Decision::Limited { retry_after } => {
-            return Err(AppError::TooManyRequests { retry_after });
-        }
-        ratelimit::Decision::Allowed { .. } | ratelimit::Decision::FailOpen => {}
+    if let Decision::Limited { retry_after } =
+        ratelimit::check(&state, Scope::Feedback, &subject).await
+    {
+        return Err(AppError::TooManyRequests { retry_after });
     }
 
     let profile = consented_profile(&state, &user).await?;
 
     let raw = read_multipart(multipart).await?;
-
-    // Валидация ДО S3 и БД: отказ не оставляет следов (как у voice).
     let validated = validate(&raw)?;
 
-    // Скриншот: если файл есть, хранилище обязано быть сконфигурировано (§7).
-    let storage = state.storage().cloned();
+    // Идентификатор нужен до S3 (`feedback/<id>/<uuid>.<ext>`).
+    let id = Uuid::new_v4();
+
+    // Скриншот: с файлом — хранилище обязано быть настроено (§7).
     let mut screenshot_key: Option<String> = None;
     let mut screenshot_mime: Option<String> = None;
-
     if let Some(file) = &validated.file {
-        let Some(storage) = storage else {
+        let Some(storage) = state.storage().cloned() else {
             tracing::warn!("feedback: S3 не сконфигурирован, но файл прислан");
             return Err(AppError::NotReady("хранилище не настроено"));
         };
-        let id = Uuid::new_v4();
-        // Ключ: feedback/<feedback_id>/<uuid>.<ext> (§7).
         let key = format!("feedback/{}/{}.{}", id, Uuid::new_v4(), file.ext);
         storage
             .put(key.clone(), file.bytes.clone(), file.mime.to_owned())
             .await
             .map_err(|err| {
                 tracing::warn!(error = %err, "feedback: загрузка скриншота в S3");
-                AppError::Unavailable("хранилище недоступно".to_owned())
+                AppError::Internal
             })?;
         screenshot_key = Some(key);
         screenshot_mime = Some(file.mime.to_owned());
-
-        // Хук уведомления после вставки — ниже (после create).
-        let _ = id;
     }
 
-    let id = Uuid::new_v4();
-    let new = repo::NewFeedback {
-        id,
-        user_id: profile.id,
-        kind: validated.kind.as_str(),
-        screen: &validated.screen,
-        title: &validated.title,
-        body: &validated.body,
-        importance: validated.importance.as_str(),
-        context: &validated.context,
-        screenshot_key: screenshot_key.as_deref(),
-        screenshot_mime: screenshot_mime.as_deref(),
-    };
-    let row = repo::create(state.pool(), new).await?;
+    let row = repo::create(
+        state.pool(),
+        NewFeedback {
+            id,
+            user_id: profile.id,
+            kind: validated.kind.as_str(),
+            screen: &validated.screen,
+            title: &validated.title,
+            body: &validated.body,
+            importance: validated.importance.as_str(),
+            context: &validated.context,
+            screenshot_key: screenshot_key.as_deref(),
+            screenshot_mime: screenshot_mime.as_deref(),
+        },
+    )
+    .await?;
 
-    // Хук уведомления владельцу (§8) — только лог; доставку включит 0.5.0-4.
-    // Ошибка хука не валит создание заявки (она уже записана).
+    // Хук уведомления владельцу (§8): только лог; доставку включит 0.5.0-4.
+    // Ошибка хука не валит заявку — она уже записана.
     if let Some(chat_id) = state.config().feedback_notify_chat_id() {
         let notification = crate::feedback::dto::OwnerNotification {
             chat_id,
@@ -160,14 +125,14 @@ async fn create(
         }
     }
 
-    let response = CreateResponse::from_row(&row);
+    let response = crate::feedback::dto::CreateFeedbackResponse::from_row(&row);
     Ok((
         StatusCode::CREATED,
         Json(serde_json::json!({ "data": serde_json::to_value(&response).unwrap() })),
     ))
 }
 
-/// `GET /api/v1/me/feedback?limit=&offset=` — свои заявки, новые сверху (§6.2).
+/// `GET /api/v1/me/feedback?limit=&offset=` — мои заявки, новые сверху (§6.2).
 async fn list(
     State(state): State<AppState>,
     user: AuthUser,
@@ -177,7 +142,9 @@ async fn list(
 
     let limit = match query.limit {
         Some(limit) if (1..=100).contains(&limit) => limit,
-        Some(_) => return Err(AppError::BadRequest("limit должен быть в диапазоне 1..100".to_owned())),
+        Some(_) => {
+            return Err(AppError::BadRequest("limit должен быть в диапазоне 1..100".to_owned()));
+        }
         None => 50,
     };
     let offset = match query.offset {
@@ -187,17 +154,15 @@ async fn list(
     };
 
     let (rows, total) = repo::list_for_user(state.pool(), profile.id, limit, offset).await?;
-
     let items = rows
         .iter()
         .map(crate::feedback::dto::FeedbackItem::from_row)
         .collect::<Vec<_>>();
-
-    let response = ListResponse { items, total };
+    let response = crate::feedback::dto::FeedbackListResponse { items, total };
     Ok(Json(serde_json::json!({ "data": serde_json::to_value(&response).unwrap() })))
 }
 
-/// `GET /api/v1/me/feedback/{id}/screenshot` — файл (§6.3).
+/// `GET /api/v1/me/feedback/{id}/screenshot` — файл заявки (§6.3).
 ///
 /// Чужая заявка → 404 (не 403: существование не раскрывается). Нет файла → 404.
 async fn screenshot(
@@ -209,10 +174,10 @@ async fn screenshot(
 
     let row = repo::find_for_user(state.pool(), profile.id, id)
         .await?
-        .ok_or(AppError::NotFound("заявка не найдена".to_owned()))?;
+        .ok_or(AppError::NotFound)?;
 
     let Some(key) = row.screenshot_key else {
-        return Err(AppError::NotFound("скриншот не найден".to_owned()));
+        return Err(AppError::NotFound);
     };
 
     let Some(storage) = state.storage().cloned() else {
@@ -222,19 +187,14 @@ async fn screenshot(
 
     let body = storage.get(key).await.map_err(|err| {
         tracing::warn!(error = %err, "feedback: чтение скриншота из S3");
-        AppError::NotFound("скриншот не найден".to_owned())
+        AppError::NotFound
     })?;
 
-    // MIME — из БД (§6.3); Content-Type для ответа.
     let mime = row.screenshot_mime.as_deref().unwrap_or("image/jpeg");
+    let mime_value = axum::http::HeaderValue::from_str(mime)
+        .unwrap_or(axum::http::HeaderValue::from_static("image/jpeg"));
     let mut response = Response::new(axum::body::Body::from(body));
     let headers = response.headers_mut();
-    headers.insert(
-        axum::http::header::CONTENT_TYPE,
-        axum::http::HeaderValue::from_static("image/*"), // запасной вариант; точный MIME ниже
-    );
-    // Точный Content-Type — строковый, без парсинга (значения белые).
-    let mime_value = axum::http::HeaderValue::from_str(mime).unwrap_or(axum::http::HeaderValue::from_static("image/jpeg"));
     headers.insert(axum::http::header::CONTENT_TYPE, mime_value);
     headers.insert(
         axum::http::header::CACHE_CONTROL,
@@ -263,27 +223,30 @@ struct ValidatedFile {
 }
 
 /// Сырые поля из multipart (до валидации).
-struct RawFields<'a> {
-    kind: Option<&'a str>,
-    screen: Option<&'a str>,
-    title: Option<&'a str>,
-    body: Option<&'a str>,
-    importance: Option<&'a str>,
-    context: &'a str,
+struct RawFields {
+    kind: Option<String>,
+    screen: Option<String>,
+    title: Option<String>,
+    body: Option<String>,
+    importance: Option<String>,
+    context: String,
     file: Option<(Vec<u8>, Option<String>)>,
 }
 
-/// Разобрать multipart.
+/// Разобрать multipart. Неизвестные поля игнорируются (клиенты шлёт больше,
+/// чем читаем).
 async fn read_multipart(
     mut multipart: axum::extract::multipart::Multipart,
-) -> Result<RawFields<'static>, AppError> {
-    let mut kind: Option<String> = None;
-    let mut screen: Option<String> = None;
-    let mut title: Option<String> = None;
-    let mut body: Option<String> = None;
-    let mut importance: Option<String> = None;
-    let mut context: String = String::new();
-    let mut file: Option<(Vec<u8>, Option<String>)> = None;
+) -> Result<RawFields, AppError> {
+    let mut raw = RawFields {
+        kind: None,
+        screen: None,
+        title: None,
+        body: None,
+        importance: None,
+        context: String::new(),
+        file: None,
+    };
 
     while let Some(field) = multipart.next_field().await.map_err(|err| {
         tracing::warn!(error = %err, "feedback: multipart не читается");
@@ -291,66 +254,48 @@ async fn read_multipart(
     })? {
         let name = field.name().unwrap_or_default().to_owned();
         match name.as_str() {
-            "kind" => kind = Some(field.text().await.map_err(|err| {
-                tracing::warn!(error = %err, "feedback: поле kind не читается");
-                AppError::Malformed("поле kind не читается".to_owned())
-            })?),
-            "screen" => screen = Some(field.text().await.map_err(|err| {
-                tracing::warn!(error = %err, "feedback: поле screen не читается");
-                AppError::Malformed("поле screen не читается".to_owned())
-            })?),
-            "title" => title = Some(field.text().await.map_err(|err| {
-                tracing::warn!(error = %err, "feedback: поле title не читается");
-                AppError::Malformed("поле title не читается".to_owned())
-            })?),
-            "body" => body = Some(field.text().await.map_err(|err| {
-                tracing::warn!(error = %err, "feedback: поле body не читается");
-                AppError::Malformed("поле body не читается".to_owned())
-            })?),
-            "importance" => importance = Some(field.text().await.map_err(|err| {
-                tracing::warn!(error = %err, "feedback: поле importance не читается");
-                AppError::Malformed("поле importance не читается".to_owned())
-            })?),
-            "context" => context = field.text().await.map_err(|err| {
-                tracing::warn!(error = %err, "feedback: поле context не читается");
-                AppError::Malformed("поле context не читается".to_owned())
-            })?,
+            "kind" => raw.kind = Some(text_field(field).await?),
+            "screen" => raw.screen = Some(text_field(field).await?),
+            "title" => raw.title = Some(text_field(field).await?),
+            "body" => raw.body = Some(text_field(field).await?),
+            "importance" => raw.importance = Some(text_field(field).await?),
+            "context" => raw.context = text_field(field).await?,
             "file" => {
+                let part_mime = field.content_type().map(str::to_owned);
                 let bytes = field.bytes().await.map_err(|err| {
-                    tracing::warn!(error = %err, "feedback: файл не прочитан");
+                    tracing::warn!(error = %err, "feedback: файл не прочитан из multipart");
                     AppError::Malformed("файл не прочитан".to_owned())
                 })?;
-                let part_mime = field.content_type().map(|v| v.to_owned());
-                file = Some((bytes.to_vec(), part_mime));
+                raw.file = Some((bytes.to_vec(), part_mime));
             }
-            // Неизвестные поля игнорируем — клиенты шлёт больше, чем читаем.
             _ => {}
         }
     }
+    Ok(raw)
+}
 
-    Ok(RawFields {
-        kind: kind.as_deref().map(|s| Box::leak(s.to_owned().into_boxed_str())),
-        screen: screen.as_deref().map(|s| Box::leak(s.to_owned().into_boxed_str())),
-        title: title.as_deref().map(|s| Box::leak(s.to_owned().into_boxed_str())),
-        body: body.as_deref().map(|s| Box::leak(s.to_owned().into_boxed_str())),
-        importance: importance.as_deref().map(|s| Box::leak(s.to_owned().into_boxed_str())),
-        context: Box::leak(context.into_boxed_str()),
-        file,
+/// Прочитать текстовое поле multipart.
+async fn text_field(
+    field: axum::extract::multipart::Field<'_>,
+) -> Result<String, AppError> {
+    field.text().await.map_err(|err| {
+        tracing::warn!(error = %err, "feedback: текстовое поле не читается");
+        AppError::Malformed("текстовое поле не читается".to_owned())
     })
 }
 
 /// Валидировать поле и вернуть доменные формы.
-fn validate(raw: &RawFields<'_>) -> Result<Validated, AppError> {
-    // Тип заявки (обязательный, §5).
+fn validate(raw: &RawFields) -> Result<Validated, AppError> {
     let kind_raw = raw
         .kind
+        .as_deref()
         .ok_or_else(|| AppError::BadRequest("поле kind обязательно".to_owned()))?;
     let kind = FeedbackKind::parse(kind_raw.trim())
         .ok_or_else(|| AppError::BadRequest("поле kind должно быть bug, ux или feature".to_owned()))?;
 
-    // Экран: 1..=40 символов (§5 CHECK length 1..40).
     let screen = raw
         .screen
+        .as_deref()
         .ok_or_else(|| AppError::BadRequest("поле screen обязательно".to_owned()))?
         .trim()
         .to_owned();
@@ -360,9 +305,9 @@ fn validate(raw: &RawFields<'_>) -> Result<Validated, AppError> {
         ));
     }
 
-    // Заголовок (3..120).
     let title = raw
         .title
+        .as_deref()
         .ok_or_else(|| AppError::BadRequest("поле title обязательно".to_owned()))?
         .trim()
         .to_owned();
@@ -372,37 +317,34 @@ fn validate(raw: &RawFields<'_>) -> Result<Validated, AppError> {
         )));
     }
 
-    // Текст (20..2000).
     let body = raw
         .body
+        .as_deref()
         .ok_or_else(|| AppError::BadRequest("поле body обязательно".to_owned()))?
         .trim()
         .to_owned();
-    if body.chars().count() < MIN_BODY_LEN || body.chars().count() > MAX_BODY_BYTES {
+    if body.chars().count() < MIN_BODY_LEN || body.chars().count() > MAX_BODY_LEN {
         return Err(AppError::BadRequest(format!(
-            "поле body должно быть от {MIN_BODY_LEN} до {MAX_BODY_BYTES} символов"
+            "поле body должно быть от {MIN_BODY_LEN} до {MAX_BODY_LEN} символов"
         )));
     }
 
-    // Важность (опциональна, по умолчанию sometimes).
-    let importance = match raw.importance {
+    let importance = match raw.importance.as_deref() {
         Some(raw_importance) => {
-            let parsed = Importance::parse(raw_importance.trim()).ok_or_else(|| {
+            Importance::parse(raw_importance.trim()).ok_or_else(|| {
                 AppError::BadRequest("поле importance должно быть daily, sometimes или minor".to_owned())
-            })?;
-            parsed
+            })?
         }
         None => Importance::Sometimes,
     };
 
-    // Контекст: строка JSON ≤ 8 КБ (§4).
-    let context_bytes = raw.context.len();
-    if context_bytes > MAX_MAX_BYTES {
+    // Контекст: JSON-объект ≤ 8 КБ (§4: ключ «context», до 8 КБ).
+    if raw.context.len() > MAX_CONTEXT_BYTES {
         return Err(AppError::BadRequest(
             "поле context не должен превышать 8 КБ".to_owned(),
         ));
     }
-    let context: serde_json::Value = serde_json::from_str(raw.context).map_err(|err| {
+    let context: serde_json::Value = serde_json::from_str(&raw.context).map_err(|err| {
         tracing::warn!(error = %err, "feedback: context не разбирается как JSON");
         AppError::BadRequest("поле context должно быть валидным JSON".to_owned())
     })?;
@@ -424,9 +366,7 @@ fn validate(raw: &RawFields<'_>) -> Result<Validated, AppError> {
                 )));
             }
             let (mime, ext) = sniff_image(bytes).ok_or_else(|| {
-                AppError::BadRequest(
-                    "скриншот должен быть jpeg, png или webp".to_owned(),
-                )
+                AppError::BadRequest("скриншот должен быть jpeg, png или webp".to_owned())
             })?;
             Some(ValidatedFile {
                 bytes: bytes.clone(),
@@ -462,17 +402,6 @@ fn sniff_image(bytes: &[u8]) -> Option<(&'static str, &'static str)> {
     None
 }
 
-/// Проверка MIME — использует только сигнатуру, не заголовок клиента (§7).
-fn _assert_valid_mime(mime: &'static str) -> &'static str {
-    match mime {
-        "image/jpeg" | "image/png" | "image/webp" => mime,
-        _ => "image/jpeg",
-    }
-}
-
-/// Четыре состояния БД, когда хранится скриншот (для удаления при каскаде).
-pub(crate) fn _unused() {}
-
 // ---------- tests ----------
 
 #[cfg(test)]
@@ -481,7 +410,10 @@ mod tests {
 
     #[test]
     fn sniff_detects_jpeg_png_webp() {
-        assert_eq!(sniff_image(&[0xFF, 0xD8, 0xFF, 0xE0]), Some(("image/jpeg", "jpg")));
+        assert_eq!(
+            sniff_image(&[0xFF, 0xD8, 0xFF, 0xE0]),
+            Some(("image/jpeg", "jpg"))
+        );
         assert_eq!(
             sniff_image(&[0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]),
             Some(("image/png", "png"))
@@ -494,14 +426,14 @@ mod tests {
     }
 
     #[test]
-    fn validate_rejects_short_title_and_body() {
+    fn validate_rejects_short_body() {
         let raw = RawFields {
-            kind: Some("bug"),
-            screen: Some("matrix"),
-            title: Some("абв"),
-            body: Some("слишком короткий текст"),
+            kind: Some("bug".to_owned()),
+            screen: Some("matrix".to_owned()),
+            title: Some("нормальный заголовок".to_owned()),
+            body: Some("слишком короткий текст".to_owned()),
             importance: None,
-            context: "{}",
+            context: "{}".to_owned(),
             file: None,
         };
         let err = validate(&raw).expect_err("короткий body — отказ");
@@ -511,12 +443,12 @@ mod tests {
     #[test]
     fn validate_rejects_invalid_context_json() {
         let raw = RawFields {
-            kind: Some("ux"),
-            screen: Some("matrix"),
-            title: Some("нормальный заголовок"),
-            body: Some("нормальный текст заявки, достаточный по длине"),
+            kind: Some("ux".to_owned()),
+            screen: Some("matrix".to_owned()),
+            title: Some("нормальный заголовок".to_owned()),
+            body: Some("нормальный текст заявки, достаточный по длине".to_owned()),
             importance: None,
-            context: "not json",
+            context: "not json".to_owned(),
             file: None,
         };
         let err = validate(&raw).expect_err("невалидный context — отказ");
@@ -526,12 +458,12 @@ mod tests {
     #[test]
     fn validate_accepts_minimal_valid_input() {
         let raw = RawFields {
-            kind: Some("feature"),
-            screen: Some("settings"),
-            title: Some("заголовок заявки"),
-            body: Some("текст заявки, достаточно длинный для проверки"),
+            kind: Some("feature".to_owned()),
+            screen: Some("settings".to_owned()),
+            title: Some("заголовок заявки".to_owned()),
+            body: Some("текст заявки, достаточно длинный для проверки".to_owned()),
             importance: None,
-            context: "{\"app_version\": \"0.5.0\"}",
+            context: "{\"app_version\": \"0.5.0\"}".to_owned(),
             file: None,
         };
         let v = validate(&raw).expect("валидный вход проходит");
@@ -541,14 +473,14 @@ mod tests {
 
     #[test]
     fn validate_rejects_oversized_context() {
-        let big = "x".repeat(MAX_MAX_BYTES + 1);
+        let big = "x".repeat(MAX_CONTEXT_BYTES + 1);
         let raw = RawFields {
-            kind: Some("bug"),
-            screen: Some("matrix"),
-            title: Some("нормальный заголовок"),
-            body: Some("нормальный текст, достаточный по длине для прохода"),
+            kind: Some("bug".to_owned()),
+            screen: Some("matrix".to_owned()),
+            title: Some("нормальный заголовок".to_owned()),
+            body: Some("нормальный текст, достаточный по длине для прохода".to_owned()),
             importance: None,
-            context: Box::leak(big.into_boxed_str()),
+            context: big,
             file: None,
         };
         let err = validate(&raw).expect_err("слишком большой context — отказ");
