@@ -8,10 +8,11 @@
 
 import { el, formatDue } from '../../components/dom.js';
 import { renderIcon } from '../../components/icons.js';
+import { attachTaskDrag } from '../../components/drag-overlay.js';
 import { MATRIX_QUADRANTS, groupMatrix, visibleTasks } from './logic.js';
 
 /** Одна мини-карточка задачи в квадранте. */
-function quadItem(task, { onOpen, now }) {
+function quadItem(task, { onOpen, onDragAction, now }) {
   const done = task.status === 'done';
   const priority = String(task.priority);
   const due = formatDue(task.dueAt, now, task.dueHasTime);
@@ -21,16 +22,24 @@ function quadItem(task, { onOpen, now }) {
       ? `q-item-p${priority}`
       : '';
 
-  return el('button', {
+  const button = el('button', {
     className: `q-item${colorClass ? ' ' + colorClass : ''}`,
     attrs: {
       type: 'button',
       'data-task-id': task.id,
       'aria-label': task.title ?? '',
+      // Vertical scroll within a quadrant must not be interrupted by the long-press gesture.
+      'touch-action': 'pan-y',
     },
     on: {
-      click: () => onOpen(task),
+      click: () => {
+        if (drag?.consumeSuppress()) {
+          return;
+        }
+        onOpen(task);
+      },
       keydown: (event) => {
+        if (drag?.isDragging()) return;
         if (event.key === 'Enter' || event.key === ' ') {
           event.preventDefault();
           onOpen(task);
@@ -42,10 +51,12 @@ function quadItem(task, { onOpen, now }) {
       el('span', { className: 'q-due', text: due || 'без срока' }),
     ],
   });
+  const drag = attachTaskDrag(button, task, { onAction: onDragAction, draggingClass: 'q-item-dragging' });
+  return button;
 }
 
 /** Квадрант: заголовок с счётчиком + список мини-карточек. */
-function quad(quadDef, items, { onOpen, now }) {
+function quad(quadDef, items, { onOpen, onDragAction, now }) {
   return el('section', {
     className: 'quad',
     attrs: { 'data-quad': quadDef.id },
@@ -63,7 +74,7 @@ function quad(quadDef, items, { onOpen, now }) {
       el('div', {
         className: 'q-list',
         children: items.length
-          ? items.map((task) => quadItem(task, { onOpen, now }))
+          ? items.map((task) => quadItem(task, { onOpen, onDragAction, now }))
           : [el('div', { className: 'q-empty', text: 'нет задач в категории' })],
       }),
     ],
@@ -76,16 +87,18 @@ function quad(quadDef, items, { onOpen, now }) {
  * @param {object} state состояние экрана (задачи + фильтры).
  * @param {object} options
  * @param {(task: object) => void} options.onOpen открыть карточку задачи.
+ * @param {(task: object, action: object) => void} [options.onDragAction]
+ *   long-press drag: `{ type: 'priority', priority }` | `{ type: 'delete' }` | null (отмена).
  * @param {Date} [options.now] текущее время (для испытаний).
  * @returns {HTMLElement}
  */
-export function matrixView(state, { onOpen, now = new Date() } = {}) {
+export function matrixView(state, { onOpen, onDragAction, now = new Date() } = {}) {
   const groups = groupMatrix(visibleTasks(state));
   return el('div', {
     className: 'matrix',
     attrs: { 'aria-label': 'Матрица Эйзенхауэра' },
     children: MATRIX_QUADRANTS.map((quadDef) =>
-      quad(quadDef, groups[quadDef.id], { onOpen, now }),
+      quad(quadDef, groups[quadDef.id], { onOpen, onDragAction, now }),
     ),
   });
 }
