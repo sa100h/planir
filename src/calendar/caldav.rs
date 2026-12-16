@@ -651,3 +651,107 @@ fn delete_blocking(
         Err(error) => Err(map_http_error(error, "delete")),
     }
 }
+
+// ──────────── ───────────────────────────────────────────────────────────────
+// Тесты discovery (RFC 4791 / RFC 6764)
+// ─────────────────────────────────────────────────────────────────────────────
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn calendar(url: &str, name: Option<&str>) -> DiscoveredCalendar {
+        DiscoveredCalendar {
+            url: Url::parse(url).expect("валидный URL"),
+            name: name.map(str::to_string),
+        }
+    }
+
+    #[test]
+    fn filter_drops_служебные_коллекции_и_корневой_calendars() {
+        let home = Url::parse("https://p158-caldav.icloud.com/dsid/calendars/").unwrap();
+        let list = vec![
+            calendar("https://p158-caldav.icloud.com/dsid/calendars/inbox/", Some("inbox")),
+            calendar("https://p158-caldav.icloud.com/dsid/calendars/notification/", Some("Notification")),
+            calendar("https://p158-caldav.icloud.com/dsid/calendars/outbox/", Some("Outbox")),
+            calendar("https://p158-caldav.icloud.com/dsid/calendars/", Some("calendars")),
+            calendar("https://p158-caldav.icloud.com/dsid/calendars/home/a1b2/", Some("Work")),
+            calendar("https://p158-caldav.icloud.com/dsid/calendars/home/c3d4/", Some("Планир")),
+        ];
+        let kept = filter_calendars(list, &home);
+        let names: Vec<&str> = kept.iter().filter_map(|c| c.name.as_deref()).collect();
+        assert_eq!(names, vec!["Work", "Планир"]);
+        assert!(kept.iter().all(|c| !IGNORED_SEGMENTS
+            .iter()
+            .any(|s| c.url.path().contains(&format!("/{s}/")))));
+    }
+
+    #[test]
+    fn choose_prefers_named_calendar_then_first() {
+        let list = vec![
+            calendar("https://h/d/calendars/aaa/", Some("Work")),
+            calendar("https://h/d/calendars/bbb/", Some("Планир")),
+            calendar("https://h/d/calendars/ccc/", Some("Tasks")),
+        ];
+        assert_eq!(choose_calendar(&list).unwrap().name.as_deref(), Some("Планир"));
+
+        let list = vec![
+            calendar("https://h/d/calendars/aaa/", Some("Tasks")),
+            calendar("https://h/d/calendars/bbb/", Some("Планир")),
+        ];
+        assert_eq!(choose_calendar(&list).unwrap().name.as_deref(), Some("Tasks"));
+
+        let list = vec![calendar("https://h/d/calendars/ccc/", Some("Work"))];
+        assert_eq!(choose_calendar(&list).unwrap().name.as_deref(), Some("Work"));
+
+        let list: Vec<DiscoveredCalendar> = vec![];
+        assert!(choose_calendar(&list).is_none());
+    }
+
+    #[test]
+    fn parse_home_listing_reads_absolute_hrefs() {
+        let home = Url::parse("https://p158-caldav.icloud.com/dsid/calendars/").unwrap();
+        let body = r#"<?xml version="1.0" ?>
+<D:multistatus xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:caldav">
+  <D:response>
+    <D:href>/dsid/calendars/inbox/</D:href>
+    <D:propstat><D:prop><D:displayname>inbox</D:displayname><D:resourcetype><C:calendar/></D:resourcetype></D:prop>
+    <D:status>HTTP/1.1 200 OK</D:status></D:propstat>
+  </D:response>
+  <D:response>
+    <D:href>/dsid/calendars/abc-123/</D:href>
+    <D:propstat><D:prop><D:displayname>Планир</D:displayname><D:resourcetype><C:calendar/></D:resourcetype></D:prop>
+    <D:status>HTTP/1.1 200 OK</D:status></D:propstat>
+  </D:response>
+  <D:response>
+    <D:href>/dsid/calendars/def-456/</D:href>
+    <D:propstat><D:prop><D:displayname>NotACalendar</D:displayname><D:resourcetype><D:collection/></D:resourcetype></D:prop>
+    <D:status>HTTP/1.1 200 OK</D:status></D:propstat>
+  </D:response>
+</D:multistatus>"#;
+        let calendars = parse_home_listing(body, &home).expect("список календарей");
+        assert_eq!(calendars.len(), 2);
+        assert_eq!(
+            calendars[0].url.to_string(),
+            "https://p158-caldav.icloud.com/dsid/calendars/inbox/"
+        );
+        assert_eq!(calendars[1].url.to_string(), "https://p158-caldav.icloud.com/dsid/calendars/abc-123/");
+        assert_eq!(calendars[1].name.as_deref(), Some("Планир"));
+    }
+
+    #[test]
+    fn parse_href_from_prop_resolves_absolute_and_relative() {
+        let base = Url::parse("https://caldav.icloud.com").unwrap();
+        let relative = r#"<D:multistatus xmlns:D="DAV:"><D:response><D:href>/</D:href>
+<D:propstat><D:prop><D:current-user-principal><D:href>/principals/user123/</D:href></D:current-user-principal></D:prop>
+<D:status>HTTP/1.1 200 OK</D:status></D:propstat></D:response></D:multistatus>"#;
+        let principal = parse_href_from_prop(relative, "current-user-principal", &base).unwrap();
+        assert_eq!(principal.to_string(), "https://caldav.icloud.com/principals/user123/");
+
+        let absolute = r#"<D:multistatus xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:caldav"><D:response><D:href>/principals/user123/</D:href>
+<D:propstat><D:prop><C:calendar-home-set><D:href>https://p158-caldav.icloud.com/dsid/calendars/</D:href></C:calendar-home-set></D:prop>
+<D:status>HTTP/1.1 200 OK</D:status></D:propstat></D:response></D:multistatus>"#;
+        let principal = Url::parse("https://caldav.icloud.com/principals/user123/").unwrap();
+        let home = parse_href_from_prop(absolute, "calendar-home-set", &principal).unwrap();
+        assert_eq!(home.to_string(), "https://p158-caldav.icloud.com/dsid/calendars/");
+    }
+}
