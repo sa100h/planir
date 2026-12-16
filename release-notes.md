@@ -1,41 +1,33 @@
-# Планир 0.4.7 — long-press перетаскивание по зонам + E2E smoke в браузере
+# Планир 0.4.8 — запрет масштабирования Mini App
 
-0.4.7 — перетаскивание задачи по зонам матрицы (long-press) и E2E smoke в реальном
-браузере. Карточка (список и матрица) при длительном нажатии (350 мс без движения
-> 12 px) поднимается: оверлей с призрачной копией следит за пальцем, зоны P0–P3 +
-«Удалить» подсвечиваются по координатам pointer-события (вкл. touch через capture),
-отпускание над зоной — смена приоритета, над «Удалить» — удаление с подтверждением
-(confirmAction). Свайпы 0.4.3/0.4.4 без регресса (таймер отменяется при движении > 12 px).
+0.4.8 — запрет масштабирования страницы Mini App: зум пальцами и двойным тапом отключены,
+заодно устранены «прыжки» и горизонтальная перегрузка макета на узких экранах.
 
-## Что вошло (`v0.4.6..HEAD`)
+## Что вошло (`v0.4.7..HEAD`)
 
-- **`web/src/components/drag-overlay.js`** (новый): long-press 350ms, отмена по движению
-  > 12px, оверлей с 4 зонами P0–P3 + «Удалить», ghost-копия с заголовком, вибрация
-  10ms при захвате, `isDragging`/`wasDrag`/`consumeSuppress`/`cancel`.
-- **`web/src/components/task-item.js`**: `attachTaskDrag` (long-press), опциональный `onDragAction`.
-- **`web/src/screens/backlog/index.js`**: `onDragAction` → `setTaskPriority(...)` (число) /
-  `removeTask` с confirmAction для `delete`; отмена — no-op.
-- **`web/src/screens/backlog/matrix-view.js`**: тот же overlay для `q-item` в матрице
-  (`touch-action: pan-y` для скролла).
-- **`web/src/styles.css`**: стили оверлея/зон/ghost.
-- **`web/test/drag-overlay.test.js`** (новый): 10 сценариев + тест на ненулевой rect
-  (TDZ-фикс: setGhostPosition/setZone объявлены до первого использования).
-- **Web E2E smoke** (`web/e2e/smoke.mjs`, 225 строк): headless Chromium, 7 проверок
-  (открытие/клики видов/меню+тема/редактирование/создание+регресс 0.4.3/0.4.4, нулевые
-  console.error/pageerror), скрипт `npm run test:e2e`, шаг E2E в CI-джобе `web`.
-- **`docs/v0.4.5-drag-tz.md`**, **`docs/tasks/0.4.5.md`**, **`docs/tasks/web-e2e-smoke.md`**: ТЗ,
-  приёмка и отчёт (merge bd36c82).
+- **`web/index.html`** — `<meta name="viewport">`: добавлены `maximum-scale=1, minimum-scale=1,
+  user-scalable=no` (остались `width=device-width, initial-scale=1, viewport-fit=cover`).
+- **`web/src/styles.css`** — новый блок «Запрет масштабирования и «прыжков»»:
+  `html, body { width: 100%; max-width: 100vw; overflow-x: hidden; }` + `@supports (overflow: clip)`
+  с `overflow-x: clip`; `touch-action: manipulation` у корневых интерактивных элементов
+  (`button, a, [role="button"], .task-item, .q-item, .cal-day, .cal-nav, .chip-ico, .sq-btn, .v-btn,
+  .gantt-bar, .drag-zone, .pop-row, .cancel-btn, .icon-search-btn, .sheet-tag, .sheet-segment,
+  .seg-3-btn`) — inline `touch-action: pan-y` у карточек и `none` у записи остаются приоритетными;
+  `max-width: 100%` у `main, .shell, .shell-body, .matrix, .cal, .gantt-body, .task-list, .q-list, .sheet`;
+  `overflow-wrap: anywhere` у заголовков/описаний/чипов/мета-строк.
+- **`web/test/viewport.test.js`** (новый): статический тест (node --test) — meta-viewport,
+  overflow-x, touch-action-правило, отсутствие жёстких px-ширин, fallback `@supports (overflow: clip)`.
+- **`web/e2e/smoke.mjs`** — check 8 (no zoom / no horizontal overflow): meta-viewport вживую,
+  `touch-action: manipulation` у button, `scrollWidth <= clientWidth + 1`.
+- **`docs/tasks/0.4.8-mini-app-no-zoom.md`** — отчёт приёмки.
 
 ## Проверка
 
-- `web`: `npm test` — **318/318 pass**; `npm run build` — exit 0 (175 модулей, bundle
-  146.79 kB / gzip 43.86 kB); `npm run test:e2e` — **7/7** в headless Chromium.
-- `cargo fmt --check` — ok.
-- `main` `b320ed1`: CI run #49747410979 — success (все 8 джобов: audit, deny, web, fmt,
-  clippy, test, build-release, stand); Security run #49747411074 — success.
-- Контрасты/test-численность long-press — см. `docs/tasks/0.4.5.md` (318/318, 7/7, CI green).
+- Локально: `npm test` — **323/323** (318 + 5 viewport); `npm run build` — ✓ 118 ms;
+  `npm run test:e2e` — **8/8** проверок (включая check 8).
+- CI @ fb23e9d: 8/8 job — **success** (`CI` 49760528133), Security — success (49760528241).
 
-## Раскатка
+## Ограничения
 
-Образ публикуется по тегу в `ghcr.io/sa100h/planir` (`release.yml`), прод обновляется
-`podman auto-update`. Откат — тег `v0.4.6`.
+- Настоящая iOS-клавиатура и реальные Telegram-iOS/Android не проверялись (нет устройств);
+  на iOS `user-scalable=no` может игнорироваться — зум блокируется и meta, и `touch-action`.
