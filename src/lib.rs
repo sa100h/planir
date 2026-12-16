@@ -20,6 +20,7 @@ pub mod calendar;
 pub mod categories;
 pub mod crypto;
 pub mod db;
+pub mod feedback;
 pub mod http;
 pub mod jobs;
 pub mod privacy;

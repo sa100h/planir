@@ -46,11 +46,18 @@ pub enum Scope {
     Api,
     /// Изменяющие операции над задачами: 60 запросов / 1 мин.
     TasksWrite,
+    /// Заявки обратной связи (0.5.0-1, §6.1 ТЗ): 10 заявок / сутки.
+    Feedback,
 }
 
 impl Scope {
     /// Все области — для испытаний и документации.
-    pub const ALL: [Self; 3] = [Self::Voice, Self::Api, Self::TasksWrite];
+    pub const ALL: [Self; 4] = [
+        Self::Voice,
+        Self::Api,
+        Self::TasksWrite,
+        Self::Feedback,
+    ];
 
     /// Имя области в ключе и в логах.
     pub fn as_str(self) -> &'static str {
@@ -58,6 +65,7 @@ impl Scope {
             Self::Voice => "voice",
             Self::Api => "api",
             Self::TasksWrite => "tasks-write",
+            Self::Feedback => "feedback",
         }
     }
 
@@ -75,6 +83,10 @@ impl Scope {
             Self::TasksWrite => Quota {
                 limit: 60,
                 window: Duration::from_secs(60),
+            },
+            Self::Feedback => Quota {
+                limit: 10,
+                window: Duration::from_secs(86_400),
             },
         }
     }
@@ -261,6 +273,8 @@ mod tests {
         assert_eq!(Scope::Api.quota().window, Duration::from_secs(300));
         assert_eq!(Scope::TasksWrite.quota().limit, 60);
         assert_eq!(Scope::TasksWrite.quota().window, Duration::from_secs(60));
+        assert_eq!(Scope::Feedback.quota().limit, 10);
+        assert_eq!(Scope::Feedback.quota().window, Duration::from_secs(86_400));
     }
 
     #[test]
@@ -268,6 +282,7 @@ mod tests {
         assert_eq!(Scope::Voice.key("uid:42"), "rl:uid:42:voice");
         assert_eq!(Scope::Api.key("anon:10.0.0.1"), "rl:anon:10.0.0.1:api");
         assert_eq!(Scope::TasksWrite.key("uid:1"), "rl:uid:1:tasks-write");
+        assert_eq!(Scope::Feedback.key("uid:1"), "rl:uid:1:feedback");
     }
 
     #[test]
