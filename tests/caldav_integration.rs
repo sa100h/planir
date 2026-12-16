@@ -68,13 +68,73 @@ fn stand_params() -> ConnectionParams {
     )
 }
 
+/// Адрес коллекции `base_url/<folder>/` — как его строит провайдер.
+fn collection_url(params: &ConnectionParams) -> String {
+    let base = params.base_url.trim().trim_end_matches('/');
+    let folder = params.folder.trim().trim_matches('/');
+    if folder.is_empty() {
+        format!("{base}/")
+    } else {
+        format!("{base}/{folder}/")
+    }
+}
+
+/// Заголовок Basic-аутентификации (тот же, что у провайдера).
+fn stand_auth_header(params: &ConnectionParams) -> Option<String> {
+    let user = params.username.as_deref()?;
+    let secret = params.secret.as_deref()?;
+    use base64::Engine as _;
+    let token = base64::engine::general_purpose::STANDARD.encode(format!("{user}:{secret}"));
+    Some(format!("Basic {token}"))
+}
+
+/// Канарейка: после `connect` коллекция настроенного folder обязана реально
+/// существовать (PROPFIND 207). Ловит регресс, при котором discovery «уводит»
+/// операции в чужую коллекцию аккаунта вместо MKCALENDAR на прямом URL.
+fn assert_collection_exists(params: &ConnectionParams) {
+    let url = collection_url(params);
+    let agent = ureq::AgentBuilder::new()
+        .timeout(Duration::from_secs(5))
+        .build();
+    let mut request = agent.request("PROPFIND", &url).set("Depth", "0");
+    if let Some(auth) = stand_auth_header(params) {
+        request = request.set("Authorization", &auth);
+    }
+    let body = r#"<?xml version="1.0" encoding="utf-8"?><D:propfind xmlns:D="DAV:"><D:prop><D:resourcetype/></D:prop></D:propfind>"#;
+    match request.send_string(body) {
+        Ok(response) => assert_eq!(
+            response.status(),
+            207,
+            "коллекция {url} обязана существовать после connect (MKCALENDAR)"
+        ),
+        Err(error) => panic!("канарейка PROPFIND {url}: {error}"),
+    }
+}
+
+/// Удалить коллекцию испытания, чтобы в `caldav-data` не копились «магниты»
+/// для discovery следующих прогонов.
+fn cleanup_collection(params: &ConnectionParams) {
+    let url = collection_url(params);
+    let agent = ureq::AgentBuilder::new()
+        .timeout(Duration::from_secs(5))
+        .build();
+    let mut request = agent.request("DELETE", &url);
+    if let Some(auth) = stand_auth_header(params) {
+        request = request.set("Authorization", &auth);
+    }
+    let _ = request.call();
+}
+
 /// Проверка, что стенд жив: `connect` не должен упасть на транспорте.
 /// `None` — стенда нет, сценарий пропускается с напечатанной причиной.
 async fn stand_or_skip() -> Option<(CalDavProvider, ConnectionParams)> {
     let provider = CalDavProvider::with_timeout(Duration::from_secs(5));
     let params = stand_params();
     match provider.connect(&params).await {
-        Ok(()) => Some((provider, params)),
+        Ok(()) => {
+            assert_collection_exists(&params);
+            Some((provider, params))
+        }
         Err(ProviderError::Transport(reason)) => {
             eprintln!(
                 "[пропуск] CalDAV-стенд недоступен по {}: {reason}. Поднять: \
@@ -195,6 +255,7 @@ async fn live_create_list_update_conflict_delete() {
             panic!("ожидалось NotFound при удалении отсутствующего события, получено: {other:?}")
         }
     }
+    cleanup_collection(&params);
 }
 
 #[tokio::test]
@@ -227,6 +288,7 @@ async fn live_reads_missing_event_as_none() {
         .await
         .expect("чтение отсутствующего события");
     assert!(missing.is_none(), "отсутствующее событие читается как None");
+    cleanup_collection(&params);
 }
 
 #[test]
