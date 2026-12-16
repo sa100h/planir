@@ -124,6 +124,81 @@ body.compact .view-seg {
   box-sizing: border-box;
 }
 
+/* ── Запрет масштабирования и «прыжков» (0.4.6) ──────────────────────────────
+ * viewport-мета в index.html (user-scalable=no, maximum/minimum-scale=1) уже
+ * запретил зум на уровне браузера; здесь — точечное усиление:
+ *  - html/body не расползаются вбок (overflow-x: clip при поддержке — без
+ *    превращения body в контекст прокрутки, sticky-док остаётся рабочим);
+ *  - touch-action: manipulation — убран тап-зум и задержка 300 мс у корневых
+ *    интерактивных элементов; скролл и свайпы не ломаются (inline pan-y у
+ *    .task-item/.q-item важнее, sq-add держит none — обе стороны приоритетнее). */
+html,
+body {
+  width: 100%;
+  max-width: 100vw;
+  overflow-x: hidden;
+}
+
+@supports (overflow: clip) {
+  html,
+  body {
+    overflow-x: clip;
+  }
+}
+
+button,
+a,
+[role="button"],
+.task-item,
+.q-item,
+.cal-day,
+.cal-nav,
+.chip-ico,
+.sq-btn,
+.v-btn,
+.gantt-bar,
+.drag-zone,
+.pop-row,
+.cancel-btn,
+.icon-search-btn,
+.sheet-tag,
+.sheet-segment,
+.seg-3-btn {
+  touch-action: manipulation;
+}
+
+main,
+.shell,
+.shell-body,
+.matrix,
+.cal,
+.gantt-body,
+.task-list,
+.q-list,
+.sheet {
+  max-width: 100%;
+}
+
+/* Длинные строки не расползают вьюпорт: перенос по любому символу. */
+.task-title,
+.q-title,
+.card-title,
+.card-subtitle,
+.card-description,
+.field-value,
+.chip,
+.task-due,
+.q-due,
+.state-hint,
+.state-code,
+.cal-day-title,
+.no-date-h,
+.sheet-menu-task-title,
+.task-item-row,
+.task-meta {
+  overflow-wrap: anywhere;
+}
+
 body {
   margin: 0;
   padding: 12px;
