@@ -520,6 +520,17 @@ fn discover_calendar_url(
     Ok(url)
 }
 
+/// Явный нестандартный folder: пользователь задал календарь, отличный от
+/// `DEFAULT_FOLDER` (`/tasks`). Для него при 404 сначала пробуем MKCALENDAR
+/// (классический Radicale), а не discovery.
+fn is_explicit_folder(params: &ConnectionParams) -> bool {
+    let folder = params.folder.trim().trim_matches('/');
+    let default = crate::calendar::store::DEFAULT_FOLDER
+        .trim()
+        .trim_matches('/');
+    !folder.is_empty() && folder != default
+}
+
 /// Адрес коллекции для сетевых операций: сначала проверяем прямой путь
 /// (обратная совместимость с Radicale и явными folder), при `404` —
 /// discovery; если discovery не сработал, возвращаем прямой URL и пусть
@@ -534,10 +545,21 @@ fn resolve_collection(timeout: Duration, params: &ConnectionParams) -> Result<Ur
     match send(request, auth.as_deref(), PROPFIND_EXISTS) {
         Ok(_) => Ok(direct),
         Err(e) => match *e {
-            ureq::Error::Status(404, _) => match discover_calendar_url(&agent, params) {
-                Ok(url) => Ok(url),
-                Err(_) => Ok(direct),
-            },
+            ureq::Error::Status(404, _) => {
+                // Явный (не стандартный `/tasks`) folder: сначала классический
+                // MKCALENDAR — иначе discovery уведёт операции в чужую
+                // коллекцию аккаунта (регресс обратной совместимости с Radicale).
+                // Discovery — только если MKCALENDAR не сработал (iCloud).
+                if is_explicit_folder(params)
+                    && create_calendar(&agent, &direct, auth.as_deref()).is_ok()
+                {
+                    return Ok(direct);
+                }
+                match discover_calendar_url(&agent, params) {
+                    Ok(url) => Ok(url),
+                    Err(_) => Ok(direct),
+                }
+            }
             other => Err(map_http_error(other, "resolve")),
         },
     }
@@ -551,12 +573,21 @@ fn connect_blocking(timeout: Duration, params: &ConnectionParams) -> Result<(), 
     match send(request, auth.as_deref(), PROPFIND_EXISTS) {
         Ok(_) => Ok(()),
         Err(error) => match *error {
-            ureq::Error::Status(404, _) => match discover_calendar_url(&agent, params) {
-                // iCloud: прямой путь 404, но discovery нашёл коллекцию.
-                Ok(_) => Ok(()),
-                // Обычный сервер: классическое MKCALENDAR на прямом URL.
-                Err(_) => create_calendar(&agent, &url, auth.as_deref()),
-            },
+            ureq::Error::Status(404, _) => {
+                // Явный (не `/tasks`) folder: сначала MKCALENDAR на прямом URL —
+                // обратная совместимость с Radicale (см. `resolve_collection`).
+                if is_explicit_folder(params)
+                    && create_calendar(&agent, &url, auth.as_deref()).is_ok()
+                {
+                    return Ok(());
+                }
+                match discover_calendar_url(&agent, params) {
+                    // iCloud: прямой путь 404, но discovery нашёл коллекцию.
+                    Ok(_) => Ok(()),
+                    // Обычный сервер: классическое MKCALENDAR на прямом URL.
+                    Err(_) => create_calendar(&agent, &url, auth.as_deref()),
+                }
+            }
             other => Err(map_http_error(other, "connect")),
         },
     }
