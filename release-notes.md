@@ -1,33 +1,29 @@
-# Планир 0.4.8 — запрет масштабирования Mini App
+# Планир 0.4.9 — бот: без дублей меню и кнопок после выполнения задачи
 
-0.4.8 — запрет масштабирования страницы Mini App: зум пальцами и двойным тапом отключены,
-заодно устранены «прыжки» и горизонтальная перегрузка макета на узких экранах.
+0.4.9 — бот не дублирует задачу из Mini App и больше не показывает кнопки над закрытой задачей:
+задача закрыта в Mini App (done/canceled), а сообщение бота скрыло все inline-кнопки
+(ранее кнопка «🗑 Удалить» зависала над закрытой задачей).
 
-## Что вошло (`v0.4.7..HEAD`)
+## Что вошло (`v0.4.8..HEAD`)
 
-- **`web/index.html`** — `<meta name="viewport">`: добавлены `maximum-scale=1, minimum-scale=1,
-  user-scalable=no` (остались `width=device-width, initial-scale=1, viewport-fit=cover`).
-- **`web/src/styles.css`** — новый блок «Запрет масштабирования и «прыжков»»:
-  `html, body { width: 100%; max-width: 100vw; overflow-x: hidden; }` + `@supports (overflow: clip)`
-  с `overflow-x: clip`; `touch-action: manipulation` у корневых интерактивных элементов
-  (`button, a, [role="button"], .task-item, .q-item, .cal-day, .cal-nav, .chip-ico, .sq-btn, .v-btn,
-  .gantt-bar, .drag-zone, .pop-row, .cancel-btn, .icon-search-btn, .sheet-tag, .sheet-segment,
-  .seg-3-btn`) — inline `touch-action: pan-y` у карточек и `none` у записи остаются приоритетными;
-  `max-width: 100%` у `main, .shell, .shell-body, .matrix, .cal, .gantt-body, .task-list, .q-list, .sheet`;
-  `overflow-wrap: anywhere` у заголовков/описаний/чипов/мета-строк.
-- **`web/test/viewport.test.js`** (новый): статический тест (node --test) — meta-viewport,
-  overflow-x, touch-action-правило, отсутствие жёстких px-ширин, fallback `@supports (overflow: clip)`.
-- **`web/e2e/smoke.mjs`** — check 8 (no zoom / no horizontal overflow): meta-viewport вживую,
-  `touch-action: manipulation` у button, `scrollWidth <= clientWidth + 1`.
-- **`docs/tasks/0.4.8-mini-app-no-zoom.md`** — отчёт приёмки.
+- **`src/bot/handlers/tasks/render.rs`** — закрытая задача (`status.next() == None`, done/canceled)
+  рендерится **без кнопок вообще** (filter по `status.next().is_some()`); открытые — как раньше
+  (детали + следующий статус + удаление). Подпись внизу обновлена.
+- **`src/bot/handlers/tasks/mod.rs`** — тесты:
+  `closed_task_keyboard_offers_no_buttons` (done и canceled → `inline_keyboard` пуст)
+  + усиленный `keyboard_offers_next_status_only_where_it_exists` (ряды только для открытых задач).
+- **`docs/tasks/0.4.7-bot-no-duplicates.md`** — отчёт приёмки (Диагностика: дубль-сообщения
+  не существует — HTTP-путь (`POST /api/v1/tasks`) не шлёт ничего в бота; проблема была в
+  stale-рендере клавиатуры, закрыта filter-ом по статусу).
 
 ## Проверка
 
-- Локально: `npm test` — **323/323** (318 + 5 viewport); `npm run build` — ✓ 118 ms;
-  `npm run test:e2e` — **8/8** проверок (включая check 8).
-- CI @ fb23e9d: 8/8 job — **success** (`CI` 49760528133), Security — success (49760528241).
+- Локально: `cargo fmt --check` — ✓; `cargo test --workspace` — ✓ все сьюты (250 lib + integration, 0 failed).
+- CI @ 761d22e (parent t_033ca902): CI — success (49855058567), Security — success (49855058118).
+- CI на коммите релиза — ниже после пуша.
 
 ## Ограничения
 
-- Настоящая iOS-клавиатура и реальные Telegram-iOS/Android не проверялись (нет устройств);
-  на iOS `user-scalable=no` может игнорироваться — зум блокируется и meta, и `touch-action`.
+- Авто-правка старых сообщений бота при смене статуса в Mini App (`editMessageText` при закрытии)
+  не реализована: нужны хранение message_id + HTTP→bot hook — вынесено в отдельную карту.
+- Отчёт не запускал живой Telegram (нет токена); гейты — unit-тесты рендера + cargo test.
