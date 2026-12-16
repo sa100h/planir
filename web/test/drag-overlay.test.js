@@ -335,7 +335,10 @@ test('long-press: выбор зоны по координатам pointermove (�
   dispatch(item, 'pointerdown', { clientX: 20, clientY: 20, pointerType: 'touch' });
   await wait(400);
 
-  const zoneP2 = walk(doc.body)
+  const overlay = findByClass(doc.body, 'drag-overlay');
+  const zoneP2 = overlay.childNodes
+    .find((n) => n.className === 'drag-zones')
+    .childNodes
     .find((n) => n.className.includes('drag-zone-p2'));
   zoneP2.getBoundingClientRect = () => ({ left: 100, top: 200, right: 200, bottom: 280, width: 100, height: 80 });
 
