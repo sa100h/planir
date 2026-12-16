@@ -329,3 +329,19 @@ test('long-press: ненулевой rect → ghost получает transform �
   assert.ok(ghost, 'ghost есть');
   assert.match(ghost.style.transform ?? '', /translate\(60px, 40px\)/, 'ghost позиционирован по rect');
 });
+
+test('long-press: выбор зоны по координатам pointermove (тач с implicit capture)', async () => {
+  const s = setup(); const { doc, item } = s;
+  dispatch(item, 'pointerdown', { clientX: 20, clientY: 20, pointerType: 'touch' });
+  await wait(400);
+
+  const zoneP2 = walk(doc.body)
+    .find((n) => n.className.includes('drag-zone-p2'));
+  zoneP2.getBoundingClientRect = () => ({ left: 100, top: 200, right: 200, bottom: 280, width: 100, height: 80 });
+
+  doc.dispatch('pointermove', { clientX: 150, clientY: 240 });
+  assert.ok(zoneP2.classList.contains('drag-zone-active'), 'зона P2 активирована по координатам');
+
+  doc.dispatch('pointerup', { clientX: 150, clientY: 240 });
+  assert.deepEqual(s.action, { type: 'priority', priority: 2 });
+});
