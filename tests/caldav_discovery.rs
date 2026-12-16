@@ -12,11 +12,11 @@
 //!
 //! Секреты в тестах — только фиктивные заглушки.
 
+use axum::Router;
 use axum::extract::{Path, Request, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::routing::any;
-use axum::Router;
 use plannir::calendar::caldav::CalDavProvider;
 use plannir::calendar::provider::{CalendarProvider, ConnectionParams, RemoteEvent};
 use std::sync::{Arc, Mutex};
@@ -57,7 +57,11 @@ fn base_app(state: BaseState) -> Router {
 
 async fn base_root(State(state): State<BaseState>, request: Request) -> Response {
     let method = request.method().as_str().to_string();
-    state.requests.lock().unwrap().push((method.clone(), "/".to_string()));
+    state
+        .requests
+        .lock()
+        .unwrap()
+        .push((method.clone(), "/".to_string()));
     if method != "PROPFIND" {
         return StatusCode::NOT_FOUND.into_response();
     }
@@ -71,7 +75,12 @@ async fn base_root(State(state): State<BaseState>, request: Request) -> Response
     </D:propstat>
   </D:response>
 </D:multistatus>"#;
-    (StatusCode::OK, [("Content-Type", "application/xml")], body.to_string()).into_response()
+    (
+        StatusCode::OK,
+        [("Content-Type", "application/xml")],
+        body.to_string(),
+    )
+        .into_response()
 }
 
 async fn base_principal(State(state): State<BaseState>, request: Request) -> Response {
@@ -142,7 +151,12 @@ async fn home_root(State(state): State<HomeState>, request: Request) -> Response
     <D:status>HTTP/1.1 200 OK</D:status></D:propstat>
   </D:response>
 </D:multistatus>"#;
-    (StatusCode::OK, [("Content-Type", "application/xml")], body.to_string()).into_response()
+    (
+        StatusCode::OK,
+        [("Content-Type", "application/xml")],
+        body.to_string(),
+    )
+        .into_response()
 }
 
 async fn home_collection(
@@ -166,7 +180,12 @@ async fn home_collection(
     <D:status>HTTP/1.1 200 OK</D:status></D:propstat>
   </D:response>
 </D:multistatus>"#;
-            (StatusCode::OK, [("Content-Type", "application/xml")], body.to_string()).into_response()
+            (
+                StatusCode::OK,
+                [("Content-Type", "application/xml")],
+                body.to_string(),
+            )
+                .into_response()
         }
         "REPORT" => {
             let events = state.events.lock().unwrap().clone();
@@ -193,14 +212,15 @@ async fn home_event(
 ) -> Response {
     let uid = event.trim_end_matches(".ics").to_string();
     let method = request.method().as_str().to_string();
-    state
-        .requests
-        .lock()
-        .unwrap()
-        .push((method.clone(), format!("/{dsid}/calendars/{uuid}/{uid}.ics")));
+    state.requests.lock().unwrap().push((
+        method.clone(),
+        format!("/{dsid}/calendars/{uuid}/{uid}.ics"),
+    ));
     match method.as_str() {
         "PUT" => {
-            let bytes = axum::body::to_bytes(request.into_body(), 64 * 1024).await.unwrap();
+            let bytes = axum::body::to_bytes(request.into_body(), 64 * 1024)
+                .await
+                .unwrap();
             let ics = String::from_utf8_lossy(&bytes).to_string();
             let etag = "\"etag-1\"".to_string();
             {
@@ -210,7 +230,10 @@ async fn home_event(
             }
             (
                 StatusCode::CREATED,
-                [("ETag", etag), ("Content-Type", "text/calendar".to_string())],
+                [
+                    ("ETag", etag),
+                    ("Content-Type", "text/calendar".to_string()),
+                ],
                 "",
             )
                 .into_response()
@@ -222,7 +245,10 @@ async fn home_event(
             };
             (
                 StatusCode::OK,
-                [("ETag", etag.clone()), ("Content-Type", "text/calendar".to_string())],
+                [
+                    ("ETag", etag.clone()),
+                    ("Content-Type", "text/calendar".to_string()),
+                ],
                 ics.clone(),
             )
                 .into_response()
@@ -283,14 +309,22 @@ async fn spawn_classic_folder(_folder: &'static str) -> (String, ReqLog) {
         request: Request,
     ) -> Response {
         let method = request.method().as_str().to_string();
-        requests.lock().unwrap().push((method.clone(), format!("/{folder}/")));
+        requests
+            .lock()
+            .unwrap()
+            .push((method.clone(), format!("/{folder}/")));
         match method.as_str() {
             "PROPFIND" => {
                 let body = r#"<?xml version="1.0" encoding="utf-8" ?>
 <D:multistatus xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:caldav">
   <D:response><D:href>/tasks/</D:href><D:propstat><D:prop><D:resourcetype><D:collection/></D:resourcetype></D:prop><D:status>HTTP/1.1 200 OK</D:status></D:propstat></D:response>
 </D:multistatus>"#;
-                (StatusCode::OK, [("Content-Type", "application/xml")], body.to_string()).into_response()
+                (
+                    StatusCode::OK,
+                    [("Content-Type", "application/xml")],
+                    body.to_string(),
+                )
+                    .into_response()
             }
             _ => StatusCode::NOT_FOUND.into_response(),
         }
@@ -303,10 +337,15 @@ async fn spawn_classic_folder(_folder: &'static str) -> (String, ReqLog) {
     ) -> Response {
         let method = request.method().as_str().to_string();
         let uid = event.trim_end_matches(".ics").to_string();
-        requests.lock().unwrap().push((method.clone(), format!("/{folder}/{uid}.ics")));
+        requests
+            .lock()
+            .unwrap()
+            .push((method.clone(), format!("/{folder}/{uid}.ics")));
         match method.as_str() {
             "PUT" => {
-                let bytes = axum::body::to_bytes(request.into_body(), 64 * 1024).await.unwrap();
+                let bytes = axum::body::to_bytes(request.into_body(), 64 * 1024)
+                    .await
+                    .unwrap();
                 let ics = String::from_utf8_lossy(&bytes).to_string();
                 let etag = "\"classic-etag\"".to_string();
                 {
@@ -361,18 +400,19 @@ async fn discovery_chain_selects_preferred_calendar_and_stays_on_home_host() {
     let (home_url, home_requests, home_state) = spawn_home().await;
     let (base_url, base_requests) = spawn_base(home_url.clone()).await;
 
-    let params = ConnectionParams::new(base_url.clone(), "");
+    let params = ConnectionParams::new(base_url.clone(), "/tasks");
     let provider = CalDavProvider::with_timeout(Duration::from_secs(5));
 
-    provider.connect(&params).await.expect("connect через discovery");
+    provider
+        .connect(&params)
+        .await
+        .expect("connect через discovery");
 
     let event = RemoteEvent {
         uid: "mock-1".to_string(),
         etag: None,
         ics: mock_ics("mock-1"),
     };
-    eprintln!("BASE={}", base_url);
-    eprintln!("HOME={}", home_url);
     let etag = provider.put(&params, &event).await.expect("put");
     assert_eq!(etag, "\"etag-1\"");
 
@@ -389,7 +429,10 @@ async fn discovery_chain_selects_preferred_calendar_and_stays_on_home_host() {
         .expect("событие должно быть на сервере");
     assert_eq!(fetched.uid, "mock-1");
 
-    provider.delete(&params, "mock-1", None).await.expect("delete");
+    provider
+        .delete(&params, "mock-1", None)
+        .await
+        .expect("delete");
 
     // Классика: все событийные запросы ушли на home-хост (партиция iCloud),
     // base только обслужил discovery (PROPFIND) и не увидел данных.
