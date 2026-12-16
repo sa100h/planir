@@ -246,7 +246,7 @@ pub fn uid_from_ics(ics: &str) -> Option<String> {
 
 /// Разбор `multistatus` от `PROPFIND`: события с `ETag`.
 fn parse_multistatus(body: &[u8]) -> Result<Vec<RemoteEvent>, ProviderError> {
-    let root = xmltree::Element::parse(body)
+    let root = xmltree::Element::parse(std::io::Cursor::new(body))
         .map_err(|e| ProviderError::Protocol(format!("не разобран multistatus: {e}")))?;
     let mut events = Vec::new();
     for child in &root.children {
@@ -310,6 +310,210 @@ fn send(
     request.send_string(body).map_err(Box::new)
 }
 
+// ----------------------------------------------------------------------------
+// CalDAV discovery (RFC 4791 / RFC 6764)
+// ----------------------------------------------------------------------------
+
+/// Step 1: `PROPFIND` на корень (или `/.well-known/caldav`) — найти principal.
+const DISCOVERY_PROPFIND_PRINCIPAL: &str = r#"<?xml version="1.0" encoding="utf-8" ?>
+<D:propfind xmlns:D="DAV:"><D:prop><D:current-user-principal/></D:prop></D:propfind>"#;
+
+/// Step 2: `PROPFIND` на principal — найти calendar-home-set.
+const DISCOVERY_PROPFIND_HOME_SET: &str = r#"<?xml version="1.0" encoding="utf-8" ?>
+<D:propfind xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:caldav"><D:prop><C:calendar-home-set/></D:prop></D:propfind>"#;
+
+/// Step 3: `PROPFIND` (Depth 1) на home-set — список коллекций.
+const DISCOVERY_PROPFIND_LIST: &str = r#"<?xml version="1.0" encoding="utf-8" ?>
+<D:propfind xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:caldav"><D:prop><D:displayname/><D:resourcetype/></D:prop></D:propfind>"#;
+
+/// Имена календарей, предпочитаемые к остальным (сравнение без регистра).
+const PREFERRED_NAMES: [&str; 3] = ["планир", "tasks", "календарь"];
+
+/// Служебные коллекции iCloud — их нельзя выбрать как календарь.
+const IGNORED_SEGMENTS: [&str; 3] = ["inbox", "notification", "outbox"];
+
+/// Коллекция, найденная discovery-цепочкой.
+struct DiscoveredCalendar {
+    url: Url,
+    name: Option<String>,
+}
+
+/// Адрес principal (или home-set) из multistatus-ответа.
+fn parse_href_from_prop(body: &str, prop_name: &str, base: &Url) -> Result<Url, ProviderError> {
+    let root = xmltree::Element::parse(std::io::Cursor::new(body))
+        .map_err(|e| ProviderError::Protocol(format!("discovery: XML: {e}")))?;
+    let href = root
+        .get_child("response")
+        .and_then(|r| r.get_child("propstat"))
+        .and_then(|p| p.get_child("prop"))
+        .and_then(|p| p.get_child(prop_name))
+        .and_then(|p| p.get_child("href"))
+        .and_then(|h| h.get_text())
+        .map(|s| s.trim().to_string())
+        .unwrap_or_default();
+    if href.is_empty() {
+        return Err(ProviderError::Protocol(format!(
+            "discovery: `{prop_name}` не вернул href"
+        )));
+    }
+    base.join(&href)
+        .map_err(|e| ProviderError::Protocol(format!("discovery: href `{href}`: {e}")))
+}
+
+/// Список коллекций календаря из `Depth: 1` на home-set.
+fn parse_home_listing(body: &str, home: &Url) -> Result<Vec<DiscoveredCalendar>, ProviderError> {
+    let root = xmltree::Element::parse(std::io::Cursor::new(body))
+        .map_err(|e| ProviderError::Protocol(format!("discovery: XML: {e}")))?;
+    let mut out = Vec::new();
+    for node in &root.children {
+        let xmltree::XMLNode::Element(response) = node else { continue };
+        if response.name != "response" { continue; }
+        let Some(href) = response
+            .get_child("href")
+            .and_then(|h| h.get_text())
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty()) else { continue };
+        let Ok(url) = home.join(&href) else { continue };
+        let propstat = response.get_child("propstat");
+        let prop = propstat.and_then(|p| p.get_child("prop"));
+        let name = prop
+            .and_then(|p| p.get_child("displayname"))
+            .and_then(|n| n.get_text())
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+        let has_calendar = prop
+            .and_then(|p| p.get_child("resourcetype"))
+            .and_then(|rt| rt.get_child("calendar"))
+            .is_some();
+        if !has_calendar { continue; }
+        out.push(DiscoveredCalendar { url, name });
+    }
+    Ok(out)
+}
+
+/// Фильтрация: отбрасывает служебные коллекции (inbox/notification/outbox) и
+/// корневой `calendars/` без UUID.
+fn filter_calendars(calendars: Vec<DiscoveredCalendar>, home: &Url) -> Vec<DiscoveredCalendar> {
+    calendars
+        .into_iter()
+        .filter(|c| {
+            if c.url == *home { return false; }
+            let path = c.url.path().trim_end_matches('/');
+            if path == home.path().trim_end_matches('/') { return false; }
+            let segments: Vec<&str> = path.split('/').filter(|s| !s.is_empty()).collect();
+            let Some(last) = segments.last() else { return false };
+            if last == &"calendars" { return false; }
+            if segments.iter().any(|s| IGNORED_SEGMENTS.contains(s)) { return false; }
+            true
+        })
+        .collect()
+}
+
+/// Choose the calendar to use. Preferred name ("Планир"/"Tasks"/"Календарь"), else first.
+fn choose_calendar(calendars: &[DiscoveredCalendar]) -> Option<&DiscoveredCalendar> {
+    calendars.iter().find(|c| {
+        let Some(name) = c.name.as_deref() else { return false };
+        let lower = name.to_lowercase();
+        PREFERRED_NAMES.iter().any(|&p| p == lower.as_str())
+    })
+    .or_else(|| calendars.first())
+}
+
+/// Полная цепочка discovery: `base_url` → principal → calendar-home-set →
+/// список коллекций → выбор календаря.
+///
+/// Приоритет адреса home-set: он может быть на другом хосте (iCloud
+/// партиционирует календари по `p<NNN>-caldav.icloud.com`).
+fn discover_calendar_url(agent: &ureq::Agent, params: &ConnectionParams) -> Result<Url, ProviderError> {
+    let auth = auth_header(params);
+    let base = Url::parse(params.base_url.trim())
+        .map_err(|e| ProviderError::Protocol(format!("base_url: {e}")))?;
+    let well_known = base
+        .join("/.well-known/caldav")
+        .map_err(|e| ProviderError::Protocol(format!("base_url: {e}")))?;
+    let candidates = [base.clone(), well_known];
+
+    // Step 1: principal.
+    let mut principal: Option<Url> = None;
+    for candidate in &candidates {
+        let request = agent.request("PROPFIND", candidate.as_str()).set("Depth", "0");
+        match send(request, auth.as_deref(), DISCOVERY_PROPFIND_PRINCIPAL) {
+            Ok(response) => {
+                let body = response
+                    .into_string()
+                    .map_err(|e| ProviderError::Transport(e.to_string()))?;
+                if let Ok(p) = parse_href_from_prop(&body, "current-user-principal", candidate) {
+                    principal = Some(p);
+                    break;
+                }
+            }
+            Err(e) => match *e {
+                // Неверный логин/пароль — ошибка аутентификации, а не discovery.
+                ureq::Error::Status(401 | 403, _) => {
+                    return Err(map_http_error(*e, "discovery"));
+                }
+                _ => continue,
+            },
+        }
+    }
+    let principal = principal.ok_or_else(|| {
+        ProviderError::Protocol("discovery: current-user-principal не найден".to_string())
+    })?;
+
+    // Step 2: calendar-home-set.
+    let request = agent.request("PROPFIND", principal.as_str()).set("Depth", "0");
+    let response = send(request, auth.as_deref(), DISCOVERY_PROPFIND_HOME_SET)
+        .map_err(|e| map_http_error(*e, "discovery: calendar-home-set"))?;
+    let body = response
+        .into_string()
+        .map_err(|e| ProviderError::Transport(e.to_string()))?;
+    let home = parse_href_from_prop(&body, "calendar-home-set", &principal)?;
+
+    // Step 3: список коллекций (Depth 1).
+    let request = agent.request("PROPFIND", home.as_str()).set("Depth", "1");
+    let response = send(request, auth.as_deref(), DISCOVERY_PROPFIND_LIST)
+        .map_err(|e| map_http_error(*e, "discovery: listing"))?;
+    let body = response
+        .into_string()
+        .map_err(|e| ProviderError::Transport(e.to_string()))?;
+    let calendars = parse_home_listing(&body, &home)?;
+    let calendars = filter_calendars(calendars, &home);
+    let chosen = choose_calendar(&calendars).ok_or_else(|| {
+        ProviderError::Protocol("discovery: календарь не найден".to_string())
+    })?;
+
+    // Нормализуем trailing slash (event_url строит путь конкатенацией).
+    let mut url = chosen.url.clone();
+    if !url.path().ends_with('/') {
+        let path = format!("{}/", url.path().trim_end_matches('/'));
+        url.set_path(&path);
+    }
+    Ok(url)
+}
+
+/// Адрес коллекции для сетевых операций: сначала проверяем прямой путь
+/// (обратная совместимость с Radicale и явными folder), при `404` —
+/// discovery; если discovery не сработал, возвращаем прямой URL и пусть
+/// операция сама отдаст свою ошибку.
+fn resolve_collection(timeout: Duration, params: &ConnectionParams) -> Result<Url, ProviderError> {
+    // Fresh agent per resolve: a pooled idle connection from a previous
+    // request can make the next request bypass the read-timeout.
+    let agent = agent(timeout);
+    let direct = calendar_url(params)?;
+    let auth = auth_header(params);
+    let request = agent.request("PROPFIND", direct.as_str()).set("Depth", "0");
+    match send(request, auth.as_deref(), PROPFIND_EXISTS) {
+        Ok(_) => Ok(direct),
+        Err(e) => match *e {
+            ureq::Error::Status(404, _) => match discover_calendar_url(&agent, params) {
+                Ok(url) => Ok(url),
+                Err(_) => Ok(direct),
+            },
+            other => Err(map_http_error(other, "resolve")),
+        },
+    }
+}
+
 fn connect_blocking(timeout: Duration, params: &ConnectionParams) -> Result<(), ProviderError> {
     let agent = agent(timeout);
     let url = calendar_url(params)?;
@@ -318,7 +522,12 @@ fn connect_blocking(timeout: Duration, params: &ConnectionParams) -> Result<(), 
     match send(request, auth.as_deref(), PROPFIND_EXISTS) {
         Ok(_) => Ok(()),
         Err(error) => match *error {
-            ureq::Error::Status(404, _) => create_calendar(&agent, &url, auth.as_deref()),
+            ureq::Error::Status(404, _) => match discover_calendar_url(&agent, params) {
+                // iCloud: прямой путь 404, но discovery нашёл коллекцию.
+                Ok(_) => Ok(()),
+                // Обычный сервер: классическое MKCALENDAR на прямом URL.
+                Err(_) => create_calendar(&agent, &url, auth.as_deref()),
+            },
             other => Err(map_http_error(other, "connect")),
         },
     }
@@ -350,7 +559,7 @@ fn list_blocking(
     params: &ConnectionParams,
 ) -> Result<Vec<RemoteEvent>, ProviderError> {
     let agent = agent(timeout);
-    let url = calendar_url(params)?;
+    let url = resolve_collection(timeout, params)?;
     let auth = auth_header(params);
     let request = agent.request("REPORT", url.as_str()).set("Depth", "1");
     let response = send(request, auth.as_deref(), REPORT_EVENTS)
@@ -367,7 +576,7 @@ fn pull_blocking(
     uid: &str,
 ) -> Result<Option<RemoteEvent>, ProviderError> {
     let agent = agent(timeout);
-    let url = event_url(&calendar_url(params)?, uid)?;
+    let url = event_url(&resolve_collection(timeout, params)?, uid)?;
     let mut request = agent.get(url.as_str());
     if let Some(auth) = auth_header(params) {
         request = request.set("Authorization", &auth);
@@ -397,7 +606,7 @@ fn put_blocking(
         )));
     }
     let agent = agent(timeout);
-    let url = event_url(&calendar_url(params)?, &event.uid)?;
+    let url = event_url(&resolve_collection(timeout, params)?, &event.uid)?;
     let mut request = agent
         .request("PUT", url.as_str())
         .set("Content-Type", "text/calendar; charset=utf-8");
@@ -429,7 +638,7 @@ fn delete_blocking(
     etag: Option<&str>,
 ) -> Result<(), ProviderError> {
     let agent = agent(timeout);
-    let url = event_url(&calendar_url(params)?, uid)?;
+    let url = event_url(&resolve_collection(timeout, params)?, uid)?;
     let mut request = agent.request("DELETE", url.as_str());
     if let Some(etag) = etag {
         request = request.set("If-Match", etag);
