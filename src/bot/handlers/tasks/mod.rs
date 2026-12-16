@@ -370,7 +370,11 @@ mod tests {
         let tasks = vec![first, second];
 
         let markup = keyboard(&tasks);
-        assert_eq!(markup.inline_keyboard.len(), 2, "ряд на задачу");
+        assert_eq!(
+            markup.inline_keyboard.len(),
+            1,
+            "у закрытой задачи клавиатуры нет — рядов только у открытых: {markup:?}"
+        );
         let callback_data: Vec<String> = markup
             .inline_keyboard
             .iter()
@@ -396,30 +400,33 @@ mod tests {
             ],
             "кнопка статуса ровно одна — у todo, у done шага вперёд нет"
         );
-        assert!(
-            callback_data.iter().any(|data| data
-                == &CallbackAction::TaskDetails {
-                    task_id: tasks[1].id
-                }
-                .encode()),
-            "подробности есть у каждой задачи: {callback_data:?}"
-        );
-        // Задача done — закрыта: у неё кнопок нет, кроме подробностей.
-        let delete_buttons: Vec<&String> = callback_data
-            .iter()
-            .filter(|data| data.starts_with("tk:d:"))
-            .collect();
-        let delete_for_done = delete_buttons
-            .iter()
-            .any(|data| data.contains(&tasks[1].id.to_string()));
-        assert!(
-            !delete_for_done,
-            "закрытая задача не должна предлагать удаление: {callback_data:?}"
-        );
+        for task_id in [tasks[0].id, tasks[1].id] {
+            if task_id == tasks[0].id {
+                continue; // открытая — имеет подробности/статус/удаление
+            }
+            assert!(
+                !callback_data
+                    .iter()
+                    .any(|data| data.contains(&task_id.to_string())),
+                "закрытая задача ({task_id}) не должна получить ни одной кнопки: {callback_data:?}"
+            );
+        }
         for data in callback_data {
             assert!(
                 data.len() <= MAX_CALLBACK_DATA,
                 "«{data}» не влезает в callback_data"
+            );
+        }
+    }
+
+    #[test]
+    fn closed_task_keyboard_offers_no_buttons() {
+        for status in [TaskStatus::Done, TaskStatus::Canceled] {
+            let t = task(status, None, "Закрытая");
+            let markup = keyboard(&[t]);
+            assert!(
+                markup.inline_keyboard.is_empty(),
+                "Закрытая задача ({status:?}) не должна давать кнопок вообще: {markup:?}"
             );
         }
     }
