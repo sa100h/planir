@@ -13,10 +13,10 @@
 //! Секреты в тестах — только фиктивные заглушки.
 
 use axum::extract::{Path, Request, State};
-use axum::http::{Method, StatusCode};
+use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::routing::any;
-use axum::{Router, http::HeaderMap};
+use axum::Router;
 use plannir::calendar::caldav::CalDavProvider;
 use plannir::calendar::provider::{CalendarProvider, ConnectionParams, RemoteEvent};
 use std::sync::{Arc, Mutex};
@@ -209,7 +209,7 @@ async fn home_event(
             }
             (
                 StatusCode::CREATED,
-                [("ETag", etag), ("Content-Type", "text/calendar")],
+                [("ETag", etag), ("Content-Type", "text/calendar".to_string())],
                 "",
             )
                 .into_response()
@@ -221,7 +221,7 @@ async fn home_event(
             };
             (
                 StatusCode::OK,
-                [("ETag", etag.clone()), ("Content-Type", "text/calendar")],
+                [("ETag", etag.clone()), ("Content-Type", "text/calendar".to_string())],
                 ics.clone(),
             )
                 .into_response()
@@ -270,30 +270,83 @@ async fn spawn_home() -> (String, ReqLog, HomeState) {
     (format!("http://{addr}"), requests, state)
 }
 
-async fn spawn_classic_folder(folder: &'static str) -> (String, ReqLog) {
+async fn spawn_classic_folder(_folder: &'static str) -> (String, ReqLog) {
     let requests: ReqLog = Arc::new(Mutex::new(Vec::new()));
-    let requests_clone = requests.clone();
     let events: Arc<Mutex<Vec<(String, String, String)>>> = Arc::new(Mutex::new(Vec::new()));
 
-    async fn handler(
-        method: Method,
-        path: axum::extract::Path<[String; 2]>,
+    type ClassicState = (ReqLog, Arc<Mutex<Vec<(String, String, String)>>>);
+
+    async fn classic_collection(
+        State((requests, _events)): State<ClassicState>,
+        Path(folder): Path<String>,
         request: Request,
     ) -> Response {
-        let _ = (method, path, request);
-        StatusCode::NOT_FOUND.into_response()
+        let method = request.method().as_str().to_string();
+        requests.lock().unwrap().push((method.clone(), format!("/{folder}/")));
+        match method.as_str() {
+            "PROPFIND" => {
+                let body = r#"<?xml version="1.0" encoding="utf-8" ?>
+<D:multistatus xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:caldav">
+  <D:response><D:href>/tasks/</D:href><D:propstat><D:prop><D:resourcetype><D:collection/></D:resourcetype></D:prop><D:status>HTTP/1.1 200 OK</D:status></D:propstat></D:response>
+</D:multistatus>"#;
+                (StatusCode::OK, [("Content-Type", "application/xml")], body.to_string()).into_response()
+            }
+            _ => StatusCode::NOT_FOUND.into_response(),
+        }
     }
 
-    let _ = handler;
-    let app = Router::new()
-        .route("/{folder}/", any(|_: Request| async { StatusCode::OK }))
-        .fallback(|_: Request| async { StatusCode::NOT_FOUND });
-    let _ = app;
+    async fn classic_event(
+        State((requests, events)): State<ClassicState>,
+        Path((folder, uid_full)): Path<(String, String)>,
+        request: Request,
+    ) -> Response {
+        let method = request.method().as_str().to_string();
+        let uid = uid_full.trim_end_matches(".ics").to_string();
+        requests.lock().unwrap().push((method.clone(), format!("/{folder}/{uid}.ics")));
+        match method.as_str() {
+            "PUT" => {
+                let bytes = axum::body::to_bytes(request.into_body(), 64 * 1024).await.unwrap();
+                let ics = String::from_utf8_lossy(&bytes).to_string();
+                let etag = "\"classic-etag\"".to_string();
+                {
+                    let mut events = events.lock().unwrap();
+                    events.retain(|(u, _, _)| u != &uid);
+                    events.push((uid, etag.clone(), ics));
+                }
+                (StatusCode::CREATED, [("ETag", etag)], "").into_response()
+            }
+            "GET" => {
+                let events = events.lock().unwrap();
+                let Some((_, etag, ics)) = events.iter().find(|(u, _, _)| u == &uid) else {
+                    return StatusCode::NOT_FOUND.into_response();
+                };
+                (StatusCode::OK, [("ETag", etag.clone())], ics.clone()).into_response()
+            }
+            "DELETE" => {
+                let mut events = events.lock().unwrap();
+                let before = events.len();
+                events.retain(|(u, _, _)| u != &uid);
+                if events.len() == before {
+                    StatusCode::NOT_FOUND.into_response()
+                } else {
+                    StatusCode::NO_CONTENT.into_response()
+                }
+            }
+            _ => StatusCode::NOT_FOUND.into_response(),
+        }
+    }
 
+    let state: ClassicState = (requests, events);
+    let app = Router::new()
+        .route("/{folder}/", any(classic_collection))
+        .route("/{folder}/{uid}.ics", any(classic_event))
+        .with_state(state);
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
-    let _ = events;
-    (format!("http://{addr}"), requests_clone)
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    (format!("http://{addr}"), requests)
 }
 
 // ──────────── ───────────────────────────────────────────────────────────────
