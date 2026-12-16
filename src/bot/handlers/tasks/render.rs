@@ -101,7 +101,10 @@ pub fn empty_list(links: &Links) -> String {
     text
 }
 
-/// Клавиатура списка: на каждую задачу — подробности, следующий статус, удаление.
+/// Клавиатура списка: на каждую задачу — подробности; для **открытой**
+/// задачи — следующий статус и удаление. Заложенная (done/canceled) задача
+/// — только подробности: кнопки «статус»/«удалить» над закрытой задачей
+/// оставались бы жить вечно на устаревшем сообщении (0.4.7).
 ///
 /// Пустой список даёт клавиатуру без рядов: Telegram воспринимает
 /// `{"inline_keyboard":[]}` как «кнопок нет», и после удаления последней задачи
@@ -114,6 +117,9 @@ pub fn keyboard(tasks: &[Task]) -> InlineKeyboardMarkup {
                 "🔎 Детали",
                 CallbackAction::TaskDetails { task_id: task.id }.encode(),
             )];
+            // Закрытая задача (done/canceled) некуда двинуть и из мини-апе
+            // уже управляема только там: статус и удаление — недоступны.
+            let open = task.status.next().is_some();
             if let Some(next) = task.status.next() {
                 row.push(InlineKeyboardButton::callback(
                     status_button(task.status).unwrap_or("Дальше"),
@@ -124,10 +130,12 @@ pub fn keyboard(tasks: &[Task]) -> InlineKeyboardMarkup {
                     .encode(),
                 ));
             }
-            row.push(InlineKeyboardButton::callback(
-                "🗑 Удалить",
-                CallbackAction::TaskDelete { task_id: task.id }.encode(),
-            ));
+            if open {
+                row.push(InlineKeyboardButton::callback(
+                    "🗑 Удалить",
+                    CallbackAction::TaskDelete { task_id: task.id }.encode(),
+                ));
+            }
             row
         })
         .collect();
