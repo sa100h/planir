@@ -359,7 +359,7 @@ async fn discovery_chain_selects_preferred_calendar_and_stays_on_home_host() {
     // Два сервера: base (iCloud) и home (партиционный хост). Home URL
     // нужен base, поэтому запускаем home первым.
     let (home_url, home_requests, home_state) = spawn_home().await;
-    let (base_url, base_requests) = spawn_base(home_url).await;
+    let (base_url, base_requests) = spawn_base(home_url.clone()).await;
 
     let params = ConnectionParams::new(base_url.clone(), "");
     let provider = CalDavProvider::with_timeout(Duration::from_secs(5));
@@ -371,6 +371,8 @@ async fn discovery_chain_selects_preferred_calendar_and_stays_on_home_host() {
         etag: None,
         ics: mock_ics("mock-1"),
     };
+    eprintln!("BASE={}", base_url);
+    eprintln!("HOME={}", home_url);
     let etag = provider.put(&params, &event).await.expect("put");
     assert_eq!(etag, "\"etag-1\"");
 
