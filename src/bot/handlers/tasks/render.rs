@@ -87,7 +87,9 @@ pub fn render_list(tasks: &[Task], links: &Links, tz_offset_minutes: i32) -> Str
             line(task, tz_offset_minutes)
         ));
     }
-    text.push_str("\nКнопки под сообщением: подробности, следующий статус, удаление.");
+    text.push_str(
+        "\nКнопки под сообщением: подробности; для открытой задачи — следующий статус и удаление.",
+    );
     text
 }
 
@@ -101,7 +103,12 @@ pub fn empty_list(links: &Links) -> String {
     text
 }
 
-/// Клавиатура списка: на каждую задачу — подробности, следующий статус, удаление.
+/// Клавиатура списка: на каждую задачу — подробности; для **открытой**
+/// задачи — следующий статус и удаление. Закрытая (done/canceled) задача —
+/// без клавиатуры вообще: кнопки над закрытой задачей оставались бы жить
+/// вечно на устаревшем сообщении и нередко приводили к случайной отмене
+/// (0.4.7). Подробности закрытой задачи остаются доступны в Mini App — бот
+/// только отражает состояние, не дублируя управление.
 ///
 /// Пустой список даёт клавиатуру без рядов: Telegram воспринимает
 /// `{"inline_keyboard":[]}` как «кнопок нет», и после удаления последней задачи
@@ -109,6 +116,7 @@ pub fn empty_list(links: &Links) -> String {
 pub fn keyboard(tasks: &[Task]) -> InlineKeyboardMarkup {
     let rows: Vec<Vec<InlineKeyboardButton>> = tasks
         .iter()
+        .filter(|task| task.status.next().is_some())
         .map(|task| {
             let mut row = vec![InlineKeyboardButton::callback(
                 "🔎 Детали",
