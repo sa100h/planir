@@ -404,6 +404,18 @@ mod tests {
                 .encode()),
             "подробности есть у каждой задачи: {callback_data:?}"
         );
+        // Задача done — закрыта: у неё кнопок нет, кроме подробностей.
+        let delete_buttons: Vec<&String> = callback_data
+            .iter()
+            .filter(|data| data.starts_with("tk:d:"))
+            .collect();
+        let delete_for_done = delete_buttons
+            .iter()
+            .any(|data| data.contains(&tasks[1].id.to_string()));
+        assert!(
+            !delete_for_done,
+            "закрытая задача не должна предлагать удаление: {callback_data:?}"
+        );
         for data in callback_data {
             assert!(
                 data.len() <= MAX_CALLBACK_DATA,
