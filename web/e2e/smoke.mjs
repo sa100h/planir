@@ -201,6 +201,21 @@ try {
     await page.locator('form.screen input[name="title"]').waitFor({ timeout: 4000 });
   });
 
+  await step('check 8: no zoom / no horizontal overflow (0.4.6)', async () => {
+    const meta = await page.evaluate(() => document.querySelector('meta[name="viewport"]')?.getAttribute('content') ?? '');
+    for (const d of ['user-scalable=no', 'maximum-scale=1', 'minimum-scale=1', 'viewport-fit=cover']) {
+      if (!meta.includes(d)) throw new Error('meta viewport не содержит ' + d + ': ' + meta);
+    }
+    const touch = await page.evaluate(() => getComputedStyle(document.querySelector('button')).touchAction);
+    if (!/manipulation/.test(touch)) throw new Error('button touch-action=' + touch);
+    // Страница не расползается вбок: scrollWidth не больше clientWidth (+1px округление).
+    const over = await page.evaluate(() => {
+      const doc = document.documentElement;
+      return { scroll: doc.scrollWidth, client: doc.clientWidth };
+    });
+    if (over.scroll > over.client + 1) throw new Error(`scrollWidth ${over.scroll} > clientWidth ${over.client}`);
+  });
+
   await step('check 1+: ноль console.error и pageerror', async () => {
     if (pageErrors.length) throw new Error(`pageerror: ${pageErrors[0]}`);
     const real = consoleErrors.filter((e) => !/favicon|favicon\.ico/i.test(e));
