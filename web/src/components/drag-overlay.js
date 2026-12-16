@@ -118,8 +118,27 @@ export function attachTaskDrag(item, task, { onAction, draggingClass = 'task-ite
       setGhostPosition(ghost, rect.left + rect.width / 2, rect.top + rect.height / 2);
     }
 
+    const zoneAtPoint = (x, y) => {
+      if (typeof x !== 'number' || typeof y !== 'number') return null;
+      for (const entry of overlay.entries) {
+        if (typeof entry.node.getBoundingClientRect !== 'function') continue;
+        const r = entry.node.getBoundingClientRect();
+        if (r && (r.width || r.height) && x >= r.left && x <= r.right && y >= r.top && y <= r.bottom) {
+          return entry;
+        }
+      }
+      return null;
+    };
+
     const onMove = (event) => {
-      setGhostPosition(ghost, event.clientX ?? 0, event.clientY ?? 0);
+      const x = event.clientX ?? 0;
+      const y = event.clientY ?? 0;
+      setGhostPosition(ghost, x, y);
+      // На тач-устройствах implicit pointer capture оставляет события на исходной карточке,
+      // поэтому pointerenter/pointermove на .drag-zone могут не приходить — проверяем координаты.
+      if (overlay.entries.some((e) => typeof e.node.getBoundingClientRect === 'function')) {
+        setZone(zoneAtPoint(x, y));
+      }
     };
 
     const cleanup = () => {
