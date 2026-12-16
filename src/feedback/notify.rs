@@ -2,8 +2,9 @@
 //!
 //! В карте 0.5.0-1 реализован только **хук**: логирование и честный
 //! no-op. Реальный канал (бот → чат владельца) подключат в 0.5.0-4.
-//! Никаких секретов здесь нет — `chat_id` владельца берётся из конфига,
-//! не из кода.
+//!
+//! В лог попадает только то, что §10 разрешает: `short` заявки и доменные
+//! значения. `user_id`, `tg_user_id`, текст заявки и `chat_id` — никогда.
 
 use super::dto::OwnerNotification;
 
@@ -16,16 +17,13 @@ pub async fn send_owner_notification(
     chat_id: i64,
     notification: OwnerNotification,
 ) -> Result<(), anyhow::Error> {
+    let _ = chat_id;
     tracing::info!(
-        chat_id,
         short_id = %notification.short_id,
-        title = %notification.title,
         kind = notification.kind.as_str(),
-        user_id = %notification.user_id,
         status = notification.status.as_str(),
-        has_screenshot = notification.screenshot_key.is_some(),
+        has_screenshot = notification.has_screenshot,
         "feedback: новая заявка — уведомление владельцу (хук, 0.5.0-4)"
     );
-    let _ = chat_id;
     Ok(())
 }
