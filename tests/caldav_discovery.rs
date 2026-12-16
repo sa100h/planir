@@ -104,7 +104,7 @@ fn home_app(state: HomeState) -> Router {
     Router::new()
         .route("/{dsid}/calendars/", any(home_root))
         .route("/{dsid}/calendars/{uuid}/", any(home_collection))
-        .route("/{dsid}/calendars/{uuid}/{uid}.ics", any(home_event))
+        .route("/{dsid}/calendars/{uuid}/{*event}", any(home_event))
         .fallback(|_: Request| async { StatusCode::NOT_FOUND })
         .with_state(state)
 }
@@ -188,9 +188,10 @@ async fn home_collection(
 
 async fn home_event(
     State(state): State<HomeState>,
-    Path((dsid, uuid, uid)): Path<(String, String, String)>,
+    Path((dsid, uuid, event)): Path<(String, String, String)>,
     request: Request,
 ) -> Response {
+    let uid = event.trim_end_matches(".ics").to_string();
     let method = request.method().as_str().to_string();
     state
         .requests
@@ -297,11 +298,11 @@ async fn spawn_classic_folder(_folder: &'static str) -> (String, ReqLog) {
 
     async fn classic_event(
         State((requests, events)): State<ClassicState>,
-        Path((folder, uid_full)): Path<(String, String)>,
+        Path((folder, event)): Path<(String, String)>,
         request: Request,
     ) -> Response {
         let method = request.method().as_str().to_string();
-        let uid = uid_full.trim_end_matches(".ics").to_string();
+        let uid = event.trim_end_matches(".ics").to_string();
         requests.lock().unwrap().push((method.clone(), format!("/{folder}/{uid}.ics")));
         match method.as_str() {
             "PUT" => {
@@ -336,10 +337,10 @@ async fn spawn_classic_folder(_folder: &'static str) -> (String, ReqLog) {
         }
     }
 
-    let state: ClassicState = (requests, events);
+    let state: ClassicState = (requests.clone(), events);
     let app = Router::new()
         .route("/{folder}/", any(classic_collection))
-        .route("/{folder}/{uid}.ics", any(classic_event))
+        .route("/{folder}/{*event}", any(classic_event))
         .with_state(state);
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
