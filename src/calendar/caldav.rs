@@ -366,13 +366,20 @@ fn parse_home_listing(body: &str, home: &Url) -> Result<Vec<DiscoveredCalendar>,
         .map_err(|e| ProviderError::Protocol(format!("discovery: XML: {e}")))?;
     let mut out = Vec::new();
     for node in &root.children {
-        let xmltree::XMLNode::Element(response) = node else { continue };
-        if response.name != "response" { continue; }
+        let xmltree::XMLNode::Element(response) = node else {
+            continue;
+        };
+        if response.name != "response" {
+            continue;
+        }
         let Some(href) = response
             .get_child("href")
             .and_then(|h| h.get_text())
             .map(|s| s.trim().to_string())
-            .filter(|s| !s.is_empty()) else { continue };
+            .filter(|s| !s.is_empty())
+        else {
+            continue;
+        };
         let Ok(url) = home.join(&href) else { continue };
         let propstat = response.get_child("propstat");
         let prop = propstat.and_then(|p| p.get_child("prop"));
@@ -385,7 +392,9 @@ fn parse_home_listing(body: &str, home: &Url) -> Result<Vec<DiscoveredCalendar>,
             .and_then(|p| p.get_child("resourcetype"))
             .and_then(|rt| rt.get_child("calendar"))
             .is_some();
-        if !has_calendar { continue; }
+        if !has_calendar {
+            continue;
+        }
         out.push(DiscoveredCalendar { url, name });
     }
     Ok(out)
@@ -397,13 +406,23 @@ fn filter_calendars(calendars: Vec<DiscoveredCalendar>, home: &Url) -> Vec<Disco
     calendars
         .into_iter()
         .filter(|c| {
-            if c.url == *home { return false; }
+            if c.url == *home {
+                return false;
+            }
             let path = c.url.path().trim_end_matches('/');
-            if path == home.path().trim_end_matches('/') { return false; }
+            if path == home.path().trim_end_matches('/') {
+                return false;
+            }
             let segments: Vec<&str> = path.split('/').filter(|s| !s.is_empty()).collect();
-            let Some(last) = segments.last() else { return false };
-            if last == &"calendars" { return false; }
-            if segments.iter().any(|s| IGNORED_SEGMENTS.contains(s)) { return false; }
+            let Some(last) = segments.last() else {
+                return false;
+            };
+            if last == &"calendars" {
+                return false;
+            }
+            if segments.iter().any(|s| IGNORED_SEGMENTS.contains(s)) {
+                return false;
+            }
             true
         })
         .collect()
@@ -411,12 +430,16 @@ fn filter_calendars(calendars: Vec<DiscoveredCalendar>, home: &Url) -> Vec<Disco
 
 /// Choose the calendar to use. Preferred name ("Планир"/"Tasks"/"Календарь"), else first.
 fn choose_calendar(calendars: &[DiscoveredCalendar]) -> Option<&DiscoveredCalendar> {
-    calendars.iter().find(|c| {
-        let Some(name) = c.name.as_deref() else { return false };
-        let lower = name.to_lowercase();
-        PREFERRED_NAMES.iter().any(|&p| p == lower.as_str())
-    })
-    .or_else(|| calendars.first())
+    calendars
+        .iter()
+        .find(|c| {
+            let Some(name) = c.name.as_deref() else {
+                return false;
+            };
+            let lower = name.to_lowercase();
+            PREFERRED_NAMES.contains(&lower.as_str())
+        })
+        .or_else(|| calendars.first())
 }
 
 /// Полная цепочка discovery: `base_url` → principal → calendar-home-set →
@@ -424,7 +447,10 @@ fn choose_calendar(calendars: &[DiscoveredCalendar]) -> Option<&DiscoveredCalend
 ///
 /// Приоритет адреса home-set: он может быть на другом хосте (iCloud
 /// партиционирует календари по `p<NNN>-caldav.icloud.com`).
-fn discover_calendar_url(agent: &ureq::Agent, params: &ConnectionParams) -> Result<Url, ProviderError> {
+fn discover_calendar_url(
+    agent: &ureq::Agent,
+    params: &ConnectionParams,
+) -> Result<Url, ProviderError> {
     let auth = auth_header(params);
     let base = Url::parse(params.base_url.trim())
         .map_err(|e| ProviderError::Protocol(format!("base_url: {e}")))?;
@@ -436,7 +462,9 @@ fn discover_calendar_url(agent: &ureq::Agent, params: &ConnectionParams) -> Resu
     // Step 1: principal.
     let mut principal: Option<Url> = None;
     for candidate in &candidates {
-        let request = agent.request("PROPFIND", candidate.as_str()).set("Depth", "0");
+        let request = agent
+            .request("PROPFIND", candidate.as_str())
+            .set("Depth", "0");
         match send(request, auth.as_deref(), DISCOVERY_PROPFIND_PRINCIPAL) {
             Ok(response) => {
                 let body = response
@@ -461,7 +489,9 @@ fn discover_calendar_url(agent: &ureq::Agent, params: &ConnectionParams) -> Resu
     })?;
 
     // Step 2: calendar-home-set.
-    let request = agent.request("PROPFIND", principal.as_str()).set("Depth", "0");
+    let request = agent
+        .request("PROPFIND", principal.as_str())
+        .set("Depth", "0");
     let response = send(request, auth.as_deref(), DISCOVERY_PROPFIND_HOME_SET)
         .map_err(|e| map_http_error(*e, "discovery: calendar-home-set"))?;
     let body = response
@@ -478,9 +508,8 @@ fn discover_calendar_url(agent: &ureq::Agent, params: &ConnectionParams) -> Resu
         .map_err(|e| ProviderError::Transport(e.to_string()))?;
     let calendars = parse_home_listing(&body, &home)?;
     let calendars = filter_calendars(calendars, &home);
-    let chosen = choose_calendar(&calendars).ok_or_else(|| {
-        ProviderError::Protocol("discovery: календарь не найден".to_string())
-    })?;
+    let chosen = choose_calendar(&calendars)
+        .ok_or_else(|| ProviderError::Protocol("discovery: календарь не найден".to_string()))?;
 
     // Нормализуем trailing slash (event_url строит путь конкатенацией).
     let mut url = chosen.url.clone();
@@ -670,19 +699,39 @@ mod tests {
     fn filter_drops_служебные_коллекции_и_корневой_calendars() {
         let home = Url::parse("https://p158-caldav.icloud.com/dsid/calendars/").unwrap();
         let list = vec![
-            calendar("https://p158-caldav.icloud.com/dsid/calendars/inbox/", Some("inbox")),
-            calendar("https://p158-caldav.icloud.com/dsid/calendars/notification/", Some("Notification")),
-            calendar("https://p158-caldav.icloud.com/dsid/calendars/outbox/", Some("Outbox")),
-            calendar("https://p158-caldav.icloud.com/dsid/calendars/", Some("calendars")),
-            calendar("https://p158-caldav.icloud.com/dsid/calendars/home/a1b2/", Some("Work")),
-            calendar("https://p158-caldav.icloud.com/dsid/calendars/home/c3d4/", Some("Планир")),
+            calendar(
+                "https://p158-caldav.icloud.com/dsid/calendars/inbox/",
+                Some("inbox"),
+            ),
+            calendar(
+                "https://p158-caldav.icloud.com/dsid/calendars/notification/",
+                Some("Notification"),
+            ),
+            calendar(
+                "https://p158-caldav.icloud.com/dsid/calendars/outbox/",
+                Some("Outbox"),
+            ),
+            calendar(
+                "https://p158-caldav.icloud.com/dsid/calendars/",
+                Some("calendars"),
+            ),
+            calendar(
+                "https://p158-caldav.icloud.com/dsid/calendars/home/a1b2/",
+                Some("Work"),
+            ),
+            calendar(
+                "https://p158-caldav.icloud.com/dsid/calendars/home/c3d4/",
+                Some("Планир"),
+            ),
         ];
         let kept = filter_calendars(list, &home);
         let names: Vec<&str> = kept.iter().filter_map(|c| c.name.as_deref()).collect();
         assert_eq!(names, vec!["Work", "Планир"]);
-        assert!(kept.iter().all(|c| !IGNORED_SEGMENTS
-            .iter()
-            .any(|s| c.url.path().contains(&format!("/{s}/")))));
+        assert!(kept.iter().all(|c| {
+            !IGNORED_SEGMENTS
+                .iter()
+                .any(|s| c.url.path().contains(&format!("/{s}/")))
+        }));
     }
 
     #[test]
@@ -692,16 +741,25 @@ mod tests {
             calendar("https://h/d/calendars/bbb/", Some("Планир")),
             calendar("https://h/d/calendars/ccc/", Some("Tasks")),
         ];
-        assert_eq!(choose_calendar(&list).unwrap().name.as_deref(), Some("Планир"));
+        assert_eq!(
+            choose_calendar(&list).unwrap().name.as_deref(),
+            Some("Планир")
+        );
 
         let list = vec![
             calendar("https://h/d/calendars/aaa/", Some("Tasks")),
             calendar("https://h/d/calendars/bbb/", Some("Планир")),
         ];
-        assert_eq!(choose_calendar(&list).unwrap().name.as_deref(), Some("Tasks"));
+        assert_eq!(
+            choose_calendar(&list).unwrap().name.as_deref(),
+            Some("Tasks")
+        );
 
         let list = vec![calendar("https://h/d/calendars/ccc/", Some("Work"))];
-        assert_eq!(choose_calendar(&list).unwrap().name.as_deref(), Some("Work"));
+        assert_eq!(
+            choose_calendar(&list).unwrap().name.as_deref(),
+            Some("Work")
+        );
 
         let list: Vec<DiscoveredCalendar> = vec![];
         assert!(choose_calendar(&list).is_none());
@@ -734,7 +792,10 @@ mod tests {
             calendars[0].url.to_string(),
             "https://p158-caldav.icloud.com/dsid/calendars/inbox/"
         );
-        assert_eq!(calendars[1].url.to_string(), "https://p158-caldav.icloud.com/dsid/calendars/abc-123/");
+        assert_eq!(
+            calendars[1].url.to_string(),
+            "https://p158-caldav.icloud.com/dsid/calendars/abc-123/"
+        );
         assert_eq!(calendars[1].name.as_deref(), Some("Планир"));
     }
 
@@ -745,13 +806,19 @@ mod tests {
 <D:propstat><D:prop><D:current-user-principal><D:href>/principals/user123/</D:href></D:current-user-principal></D:prop>
 <D:status>HTTP/1.1 200 OK</D:status></D:propstat></D:response></D:multistatus>"#;
         let principal = parse_href_from_prop(relative, "current-user-principal", &base).unwrap();
-        assert_eq!(principal.to_string(), "https://caldav.icloud.com/principals/user123/");
+        assert_eq!(
+            principal.to_string(),
+            "https://caldav.icloud.com/principals/user123/"
+        );
 
         let absolute = r#"<D:multistatus xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:caldav"><D:response><D:href>/principals/user123/</D:href>
 <D:propstat><D:prop><C:calendar-home-set><D:href>https://p158-caldav.icloud.com/dsid/calendars/</D:href></C:calendar-home-set></D:prop>
 <D:status>HTTP/1.1 200 OK</D:status></D:propstat></D:response></D:multistatus>"#;
         let principal = Url::parse("https://caldav.icloud.com/principals/user123/").unwrap();
         let home = parse_href_from_prop(absolute, "calendar-home-set", &principal).unwrap();
-        assert_eq!(home.to_string(), "https://p158-caldav.icloud.com/dsid/calendars/");
+        assert_eq!(
+            home.to_string(),
+            "https://p158-caldav.icloud.com/dsid/calendars/"
+        );
     }
 }
