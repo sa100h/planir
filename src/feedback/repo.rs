@@ -10,6 +10,9 @@ use super::FeedbackRow;
 /// Новое поле заявки из multipart-запроса.
 #[derive(Debug, Clone)]
 pub struct NewFeedback<'a> {
+    /// Идентификатор заявки — генерируется вызывающим до S3-пути
+    /// (`feedback/<id>/<uuid>.<ext>`), вставка сохраняет его явно.
+    pub id: Uuid,
     pub user_id: Uuid,
     pub kind: &'a str,
     pub screen: &'a str,
@@ -24,12 +27,13 @@ pub struct NewFeedback<'a> {
 /// Сохранить заявку; вернуть строку из БД.
 pub async fn create(pool: &PgPool, new: NewFeedback<'_>) -> Result<FeedbackRow, sqlx::Error> {
     sqlx::query_as::<_, FeedbackRow>(
-        "INSERT INTO feedback (user_id, kind, screen, title, body, importance, context, screenshot_key, screenshot_mime)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+        "INSERT INTO feedback (id, user_id, kind, screen, title, body, importance, context, screenshot_key, screenshot_mime)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
          RETURNING id, user_id, kind, screen, title, body, importance, context,
                    screenshot_key, screenshot_mime, status, admin_note, voice_transcript,
                    duplicate_of, tg_message_id, created_at, updated_at",
     )
+    .bind(new.id)
     .bind(new.user_id)
     .bind(new.kind)
     .bind(new.screen)
