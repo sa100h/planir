@@ -7,6 +7,7 @@
 //! значения. `user_id`, `tg_user_id`, текст заявки и `chat_id` — никогда.
 
 use super::dto::OwnerNotification;
+use crate::error::AppError;
 
 /// Хук уведомления. Вызывается после успешного создания заявки (§8).
 ///
@@ -16,7 +17,7 @@ use super::dto::OwnerNotification;
 pub async fn send_owner_notification(
     chat_id: i64,
     notification: OwnerNotification,
-) -> Result<(), anyhow::Error> {
+) -> Result<(), AppError> {
     let _ = chat_id;
     tracing::info!(
         short_id = %notification.short_id,
