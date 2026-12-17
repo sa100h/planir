@@ -198,7 +198,8 @@ async fn feedback_list(
     headers: HeaderMap,
     Query(query): Query<AdminListQuery>,
 ) -> Result<Json<Value>, AppError> {
-    require_admin(&state, &user, &headers, ACTION_FEEDBACK_UPDATE).await?;
+    // Просмотр списка аудируется по образцу stats (§10): действие ACTION_STATS.
+    require_admin(&state, &user, &headers, ACTION_STATS).await?;
 
     let status = match query.status {
         Some(raw) => {
@@ -229,6 +230,12 @@ async fn feedback_list(
 
     let (rows, total) =
         repo::list_admin(state.pool(), status.map(|s| s.as_str()), limit, offset).await?;
+
+    record_logged(
+        state.pool(),
+        &AuditEntry::admin(user.id, ACTION_STATS, client_ip(&headers)),
+    )
+    .await;
 
     let items = rows.iter().map(AdminFeedbackItem::from_row).collect();
     let response = AdminFeedbackListResponse { items, total };
