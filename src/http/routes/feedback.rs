@@ -340,16 +340,21 @@ fn validate(raw: &RawFields) -> Result<Validated, AppError> {
         None => Importance::Sometimes,
     };
 
-    // Контекст: JSON-объект ≤ 8 КБ (§4: ключ «context», до 8 КБ).
+    // Контекст: JSON-объект ≤ 8 КБ (§4: ключ «context», до 8 КБ). Пустое поле
+    // означает {} (файлы/тела без context не должны падать).
     if raw.context.len() > MAX_CONTEXT_BYTES {
         return Err(AppError::BadRequest(
             "поле context не должен превышать 8 КБ".to_owned(),
         ));
     }
-    let context: serde_json::Value = serde_json::from_str(&raw.context).map_err(|err| {
-        tracing::warn!(error = %err, "feedback: context не разбирается как JSON");
-        AppError::BadRequest("поле context должно быть валидным JSON".to_owned())
-    })?;
+    let context: serde_json::Value = if raw.context.trim().is_empty() {
+        serde_json::Value::Object(serde_json::Map::new())
+    } else {
+        serde_json::from_str(&raw.context).map_err(|err| {
+            tracing::warn!(error = %err, "feedback: context не разбирается как JSON");
+            AppError::BadRequest("поле context должно быть валидным JSON".to_owned())
+        })?
+    };
     if !context.is_object() {
         return Err(AppError::BadRequest(
             "поле context должен быть JSON-объектом".to_owned(),
