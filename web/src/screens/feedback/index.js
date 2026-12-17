@@ -311,7 +311,7 @@ export function createFeedbackScreen({
 
     try {
       const created = await client.postFeedback(payload);
-      const id = created?.id ?? null;
+      const id = created?.id ?? created?.data?.id ?? null;
       state.sending = false;
       state.sent = true;
       state.shortId = id ? String(id).slice(0, 8) : '—';
