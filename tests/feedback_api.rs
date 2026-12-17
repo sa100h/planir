@@ -46,16 +46,17 @@ const TOKEN: &str = "123456:TEST-FIXTURE-TOKEN";
 /// Граница multipart для фикстур (не пересекается с реальными boundary).
 const BOUNDARY: &str = "----feedbackTestBoundary42";
 
-/// Несуществующий порт Redis — событие "не поднят" без падения.
-const UNREACHABLE_REDIS: &str = "redis://127.0.0.1:1";
-
-/// Redis для испытания лимита (пустые значения — «не задано»).
+/// Redis для испытаний. Если REDIS_URL не задан, пробуем по умолчанию
+/// 127.0.0.1:6379 (как в tests/ratelimit.rs); если он тоже недоступен,
+/// испытания лимита пропускаются с причиной — `cargo test` без стенда не падает.
 fn redis_url() -> String {
+    // Пустое значение — это «не задано»: иначе Client::open("") падает
+    // с InvalidClientConfig и испытание валится вместо пропуска с причиной.
     std::env::var("REDIS_URL")
         .ok()
         .map(|url| url.trim().to_owned())
         .filter(|url| !url.is_empty())
-        .unwrap_or_else(|| UNREACHABLE_REDIS.to_owned())
+        .unwrap_or_else(|| "redis://127.0.0.1:6379".to_owned())
 }
 
 /// Строка подключения из `DATABASE_URL`, с фоллбеком на локальный `planner`.
@@ -86,6 +87,14 @@ fn enc(value: &str) -> String {
 fn unique_uid() -> i64 {
     let random = Uuid::new_v4().as_u128() % 1_000_000_000;
     -((random as i64) + 1)
+}
+
+/// Уникальный админский `tg_user_id` испытания (положительный: clap не
+/// принимает значение, начинающееся с '-'). Настоящие id в БД — до 910500099,
+/// фикстура лежит далеко за ним и никогда не совпадает с настоящим юзером.
+fn unique_admin_uid() -> i64 {
+    let random = Uuid::new_v4().as_u128() % 999_999;
+    9_990_000_000 + random as i64
 }
 
 /// Фикстура Telegram-юзера с валидной подписью `initData`.
@@ -166,9 +175,6 @@ impl Harness {
         plannir::db::run_migrations(&pool).await?;
 
         let redis = redis_url();
-        // Админы идут через ENV, а не через флаг: clap отклоняет значение
-        // вида "-123" как опцию (тест-фикстуры намеренно отрицательные).
-        std::env::set_var("ADMIN_TELEGRAM_IDS", admin_ids.iter().map(i64::to_string).collect::<Vec<_>>().join(","));
         let mut argv: Vec<String> = vec![
             "plannir".to_owned(),
             "--database-url".to_owned(),
@@ -178,8 +184,11 @@ impl Harness {
             "--telegram-bot-token".to_owned(),
             TOKEN.to_owned(),
         ];
+        if !admin_ids.is_empty() {
+            argv.push("--admin-telegram-ids".to_owned());
+            argv.push(admin_ids.iter().map(i64::to_string).collect::<Vec<_>>().join(","));
+        }
         let config = Config::parse_from(argv);
-        std::env::remove_var("ADMIN_TELEGRAM_IDS");
 
         let storage = if with_storage {
             Some(Arc::new(InMemoryStore::new()))
@@ -489,12 +498,11 @@ async fn rate_limit_returns_429_after_ten_per_day() -> Result<(), Box<dyn Error>
 
     // Redis нужен живой: иначе лимит fail-open и 429 не получить.
     let redis = redis_url();
-    if redis == UNREACHABLE_REDIS {
-        eprintln!("[пропуск] REDIS_URL не задан — лимит 429 не проверяется");
-        return Ok(());
-    }
     let client = redis::Client::open(redis)?;
-    let mut conn = client.get_multiplexed_async_connection().await?;
+    let Ok(mut conn) = client.get_multiplexed_async_connection().await else {
+        eprintln!("[пропуск] Redis недоступен — лимит 429 не проверяется");
+        return Ok(());
+    };
     if redis::cmd("PING").query_async::<String>(&mut conn).await.is_err() {
         eprintln!("[пропуск] Redis недоступен — лимит 429 не проверяется");
         return Ok(());
@@ -522,7 +530,7 @@ async fn rate_limit_returns_429_after_ten_per_day() -> Result<(), Box<dyn Error>
 
 #[tokio::test]
 async fn admin_routes_deny_normal_user_403() -> Result<(), Box<dyn Error>> {
-    let admin_uid = unique_uid();
+    let admin_uid = unique_admin_uid();
     let Some(harness) = Harness::new(&[admin_uid], false).await? else {
         eprintln!("[пропуск] PostgreSQL недоступен");
         return Ok(());
@@ -547,7 +555,7 @@ async fn admin_routes_deny_normal_user_403() -> Result<(), Box<dyn Error>> {
 
 #[tokio::test]
 async fn admin_patch_flow_200_and_409() -> Result<(), Box<dyn Error>> {
-    let admin_uid = unique_uid();
+    let admin_uid = unique_admin_uid();
     let Some(harness) = Harness::new(&[admin_uid], false).await? else {
         eprintln!("[пропуск] PostgreSQL недоступен");
         return Ok(());
