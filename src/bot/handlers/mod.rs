@@ -196,6 +196,9 @@ pub struct Dispatcher {
     files: Option<Arc<dyn BotFiles>>,
     /// Конфигурация: по ней выбирается извлекатель полей при правке (P4-T5).
     config: Config,
+    /// Redis для лимитера fallback-попыток кода PWA (0.6.0-1). `None` — без
+    /// лимита (fail-open).
+    redis: Option<redis::Client>,
 }
 
 impl Dispatcher {
@@ -216,12 +219,19 @@ impl Dispatcher {
             storage: storage::from_config(config),
             files,
             config: config.clone(),
+            redis: None,
         }
     }
 
     /// Подменить объектное хранилище (нужно HTTP-слою и испытаниям).
     pub fn with_storage(mut self, storage: Option<Arc<dyn ObjectStore>>) -> Self {
         self.storage = storage;
+        self
+    }
+
+    /// Назначить Redis для лимитера fallback-попыток кода PWA (0.6.0-1).
+    pub fn with_redis(mut self, redis: redis::Client) -> Self {
+        self.redis = Some(redis);
         self
     }
 
@@ -316,6 +326,19 @@ impl Dispatcher {
                 .await;
         }
 
+        // PWA-вход (0.6.0-1): подтверждение/отмена входа и отзыв устройства —
+        // ДО проверки согласия: это сам вход, а не данные.
+        if matches!(
+            action,
+            CallbackAction::PwaApprove { .. }
+                | CallbackAction::PwaReject { .. }
+                | CallbackAction::PwaRevoke { .. }
+        ) {
+            return self
+                .pwa_callback(callback_id, chat_id, position, action, profile.clone())
+                .await;
+        }
+
         if profile.consent_at.is_none() {
             self.api
                 .answer_callback_query(callback_id, Some(help::NEED_CONSENT), true)
@@ -376,6 +399,10 @@ impl Dispatcher {
             CallbackAction::FeedbackTake { .. }
             | CallbackAction::FeedbackReject { .. }
             | CallbackAction::FeedbackAsk { .. } => Ok(()),
+            // Обработано выше — до проверки согласия (0.6.0-1).
+            CallbackAction::PwaApprove { .. }
+            | CallbackAction::PwaReject { .. }
+            | CallbackAction::PwaRevoke { .. } => Ok(()),
         }
     }
 
@@ -840,6 +867,21 @@ impl Dispatcher {
                 .await;
         }
 
+        // PWA-вход (0.6.0-1): deep-link /start pwa_<request_id> — бот присылает код.
+        // До consent-гейта: это вход, а не данные.
+        if let Some(arg) = text.strip_prefix("/start").map(str::trim) {
+            if let Some(payload) = arg.strip_prefix("pwa_") {
+                let payload = payload.split_whitespace().next().unwrap_or("");
+                return self.cmd_start_pwa(chat_id, tg_user_id, payload).await;
+            }
+        }
+
+        // PWA-вход: сообщение ровно из 6 цифр — fallback для слабых клавиатур
+        // (ТЗ §3.5). До consent-гейта: подтверждение входа не читает данные.
+        if let Some(code) = callbacks::text_code(text) {
+            return self.pwa_code_fallback(chat_id, tg_user_id, code).await;
+        }
+
         match classify(text) {
             Incoming::Command(command) => self.run_command(chat_id, tg_user_id, command).await,
             Incoming::UnknownCommand(name) => {
@@ -973,6 +1015,238 @@ impl UpdateHandler for Dispatcher {
             }
         })
     }
+    /// Кнопки PWA-входа (0.6.0-1, ТЗ §3.5): подтверждение/отмена входа
+    /// и отзыв устройства. Проверка до consent-гейта — это сам вход,
+    /// а не данные.
+    pub(crate) async fn pwa_callback(
+        &self,
+        callback_id: &str,
+        chat_id: i64,
+        position: Option<(i64, i32)>,
+        action: CallbackAction,
+        profile: UserProfile,
+    ) -> Result<(), AppError> {
+        let tg_user_id = profile.tg_user_id;
+        let pool = &self.pool;
+        match action {
+            CallbackAction::PwaApprove { request_id } => {
+                let row = sqlx::query(
+                    "SELECT status, expires_at FROM pwa_login_requests WHERE id = $1",
+                )
+                .bind(request_id)
+                .fetch_optional(pool)
+                .await?;
+                let Some(row) = row else {
+                    return self
+                        .api
+                        .answer_callback_query(callback_id, Some("Запрос устарел"), true)
+                        .await;
+                };
+                let status: String = sqlx::Row::get(&row, "status");
+                let expires_at: chrono::DateTime<chrono::Utc> = sqlx::Row::get(&row, "expires_at");
+                if status != "pending" {
+                    return self
+                        .api
+                        .answer_callback_query(callback_id, Some("Уже обработано"), false)
+                        .await;
+                }
+                if expires_at <= chrono::Utc::now() {
+                    return self
+                        .api
+                        .answer_callback_query(callback_id, Some("Запрос устарел"), true)
+                        .await;
+                }
+                let updated = sqlx::query(
+                    "UPDATE pwa_login_requests SET status = 'approved', tg_user_id = $1, approved_at = now() \
+                     WHERE id = $2 AND status = 'pending'",
+                )
+                .bind(tg_user_id)
+                .bind(request_id)
+                .execute(pool)
+                .await?;
+                if updated.rows_affected() == 0 {
+                    return self
+                        .api
+                        .answer_callback_query(callback_id, Some("Уже обработано"), false)
+                        .await;
+                }
+                self.edit_pwa_message(
+                    position,
+                    chat_id,
+                    "✅ Вход подтверждён. Возвращайтесь в приложение.",
+                )
+                .await?;
+                self.api
+                    .answer_callback_query(callback_id, Some("Вход подтверждён"), false)
+                    .await
+            }
+            CallbackAction::PwaReject { request_id } => {
+                let row = sqlx::query("SELECT status FROM pwa_login_requests WHERE id = $1")
+                    .bind(request_id)
+                    .fetch_optional(pool)
+                    .await?;
+                let Some(row) = row else {
+                    return self
+                        .api
+                        .answer_callback_query(callback_id, Some("Запрос устарел"), true)
+                        .await;
+                };
+                let status: String = sqlx::Row::get(&row, "status");
+                if status != "pending" {
+                    return self
+                        .api
+                        .answer_callback_query(callback_id, Some("Уже обработано"), false)
+                        .await;
+                }
+                let updated = sqlx::query(
+                    "UPDATE pwa_login_requests SET status = 'rejected' \
+                     WHERE id = $1 AND status = 'pending'",
+                )
+                .bind(request_id)
+                .execute(pool)
+                .await?;
+                if updated.rows_affected() == 0 {
+                    return self
+                        .api
+                        .answer_callback_query(callback_id, Some("Уже обработано"), false)
+                        .await;
+                }
+                self.edit_pwa_message(
+                    position,
+                    chat_id,
+                    "❌ Вход отменён. Запрос в приложении можно повторить.",
+                )
+                .await?;
+                self.api
+                    .answer_callback_query(callback_id, Some("Вход отменён"), false)
+                    .await
+            }
+            CallbackAction::PwaRevoke { device_id } => {
+                let row = sqlx::query(
+                    "SELECT revoked_at FROM pwa_devices WHERE id = $1 AND user_id = $2",
+                )
+                .bind(device_id)
+                .bind(profile.id)
+                .fetch_optional(pool)
+                .await?;
+                let Some(row) = row else {
+                    return self
+                        .api
+                        .answer_callback_query(callback_id, Some("Устройство не найдено"), true)
+                        .await;
+                };
+                let revoked_at: Option<chrono::DateTime<chrono::Utc>> =
+                    sqlx::Row::get(&row, "revoked_at");
+                if revoked_at.is_some() {
+                    return self
+                        .api
+                        .answer_callback_query(callback_id, Some("Уже отозвано"), true)
+                        .await;
+                }
+                sqlx::query(
+                    "UPDATE pwa_devices SET revoked_at = now() \
+                     WHERE id = $1 AND revoked_at IS NULL",
+                )
+                .bind(device_id)
+                .execute(pool)
+                .await?;
+                self.edit_pwa_message(
+                    position,
+                    chat_id,
+                    "Устройство отозвано. Если это были не вы — смените пароль Telegram \
+                     и проверьте активные сессии.",
+                )
+                .await?;
+                self.api
+                    .answer_callback_query(callback_id, Some("Устройство отозвано"), false)
+                    .await
+            }
+            _ => Ok(()),
+        }
+    }
+
+    /// Редактирует сообщение с кнопками PWA-входа либо отправляет новое,
+    /// если сообщение недоступно (старое/инaccessible).
+    async fn edit_pwa_message(
+        &self,
+        position: Option<(i64, i32)>,
+        chat_id: i64,
+        text: &str,
+    ) -> Result<(), AppError> {
+        if let Some((_, message_id)) = position {
+            self.api.edit_message_text(chat_id, message_id, text, None).await
+        } else {
+            self.api.send_message(chat_id, text, None).await
+        }
+    }
+
+    /// Fallback §3.5: сообщение ровно из 6 цифр — подтверждение входа по коду.
+    ///
+    /// Нашёл активный pending-запрос с таким кодом (≤10 мин) — тот же финал,
+    /// что и по кнопке. Не нашёл — неудача в счётчике (5/час/пользователь).
+    pub(crate) async fn pwa_code_fallback(
+        &self,
+        chat_id: i64,
+        tg_user_id: i64,
+        code: &str,
+    ) -> Result<(), AppError> {
+        let pool = &self.pool;
+        let row = sqlx::query(
+            "SELECT id FROM pwa_login_requests \
+             WHERE code = $1 AND status = 'pending' \
+               AND expires_at > now() \
+               AND created_at > now() - interval '10 minutes' \
+             ORDER BY created_at DESC LIMIT 1",
+        )
+        .bind(code)
+        .fetch_optional(pool)
+        .await?;
+
+        if let Some(row) = row {
+            let request_id: uuid::Uuid = sqlx::Row::get(&row, "id");
+            let updated = sqlx::query(
+                "UPDATE pwa_login_requests SET status = 'approved', tg_user_id = $1, approved_at = now() \
+                 WHERE id = $2 AND status = 'pending' AND expires_at > now()",
+            )
+            .bind(tg_user_id)
+            .bind(request_id)
+            .execute(pool)
+            .await?;
+            if updated.rows_affected() == 0 {
+                // Запрос успел встать в approved между SELECT и UPDATE — это
+                // успех, не неудача.
+                return self.api.send_message(chat_id, "✅ Вход подтверждён", None).await;
+            }
+            return self.api.send_message(chat_id, "✅ Вход подтверждён", None).await;
+        }
+
+        // Нет активного запроса — неудачная попытка в счётчике.
+        let subject = format!("uid:{tg_user_id}");
+        if let Some(client) = self.redis.as_ref() {
+            match crate::ratelimit::check_with(
+                client,
+                crate::ratelimit::Scope::PwaCodeFallback,
+                &subject,
+            )
+            .await
+            {
+                crate::ratelimit::Decision::Limited { .. } => {
+                    return self
+                        .api
+                        .send_message(chat_id, "Слишком много попыток, попробуйте позже.", None)
+                        .await;
+                }
+                crate::ratelimit::Decision::Allowed { .. }
+                | crate::ratelimit::Decision::FailOpen => {}
+            }
+        }
+        self.api
+            .send_message(chat_id, "Код не найден или устарел.", None)
+            .await
+    }
+
+}
+
 }
 
 /// Имя варианта апдейта — для логов (в `Debug` может быть PII переписки).

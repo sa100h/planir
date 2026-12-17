@@ -156,7 +156,15 @@ pub enum Decision {
 /// Запрос учитывается только при [`Decision::Allowed`]; при превышении и при
 /// fail-open счётчик не растёт.
 pub async fn check(state: &AppState, scope: Scope, subject: &str) -> Decision {
-    match tokio::time::timeout(CHECK_TIMEOUT, evaluate(state, scope, subject)).await {
+    check_with(state.redis_client(), scope, subject).await
+}
+
+/// Проверить и учесть запрос `subject` в области `scope` через прямой клиент Redis.
+///
+/// Общая логика [`check`], принимающая `redis::Client` отдельно — чтобы боту
+/// (у которого нет `AppState`) не приходилось его собирать ради лимитера.
+pub async fn check_with(client: &redis::Client, scope: Scope, subject: &str) -> Decision {
+    match tokio::time::timeout(CHECK_TIMEOUT, evaluate(client, scope, subject)).await {
         Ok(Ok(decision)) => decision,
         Ok(Err(err)) => {
             tracing::error!(
@@ -180,8 +188,8 @@ pub async fn check(state: &AppState, scope: Scope, subject: &str) -> Decision {
 }
 
 /// Запрос к Redis и разбор ответа скрипта.
-async fn evaluate(state: &AppState, scope: Scope, subject: &str) -> Result<Decision, AppError> {
-    let mut conn = state.redis_connection().await?;
+async fn evaluate(client: &redis::Client, scope: Scope, subject: &str) -> Result<Decision, AppError> {
+    let mut conn = client.get_multiplexed_async_connection().await?;
     let quota = scope.quota();
     let now_ms = unix_millis();
     // Уникальный участник множества: две отметки в одну миллисекунду не должны
