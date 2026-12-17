@@ -144,6 +144,18 @@ async fn start(
         .unwrap_or_default();
 
     let pool = state.pool();
+
+    // ТЗ §3.1: заявки старше суток чистятся (при создании нового запроса).
+    // Ошибка очистки не должна ронять создание заявки — лог и продолжаем.
+    if let Err(err) = sqlx::query(
+        "DELETE FROM pwa_login_requests WHERE expires_at < now() - interval '1 day'",
+    )
+    .execute(pool)
+    .await
+    {
+        tracing::warn!(error = %err, "pwa: очистка старых заявок не удалась");
+    }
+
     let expires_at = chrono::Utc::now() + chrono::Duration::seconds(START_TTL_SECS);
     let created_ip = ip.filter(|s| !s.is_empty());
 
