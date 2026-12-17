@@ -15,15 +15,12 @@ use crate::bot::api::BotApi;
 use crate::bot::handlers::callbacks::CallbackAction;
 use crate::error::AppError;
 use crate::feedback::dto::OwnerNotification;
-use crate::feedback::{FeedbackKind, FeedbackStatus, Importance};
+use crate::feedback::{FeedbackKind, Importance};
 
 /// Эмодзи и подписи кнопок (§8).
 pub const BTN_TAKE: &str = "Взять";
 pub const BTN_REJECT: &str = "Отклонить";
 pub const BTN_ASK: &str = "Уточнить";
-
-/// Переход состояния при нажатии «Взять» (§8).
-pub const TAKE_TARGET: FeedbackStatus = FeedbackStatus::Triaged;
 
 /// Подпись типа заявки (§8: «неудобно» — как в примере ТЗ, но с заглавной).
 pub fn kind_label(kind: FeedbackKind) -> &'static str {
@@ -56,11 +53,6 @@ pub fn screen_label(screen: &str) -> String {
         "feedback" => "Обратная связь".to_owned(),
         other => other.to_owned(),
     }
-}
-
-/// Статусы, из которых `reject` разрешён (§8: `new|triaged → rejected`).
-pub fn reject_allowed(status: FeedbackStatus) -> bool {
-    matches!(status, FeedbackStatus::New | FeedbackStatus::Triaged)
 }
 
 /// Экранирование пользовательского текста для HTML-сообщения (§8).
@@ -161,31 +153,7 @@ pub async fn send_owner_notification(
         .await
 }
 
-/// Текст сообщения после смены статуса: исходное сообщение + строка статуса
-/// (§8 — edit, убрать кнопки).
-pub fn status_line(action: &str, short_id: &str) -> String {
-    format!("{action}: #{short_id}")
-}
-
-/// Сообщение владельцу при нажатии «Взять» (§8): edit сообщения + ответ.
-pub fn take_reply(short_id: &str) -> String {
-    format!("Взято: #{}", escape_html(short_id))
-}
-
-/// Сообщение владельцу при нажатии «Отклонить» (§8).
-pub fn reject_reply(short_id: &str) -> String {
-    format!("Отклонено: #{}", escape_html(short_id))
-}
-
-/// Подсказка владельцу при нажатии «Уточнить» (§8).
-pub fn ask_reply(short_id: &str) -> String {
-    format!(
-        "Напишите уточнение ответом на это сообщение — запишу в заявку #{}",
-        escape_html(short_id)
-    )
-}
-
-/// Строка-статусв середину отредактированного сообщения.
+/// Статусная строка после редактирования уведомления (§8).
 pub fn with_status_line(original_text: &str, status_line_text: &str) -> String {
     format!("{original_text}\n\n{status_line_text}")
 }
