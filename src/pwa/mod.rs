@@ -162,9 +162,18 @@ mod tests {
         assert_eq!(effective_request_status("pending", expired, now), "expired");
         assert_eq!(effective_request_status("pending", future, now), "pending");
         // Не-pending статусы сохраняются как есть.
-        assert_eq!(effective_request_status("approved", expired, now), "approved");
-        assert_eq!(effective_request_status("rejected", future, now), "rejected");
-        assert_eq!(effective_request_status("consumed", expired, now), "consumed");
+        assert_eq!(
+            effective_request_status("approved", expired, now),
+            "approved"
+        );
+        assert_eq!(
+            effective_request_status("rejected", future, now),
+            "rejected"
+        );
+        assert_eq!(
+            effective_request_status("consumed", expired, now),
+            "consumed"
+        );
         assert_eq!(effective_request_status("expired", future, now), "expired");
         // Неизвестный статус → "unknown" (вызывающий код откажет на нём).
         assert_eq!(effective_request_status("garbage", future, now), "unknown");
