@@ -244,11 +244,23 @@ export function serializeContext(context) {
  * @returns {Promise<Blob>} сжатый JPEG.
  */
 export async function compressScreenshot(file) {
+  if (!file) {
+    throw new Error('Файл не выбран.');
+  }
+  // Canvas-окружение проверяется напрямую: фейковая модель в испытаниях
+  // (document.createElement разрешён, но getContext — нет) обязана честно
+  // выбросить «недоступно», а не падать в неизвестном месте.
   if (typeof document === 'undefined' || typeof URL.createObjectURL !== 'function') {
     throw new Error('Сжатие скриншота недоступно в текущем окружении.');
   }
-  if (!file) {
-    throw new Error('Файл не выбран.');
+  let probeCanvas = null;
+  try {
+    probeCanvas = document.createElement('canvas');
+  } catch {
+    probeCanvas = null;
+  }
+  if (!probeCanvas || typeof probeCanvas.getContext !== 'function') {
+    throw new Error('Сжатие скриншота недоступно в текущем окружении.');
   }
   const url = URL.createObjectURL(file);
   try {
