@@ -129,11 +129,14 @@ fn build_state(config: &Config, pool: sqlx::PgPool, redis: redis::Client) -> App
             .with_calendar_keyring(keyring);
     };
 
-    let dispatcher = Dispatcher::new(pool.clone(), plannir::bot::BotApi::new(token), config)
-        .with_storage(store.clone());
+    // Один BotApi на сервис: диспетчер и HTTP-роутеры (уведомление владельцу, §8).
+    let bot_api = Arc::new(plannir::bot::BotApi::new(token));
+    let dispatcher =
+        Dispatcher::new(pool.clone(), bot_api.as_ref().clone(), config).with_storage(store.clone());
     tracing::info!("бот: команды включены (/start, /tasks, /settings, /calendar)");
     AppState::with_updates(config.clone(), pool, redis, Arc::new(dispatcher))
         .with_storage(store)
+        .with_bot_api(Some(bot_api))
         .with_calendar_keyring(keyring)
 }
 

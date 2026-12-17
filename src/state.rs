@@ -13,6 +13,7 @@ use std::time::Duration;
 use redis::aio::MultiplexedConnection;
 use sqlx::PgPool;
 
+use crate::bot::api::BotApi;
 use crate::bot::webhook::{LoggingUpdateHandler, UpdateHandler};
 use crate::config::Config;
 use crate::crypto::envelope::Keyring;
@@ -36,6 +37,8 @@ struct Inner {
     shutdown: Shutdown,
     updates: Arc<dyn UpdateHandler>,
     storage: Option<Arc<dyn ObjectStore>>,
+    /// Клиент Bot API (уведомление владельцу, §8 ТЗ); `None` — не сконфигурирован.
+    bot_api: Option<Arc<BotApi>>,
     /// Ключи конверта секретов календаря (P5-T6); `None` — создание
     /// подключения из Mini App отвечает 503, а не пишет пароль открытым текстом.
     calendar_keyring: Option<Keyring>,
@@ -64,6 +67,7 @@ impl AppState {
                 shutdown: Shutdown::new(),
                 updates,
                 storage: None,
+                bot_api: None,
                 calendar_keyring: None,
             }),
         }
@@ -104,6 +108,24 @@ impl AppState {
             }
         }
         self
+    }
+
+    /// Подключить клиент Bot API (уведомление владельцу, §8 ТЗ).
+    ///
+    /// Без него `POST /api/v1/feedback` создаёт заявку без уведомления и логом.
+    pub fn with_bot_api(mut self, bot_api: Option<Arc<BotApi>>) -> Self {
+        match Arc::get_mut(&mut self.inner) {
+            Some(inner) => inner.bot_api = bot_api,
+            // Состояние уже разделено — вернуть клиент некуда: пишем в лог,
+            // а не паникуем (`expect` на живом пути запрещён).
+            None => tracing::warn!("bot_api: состояние уже разделено — клиент не подключён"),
+        }
+        self
+    }
+
+    /// Клиент Bot API; `None` — не сконфигурирован (уведомления отключаются).
+    pub fn bot_api(&self) -> Option<&Arc<BotApi>> {
+        self.inner.bot_api.as_ref()
     }
 
     /// Ключи конверта секретов календаря; `None` — не сконфигурированы (P5-T6).
