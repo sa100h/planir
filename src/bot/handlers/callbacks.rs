@@ -169,15 +169,15 @@ pub fn parse(data: &str) -> Option<CallbackAction> {
         }),
         // Кнопки уведомления владельцу (§8): 8 hex-символов — короткое id,
         // право по БД проверяет вызывающая сторона, не разбор.
-        [FEEDBACK_PREFIX, "take", short] => valid_short_id(short).map(|short_id| {
-            CallbackAction::FeedbackTake { short_id }
-        }),
-        [FEEDBACK_PREFIX, "reject", short] => valid_short_id(short).map(|short_id| {
-            CallbackAction::FeedbackReject { short_id }
-        }),
-        [FEEDBACK_PREFIX, "ask", short] => valid_short_id(short).map(|short_id| {
-            CallbackAction::FeedbackAsk { short_id }
-        }),
+        [FEEDBACK_PREFIX, "take", short] => {
+            valid_short_id(short).map(|short_id| CallbackAction::FeedbackTake { short_id })
+        }
+        [FEEDBACK_PREFIX, "reject", short] => {
+            valid_short_id(short).map(|short_id| CallbackAction::FeedbackReject { short_id })
+        }
+        [FEEDBACK_PREFIX, "ask", short] => {
+            valid_short_id(short).map(|short_id| CallbackAction::FeedbackAsk { short_id })
+        }
         _ => None,
     }
 }
