@@ -2,7 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use super::{FeedbackKind, FeedbackStatus, FeedbackRow};
+use super::{FeedbackKind, FeedbackRow, FeedbackStatus};
 
 /// Ответ `POST /api/v1/feedback` (201, §6.1).
 #[derive(Debug, Clone, Serialize)]

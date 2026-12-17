@@ -23,10 +23,10 @@ use crate::error::AppError;
 use crate::feedback::dto::{AdminFeedbackItem, AdminFeedbackListResponse, PatchFeedbackRequest};
 use crate::feedback::repo;
 use crate::feedback::{FeedbackStatus, MAX_NOTE_LEN};
-use uuid::Uuid;
 use crate::jobs::queue;
 use crate::state::AppState;
 use crate::telemetry::mask::Masker;
+use uuid::Uuid;
 
 /// Группа админ-маршрутов.
 pub fn router() -> Router<AppState> {
@@ -177,7 +177,6 @@ fn pairs(rows: &[(String, i64)]) -> Value {
     Value::Object(object)
 }
 
-
 // ---------- 0.5.0-1 · заявки обратной связи ----------
 
 /// Параметры фильтра списка (§6.4).
@@ -204,7 +203,9 @@ async fn feedback_list(
     let status = match query.status {
         Some(raw) => {
             let parsed = FeedbackStatus::parse(raw.trim()).ok_or_else(|| {
-                AppError::BadRequest("status должен быть new, triaged, planned, done или rejected".to_owned())
+                AppError::BadRequest(
+                    "status должен быть new, triaged, planned, done или rejected".to_owned(),
+                )
             })?;
             Some(parsed)
         }
@@ -214,7 +215,9 @@ async fn feedback_list(
     let limit = match query.limit {
         Some(limit) if (1..=100).contains(&limit) => limit,
         Some(_) => {
-            return Err(AppError::BadRequest("limit должен быть в диапазоне 1..100".to_owned()));
+            return Err(AppError::BadRequest(
+                "limit должен быть в диапазоне 1..100".to_owned(),
+            ));
         }
         None => 50,
     };
@@ -224,17 +227,14 @@ async fn feedback_list(
         None => 0,
     };
 
-    let (rows, total) = repo::list_admin(
-        state.pool(),
-        status.map(|s| s.as_str()),
-        limit,
-        offset,
-    )
-    .await?;
+    let (rows, total) =
+        repo::list_admin(state.pool(), status.map(|s| s.as_str()), limit, offset).await?;
 
     let items = rows.iter().map(AdminFeedbackItem::from_row).collect();
     let response = AdminFeedbackListResponse { items, total };
-    Ok(Json(json!({ "data": serde_json::to_value(&response).unwrap() })))
+    Ok(Json(
+        json!({ "data": serde_json::to_value(&response).unwrap() }),
+    ))
 }
 
 /// `PATCH /api/v1/admin/feedback/{id}` — смена статуса (§6.4).
@@ -271,9 +271,7 @@ async fn feedback_patch(
     let row = repo::find(state.pool(), id)
         .await?
         .ok_or(AppError::NotFound)?;
-    let current = row
-        .status_enum()
-        .ok_or_else(|| AppError::Internal)?;
+    let current = row.status_enum().ok_or_else(|| AppError::Internal)?;
     if !current.can_transition_to(target) {
         return Err(AppError::Conflict(format!(
             "переход {} -> {} недопустим",

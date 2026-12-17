@@ -116,15 +116,17 @@ pub async fn list_admin(
     offset: i64,
 ) -> Result<(Vec<FeedbackRow>, i64), sqlx::Error> {
     let total: i64 = match status {
-        Some(status) => sqlx::query_scalar(
-            "SELECT count(*) FROM feedback WHERE status = $1",
-        )
-        .bind(status)
-        .fetch_one(pool)
-        .await?,
-        None => sqlx::query_scalar("SELECT count(*) FROM feedback")
-            .fetch_one(pool)
-            .await?,
+        Some(status) => {
+            sqlx::query_scalar("SELECT count(*) FROM feedback WHERE status = $1")
+                .bind(status)
+                .fetch_one(pool)
+                .await?
+        }
+        None => {
+            sqlx::query_scalar("SELECT count(*) FROM feedback")
+                .fetch_one(pool)
+                .await?
+        }
     };
     let rows = match status {
         Some(status) => {

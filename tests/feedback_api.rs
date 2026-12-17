@@ -75,8 +75,18 @@ fn enc(value: &str) -> String {
     let mut out = String::new();
     for byte in value.as_bytes() {
         match byte {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'!' | b'~' | b'*'
-            | b'\'' | b'(' | b')' => out.push(*byte as char),
+            b'A'..=b'Z'
+            | b'a'..=b'z'
+            | b'0'..=b'9'
+            | b'-'
+            | b'_'
+            | b'.'
+            | b'!'
+            | b'~'
+            | b'*'
+            | b'\''
+            | b'('
+            | b')' => out.push(*byte as char),
             _ => out.push_str(&format!("%{byte:02X}")),
         }
     }
@@ -102,9 +112,8 @@ fn init_data(uid: i64) -> Result<String, Box<dyn Error>> {
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)?
         .as_secs();
-    let user = format!(
-        r#"{{"id":{uid},"first_name":"Owner","username":"testuser","language_code":"ru"}}"#
-    );
+    let user =
+        format!(r#"{{"id":{uid},"first_name":"Owner","username":"testuser","language_code":"ru"}}"#);
     let auth_date = now.to_string();
     let hash = sign_fields(
         &[("auth_date", auth_date.as_str()), ("user", user.as_str())],
@@ -186,7 +195,13 @@ impl Harness {
         ];
         if !admin_ids.is_empty() {
             argv.push("--admin-telegram-ids".to_owned());
-            argv.push(admin_ids.iter().map(i64::to_string).collect::<Vec<_>>().join(","));
+            argv.push(
+                admin_ids
+                    .iter()
+                    .map(i64::to_string)
+                    .collect::<Vec<_>>()
+                    .join(","),
+            );
         }
         let config = Config::parse_from(argv);
 
@@ -329,7 +344,10 @@ async fn consented(harness: &Harness, uid: i64) -> Result<(), Box<dyn Error>> {
 fn assert_created(body: &Value) -> Result<(String, String), Box<dyn Error>> {
     let data = body["data"].as_object().ok_or("data отсутствует")?;
     let id = data["id"].as_str().ok_or("id отсутствует")?.to_owned();
-    let short = data["short"].as_str().ok_or("short отсутствует")?.to_owned();
+    let short = data["short"]
+        .as_str()
+        .ok_or("short отсутствует")?
+        .to_owned();
     assert_eq!(short.len(), 8, "short — 8 hex-символов: {short}");
     Uuid::parse_str(&id)?;
     Ok((id, short))
@@ -344,19 +362,32 @@ async fn create_returns_201_and_row_in_list() -> Result<(), Box<dyn Error>> {
     let uid = unique_uid();
     consented(&harness, uid).await?;
 
-    let parts = Harness::valid_parts("ux", "заголовок заявки", "текст заявки, достаточно длинный для проверки");
+    let parts = Harness::valid_parts(
+        "ux",
+        "заголовок заявки",
+        "текст заявки, достаточно длинный для проверки",
+    );
     let response = harness.post_feedback(uid, &parts).await?;
-    assert_eq!(response.status(), StatusCode::CREATED, "тело: {:?}", response.bytes().await?);
+    assert_eq!(
+        response.status(),
+        StatusCode::CREATED,
+        "тело: {:?}",
+        response.bytes().await?
+    );
 
     // Строки выросли к тому же пользователю на одну.
     let rows = harness.feedback_rows_for(uid).await?;
     assert_eq!(rows, 1);
 
     // Список отдаёт заявку, отсортированную новыми сверху.
-    let response = harness.call(Method::GET, "/api/v1/me/feedback", uid, None).await?;
+    let response = harness
+        .call(Method::GET, "/api/v1/me/feedback", uid, None)
+        .await?;
     assert_eq!(response.status(), StatusCode::OK);
     let body: Value = response.json().await?;
-    let items = body["data"]["items"].as_array().ok_or("items отсутствует")?;
+    let items = body["data"]["items"]
+        .as_array()
+        .ok_or("items отсутствует")?;
     assert_eq!(items.len(), 1);
     assert_eq!(items[0]["kind"], "ux");
     assert_eq!(items[0]["status"], "new");
@@ -376,7 +407,12 @@ async fn create_with_screenshot_uploads_to_storage_and_serves_it() -> Result<(),
     consented(&harness, uid).await?;
 
     let png = Harness::png_bytes();
-    let parts = Harness::valid_parts_with_file("feature", "заголовок заявки", "текст заявки со скриншотом", png);
+    let parts = Harness::valid_parts_with_file(
+        "feature",
+        "заголовок заявки",
+        "текст заявки со скриншотом",
+        png,
+    );
     let response = harness.post_feedback(uid, &parts).await?;
     if response.status() != StatusCode::CREATED {
         let status = response.status();
@@ -394,7 +430,10 @@ async fn create_with_screenshot_uploads_to_storage_and_serves_it() -> Result<(),
         .find(|key| key.starts_with(&format!("feedback/{id}/")) && key.ends_with(".png"))
         .cloned()
         .ok_or("скриншот не записан в хранилище")?;
-    assert_eq!(storage.bytes(&key).ok_or("объект отсутствует")?.len(), png.len());
+    assert_eq!(
+        storage.bytes(&key).ok_or("объект отсутствует")?.len(),
+        png.len()
+    );
 
     // Screenshot отдаётся с правильным content-type.
     let response = harness
@@ -407,7 +446,10 @@ async fn create_with_screenshot_uploads_to_storage_and_serves_it() -> Result<(),
         .await?;
     assert_eq!(response.status(), StatusCode::OK);
     assert_eq!(
-        response.headers().get(reqwest::header::CONTENT_TYPE).and_then(|v| v.to_str().ok()),
+        response
+            .headers()
+            .get(reqwest::header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok()),
         Some("image/png")
     );
     Ok(())
@@ -426,7 +468,12 @@ async fn foreign_screenshot_or_missing_file_returns_404() -> Result<(), Box<dyn 
 
     // Чужая заявка (файл) — владелец создаёт.
     let png = Harness::png_bytes();
-    let parts = Harness::valid_parts_with_file("bug", "заголовок заявки", "текст заявки с файлом для проверки", png);
+    let parts = Harness::valid_parts_with_file(
+        "bug",
+        "заголовок заявки",
+        "текст заявки с файлом для проверки",
+        png,
+    );
     let response = harness.post_feedback(owner, &parts).await?;
     assert_eq!(response.status(), StatusCode::CREATED);
     let body: Value = response.json().await?;
@@ -480,7 +527,11 @@ async fn without_consent_returns_403() -> Result<(), Box<dyn Error>> {
     };
     let uid = unique_uid();
 
-    let parts = Harness::valid_parts("bug", "заголовок заявки", "текст заявки без согласия на ПДн");
+    let parts = Harness::valid_parts(
+        "bug",
+        "заголовок заявки",
+        "текст заявки без согласия на ПДн",
+    );
     let response = harness.post_feedback(uid, &parts).await?;
     assert_eq!(response.status(), StatusCode::FORBIDDEN);
 
@@ -503,7 +554,11 @@ async fn rate_limit_returns_429_after_ten_per_day() -> Result<(), Box<dyn Error>
         eprintln!("[пропуск] Redis недоступен — лимит 429 не проверяется");
         return Ok(());
     };
-    if redis::cmd("PING").query_async::<String>(&mut conn).await.is_err() {
+    if redis::cmd("PING")
+        .query_async::<String>(&mut conn)
+        .await
+        .is_err()
+    {
         eprintln!("[пропуск] Redis недоступен — лимит 429 не проверяется");
         return Ok(());
     }
@@ -513,15 +568,27 @@ async fn rate_limit_returns_429_after_ten_per_day() -> Result<(), Box<dyn Error>
 
     // 10 заявок в окне 24 ч — все проходят.
     for _ in 0..10 {
-        let parts = Harness::valid_parts("bug", "заголовок заявки", "текст заявки для проверки лимита");
+        let parts = Harness::valid_parts(
+            "bug",
+            "заголовок заявки",
+            "текст заявки для проверки лимита",
+        );
         let response = harness.post_feedback(uid, &parts).await?;
-        assert_eq!(response.status(), StatusCode::CREATED, "заявка должна пройти");
+        assert_eq!(
+            response.status(),
+            StatusCode::CREATED,
+            "заявка должна пройти"
+        );
     }
 
     // 11-я — отказ 429.
     let parts = Harness::valid_parts("bug", "заголовок заявки", "текст заявки сверх лимита");
     let response = harness.post_feedback(uid, &parts).await?;
-    assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS, "лимит 10/сутки — 429");
+    assert_eq!(
+        response.status(),
+        StatusCode::TOO_MANY_REQUESTS,
+        "лимит 10/сутки — 429"
+    );
     let body: Value = response.json().await?;
     assert_eq!(body["error"]["code"], "too_many_requests");
 
@@ -538,7 +605,9 @@ async fn admin_routes_deny_normal_user_403() -> Result<(), Box<dyn Error>> {
     let uid = unique_uid();
     consented(&harness, uid).await?;
 
-    let response = harness.call(Method::GET, "/api/v1/admin/feedback", uid, None).await?;
+    let response = harness
+        .call(Method::GET, "/api/v1/admin/feedback", uid, None)
+        .await?;
     assert_eq!(response.status(), StatusCode::FORBIDDEN);
 
     let response = harness
@@ -564,14 +633,20 @@ async fn admin_patch_flow_200_and_409() -> Result<(), Box<dyn Error>> {
     // Пользователь создаёт заявку.
     let uid = unique_uid();
     consented(&harness, uid).await?;
-    let parts = Harness::valid_parts("ux", "заголовок заявки", "текст заявки для проверки переходов");
+    let parts = Harness::valid_parts(
+        "ux",
+        "заголовок заявки",
+        "текст заявки для проверки переходов",
+    );
     let response = harness.post_feedback(uid, &parts).await?;
     assert_eq!(response.status(), StatusCode::CREATED);
     let body: Value = response.json().await?;
     let (id, _short) = assert_created(&body)?;
 
     // Список админов — 200.
-    let response = harness.call(Method::GET, "/api/v1/admin/feedback", admin_uid, None).await?;
+    let response = harness
+        .call(Method::GET, "/api/v1/admin/feedback", admin_uid, None)
+        .await?;
     assert_eq!(response.status(), StatusCode::OK);
     let body: Value = response.json().await?;
     assert!(body["data"]["items"].as_array().is_some());
@@ -586,7 +661,12 @@ async fn admin_patch_flow_200_and_409() -> Result<(), Box<dyn Error>> {
             Some(json!({"status": "triaged", "note": "взгляд оператора"})),
         )
         .await?;
-    assert_eq!(response.status(), StatusCode::OK, "тело: {:?}", response.text().await?);
+    assert_eq!(
+        response.status(),
+        StatusCode::OK,
+        "тело: {:?}",
+        response.text().await?
+    );
     let body: Value = response.json().await?;
     assert_eq!(body["data"]["status"], "triaged");
     assert_eq!(body["data"]["admin_note"], "взгляд оператора");
