@@ -975,7 +975,7 @@ async fn deletion_removes_feedback_screenshots_too() -> Result<(), Box<dyn Error
         .map_err(|err| format!("объект не записан: {err}"))?;
     sqlx::query(
         "INSERT INTO feedback (user_id, kind, screen, title, body, screenshot_key, screenshot_mime) \
-         VALUES ($1, 'bug', 'home', 'заголовок заявки', 'тело заявки', $2, 'image/png')",
+         VALUES ($1, 'bug', 'home', 'заголовок заявки', 'тело заявки достаточно длинное, чтобы пройти чек', $2, 'image/png')",
     )
     .bind(user_id)
     .bind(&screenshot_key)

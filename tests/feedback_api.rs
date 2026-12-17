@@ -742,3 +742,76 @@ async fn admin_patch_flow_200_and_409() -> Result<(), Box<dyn Error>> {
     assert_eq!(response.status(), StatusCode::NOT_FOUND);
     Ok(())
 }
+
+/// 0.5.0-1 (revью 0.5.0-1): тело больше FEEDBACK_BODY_LIMIT_BYTES → 413.
+/// Слой RequestBodyLimitLayer отвечает до разбора multipart: ответ plain,
+/// тело не ассертируем — только статус.
+#[tokio::test]
+async fn oversized_body_returns_413() -> Result<(), Box<dyn Error>> {
+    let Some(harness) = harness().await? else {
+        eprintln!("[пропуск] PostgreSQL недоступен");
+        return Ok(());
+    };
+    let uid = unique_uid();
+    consented(&harness, uid).await?;
+
+    let oversized = vec![0u8; plannir::feedback::MAX_BODY_BYTES + 1];
+    let response = harness
+        .client
+        .post(harness.url("/api/v1/feedback"))
+        .header(
+            reqwest::header::CONTENT_TYPE,
+            format!("multipart/form-data; boundary={BOUNDARY}"),
+        )
+        .header(INIT_DATA_HEADER, init_data(uid)?)
+        .body(oversized)
+        .send()
+        .await?;
+
+    assert_eq!(
+        response.status(),
+        StatusCode::PAYLOAD_TOO_LARGE,
+        "ответ plain (статус только)"
+    );
+    Ok(())
+}
+
+/// 0.5.0-1 (revью 0.5.0-1): скриншот 5–6 МБ с валидной сигнатурой → 422 с
+/// текстом «скриншот превышает … байт» в `details` (ветка
+/// src/http/routes/feedback.rs:374-378). 5.5 МБ — больше лимита скриншота
+/// (5 МБ), но меньше лимита тела запроса (6 МБ): без 413.
+#[tokio::test]
+async fn oversized_screenshot_returns_422_with_details() -> Result<(), Box<dyn Error>> {
+    let Some(harness) = harness().await? else {
+        eprintln!("[пропуск] PostgreSQL недоступен");
+        return Ok(());
+    };
+    let uid = unique_uid();
+    consented(&harness, uid).await?;
+
+    // PNG-сигнатура + нули, до ~5.5 МБ.
+    let mut png = Harness::png_bytes().to_vec();
+    png.resize(5_500_000, 0u8);
+    let big_png: &'static [u8] = Box::leak(png.into_boxed_slice());
+
+    let parts: Vec<Part<'static>> = vec![
+        ("kind", None, None, b"bug".as_slice()),
+        ("screen", None, None, b"matrix"),
+        ("title", None, None, "заголовок заявки".as_bytes()),
+        ("body", None, None, "текст заявки со скриншотом".as_bytes()),
+        ("file", Some("screen.png"), Some("image/png"), big_png),
+    ];
+    let response = harness.post_feedback(uid, &parts).await?;
+    let status = response.status();
+    let body: Value = response.json().await?;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "тело: {body:?}");
+    let details = body["error"]["details"]
+        .as_str()
+        .ok_or("details отсутствует")?;
+    assert!(details.contains("скриншот превышает"), "details: {details}");
+    assert!(details.contains("5242880"), "details: {details}");
+    // Строки в БД не появилось — валидация перед записью.
+    let rows = harness.feedback_rows_for(uid).await?;
+    assert_eq!(rows, 0);
+    Ok(())
+}
