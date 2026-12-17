@@ -21,7 +21,7 @@ use plannir::bot::handlers::callbacks::CallbackAction;
 use plannir::bot::webhook::UpdateHandler;
 use plannir::bot::{BotApi, Dispatcher};
 use plannir::config::{Config, Secret};
-use plannir::feedback::{FeedbackStatus, repo as feedback_repo};
+use plannir::feedback::repo as feedback_repo;
 use plannir::users::repo as users_repo;
 use serde_json::{Value, json};
 use sqlx::{PgPool, Row as _};
@@ -63,8 +63,6 @@ impl Stand {
             return None;
         }
 
-        self_config(tg_user_id); // регистрация заглушки для тест-гард
-
         let server = MockServer::start();
         let config = Config::parse_from([
             "plannir",
@@ -72,7 +70,7 @@ impl Stand {
             &url,
             "--telegram-bot-token",
             TOKEN,
-            "--admin-tg-id",
+            "--admin-telegram-ids",
             &tg_user_id.to_string(),
             "--mini-app-url",
             MINI_APP,
@@ -103,7 +101,7 @@ impl Stand {
             .execute(&self.pool)
             .await
             .expect("чистка пользователя");
-        sqlx::query("DELETE FROM audit_log WHERE tg_user_id = $1")
+        sqlx::query("DELETE FROM audit_log WHERE user_id = $1")
             .bind(self.tg_user_id)
             .execute(&self.pool)
             .await
@@ -122,7 +120,7 @@ impl Stand {
     /// для проверки экранирования.
     async fn feedback_row(&self, title: &str, body: &str) -> plannir::feedback::FeedbackRow {
         let user_id = self.admin_user().await;
-        let context = json!({ "screen": "start", "route": Some("start") });
+        let context = json!({ "screen": "start", "route": "start" });
         feedback_repo::create(
             &self.pool,
             plannir::feedback::repo::NewFeedback {
@@ -155,27 +153,19 @@ impl Stand {
         .expect("чтение заявки")
     }
 
-    async fn audit_rows(&self) -> Vec<(String, String)> {
-        let rows = sqlx::query(
-            "SELECT target_type, action FROM audit_log WHERE tg_user_id = $1",
-        )
-        .bind(self.tg_user_id)
-        .fetch_all(&self.pool)
-        .await
-        .expect("чтение аудита");
-        rows.into_iter()
-            .map(|r| (r.get::<String, _>("target_type"), r.get::<String, _>("action")))
-            .collect()
+    async fn audit_actions(&self) -> Vec<String> {
+        let rows = sqlx::query("SELECT action FROM audit_log WHERE user_id = $1")
+            .bind(self.tg_user_id)
+            .fetch_all(&self.pool)
+            .await
+            .expect("чтение аудита");
+        rows.into_iter().map(|r| r.get::<String, _>("action")).collect()
     }
 
     async fn feed(&self, update: Update) {
         self.dispatcher.handle(update).await;
     }
 }
-
-// Регистрация заглушки перед падением; нужен для корректного порядка
-// запуска (config создаём ДО регистрации).
-fn self_config(_tg_user_id: i64) {}
 
 fn chat_json(tg_user_id: i64) -> Value {
     json!({ "id": tg_user_id, "type": "private", "first_name": "Влад" })
@@ -192,40 +182,6 @@ fn user_json(tg_user_id: i64) -> Value {
 
 fn parse_update(value: Value) -> Update {
     serde_json::from_str(&value.to_string()).expect("апдейт разбирается teloxide")
-}
-
-/// Апдейт с нажатием инлайн-кнопки на уведомлении владельцу.
-fn fb_callback_update(update_id: i64, tg_user_id: i64, short_id: &str, message_id: i32) -> Update {
-    // callback_data читается из реальной фабрики — не повторяем форматы вручную.
-    let data = match update_id % 3 {
-        0 => CallbackAction::FeedbackTake {
-            short_id: short_id.to_owned(),
-        }
-        .encode(),
-        1 => CallbackAction::FeedbackReject {
-            short_id: short_id.to_owned(),
-        }
-        .encode(),
-        _ => CallbackAction::FeedbackAsk {
-            short_id: short_id.to_owned(),
-        }
-        .encode(),
-    };
-    parse_update(json!({
-        "update_id": update_id,
-        "callback_query": {
-            "id": format!("cb-{update_id}"),
-            "from": user_json(tg_user_id),
-            "message": {
-                "message_id": message_id,
-                "date": 1_760_000_000,
-                "chat": chat_json(tg_user_id),
-                "text": "📋 Заявка",
-            },
-            "chat_instance": "fixture-chat-instance",
-            "data": data,
-        }
-    }))
 }
 
 /// Апдейт с нажатием конкретной fb-кнопки.
@@ -315,7 +271,7 @@ fn notification_text_escapes_user_content() {
         importance: "high".into(),
         context: json!({
             "screen": "start",
-            "route": Some("/start"),
+            "route": "/start",
             "app_version": "0.4.10",
             "platform": "web",
             "timestamp": "2026-12-17T00:00:00Z",
@@ -401,17 +357,15 @@ async fn take_marks_triaged_and_edits_message() {
         then.status(200).json_body(ok_body(0));
     });
 
-    stand.feed(fb_take_update(1, stand.tg_user_id, &short, 100).await.await).await;
+    stand.feed(fb_take_update(1, stand.tg_user_id, &short, 100)).await;
 
     let updated = stand.row(row.id).await.expect("заявка");
     assert_eq!(updated.status, "triaged");
     assert_eq!(updated.admin_note.as_deref(), Some("взято из бота"));
 
-    let audit = stand.audit_rows().await;
+    let audit = stand.audit_actions().await;
     assert!(
-        audit.iter().any(|(target, action)| {
-            target == "feedback" && action == "admin.feedback.update"
-        }),
+        audit.iter().any(|action| action == "admin.feedback.update"),
         "аудит {audit:?}"
     );
 
@@ -553,9 +507,9 @@ async fn non_admin_callback_is_refused_without_changes() {
     assert_eq!(unchanged.status, "new", "отказ не меняет статус");
 
     alert_mock.assert();
-    let audit = stand.audit_rows().await;
+    let audit = stand.audit_actions().await;
     assert!(
-        audit.iter().all(|(_, action)| action != "admin.feedback.update"),
+        audit.iter().all(|action| action != "admin.feedback.update"),
         "отказного аудита не должно быть"
     );
 }
@@ -616,21 +570,4 @@ async fn hook_saves_tg_message_id() {
     assert_eq!(updated.tg_message_id, Some(987_654));
 
     sent.assert();
-}
-
-#[tokio::test]
-async fn non_admin_callback_has_no_side_effects() {
-    let Some(stand) = Stand::start(910_100_110).await else { return };
-    // Ряд с БД — проверим, что ничего не меняется.
-    let row = stand.feedback_row("Вход", "Тело").await;
-    let short = row.short();
-
-    // Нет мока «answerCallbackQuery» — если бот отвечает, тест упадёт на 404,
-    // если нет — мок не пригодится. Но мы хотим увидеть, что ничего не меняется:
-    let _ = short;
-    let unchanged = stand.row(row.id).await.expect("заявка");
-    assert_eq!(unchanged.status, "new");
-
-    // Неполный тест: полноценная проверка — через нет-сторого пользователя.
-    // (см. non_admin_callback_is_refused_without_changes)
 }
