@@ -69,18 +69,13 @@ impl FeedbackKind {
 }
 
 /// Важность заявки (§5: daily|sometimes|minor).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Importance {
     Daily,
+    #[default]
     Sometimes,
     Minor,
-}
-
-impl Default for Importance {
-    fn default() -> Self {
-        Self::Sometimes
-    }
 }
 
 impl Importance {
@@ -140,9 +135,7 @@ impl FeedbackStatus {
         use FeedbackStatus::*;
         matches!(
             (self, next),
-            (New, Triaged | Rejected)
-                | (Triaged, Planned | Rejected)
-                | (Planned, Done | Rejected)
+            (New, Triaged | Rejected) | (Triaged, Planned | Rejected) | (Planned, Done | Rejected)
         )
     }
 }

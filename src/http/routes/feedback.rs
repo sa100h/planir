@@ -120,7 +120,9 @@ async fn create(
             status: FeedbackStatus::New,
             has_screenshot: row.screenshot_key.is_some(),
         };
-        if let Err(err) = crate::feedback::notify::send_owner_notification(chat_id, notification).await {
+        if let Err(err) =
+            crate::feedback::notify::send_owner_notification(chat_id, notification).await
+        {
             tracing::warn!(error = %err, "feedback: хук уведомления не сработал (не валит заявку)");
         }
     }
@@ -143,7 +145,9 @@ async fn list(
     let limit = match query.limit {
         Some(limit) if (1..=100).contains(&limit) => limit,
         Some(_) => {
-            return Err(AppError::BadRequest("limit должен быть в диапазоне 1..100".to_owned()));
+            return Err(AppError::BadRequest(
+                "limit должен быть в диапазоне 1..100".to_owned(),
+            ));
         }
         None => 50,
     };
@@ -159,7 +163,9 @@ async fn list(
         .map(crate::feedback::dto::FeedbackItem::from_row)
         .collect::<Vec<_>>();
     let response = crate::feedback::dto::FeedbackListResponse { items, total };
-    Ok(Json(serde_json::json!({ "data": serde_json::to_value(&response).unwrap() })))
+    Ok(Json(
+        serde_json::json!({ "data": serde_json::to_value(&response).unwrap() }),
+    ))
 }
 
 /// `GET /api/v1/me/feedback/{id}/screenshot` — файл заявки (§6.3).
@@ -277,9 +283,7 @@ async fn read_multipart(
 }
 
 /// Прочитать текстовое поле multipart.
-async fn text_field(
-    field: axum::extract::multipart::Field<'_>,
-) -> Result<String, AppError> {
+async fn text_field(field: axum::extract::multipart::Field<'_>) -> Result<String, AppError> {
     field.text().await.map_err(|err| {
         tracing::warn!(error = %err, "feedback: текстовое поле не читается");
         AppError::Malformed("текстовое поле не читается".to_owned())
@@ -292,8 +296,9 @@ fn validate(raw: &RawFields) -> Result<Validated, AppError> {
         .kind
         .as_deref()
         .ok_or_else(|| AppError::BadRequest("поле kind обязательно".to_owned()))?;
-    let kind = FeedbackKind::parse(kind_raw.trim())
-        .ok_or_else(|| AppError::BadRequest("поле kind должно быть bug, ux или feature".to_owned()))?;
+    let kind = FeedbackKind::parse(kind_raw.trim()).ok_or_else(|| {
+        AppError::BadRequest("поле kind должно быть bug, ux или feature".to_owned())
+    })?;
 
     let screen = raw
         .screen
@@ -332,11 +337,11 @@ fn validate(raw: &RawFields) -> Result<Validated, AppError> {
     }
 
     let importance = match raw.importance.as_deref() {
-        Some(raw_importance) => {
-            Importance::parse(raw_importance.trim()).ok_or_else(|| {
-                AppError::BadRequest("поле importance должно быть daily, sometimes или minor".to_owned())
-            })?
-        }
+        Some(raw_importance) => Importance::parse(raw_importance.trim()).ok_or_else(|| {
+            AppError::BadRequest(
+                "поле importance должно быть daily, sometimes или minor".to_owned(),
+            )
+        })?,
         None => Importance::Sometimes,
     };
 
@@ -438,7 +443,7 @@ mod tests {
             kind: Some("bug".to_owned()),
             screen: Some("matrix".to_owned()),
             title: Some("нормальный заголовок".to_owned()),
-            body: Some("слишком короткий текст".to_owned()),
+            body: Some("короткий".to_owned()),
             importance: None,
             context: "{}".to_owned(),
             file: None,
