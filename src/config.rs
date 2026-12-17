@@ -104,6 +104,12 @@ pub struct Config {
     #[arg(long, env = "TELEGRAM_BOT_TOKEN", hide_env_values = true)]
     pub telegram_bot_token: Option<Secret>,
 
+    /// Имя бота Telegram без `@` — для deep link `https://t.me/<bot_username>?start=pwa_<request_id>`
+    /// в ответе `POST /auth/pwa/start` (0.6.0-1). Не задано — deep link не собирается,
+    /// клиент должен показать код/ссылку сами (см. docs/ops/pwa-tz.md §3.2).
+    #[arg(long, env = "TELEGRAM_BOT_USERNAME")]
+    pub telegram_bot_username: Option<String>,
+
     /// Формат логов: `json` (прод) или `pretty` (dev).
     #[arg(long, env = "LOG_FORMAT", default_value = "json")]
     pub log_format: LogFormat,

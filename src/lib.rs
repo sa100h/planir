@@ -24,6 +24,7 @@ pub mod feedback;
 pub mod http;
 pub mod jobs;
 pub mod privacy;
+pub mod pwa;
 pub mod reminders;
 pub mod storage;
 pub mod tasks;

@@ -337,12 +337,14 @@ mod tests {
         };
         AuthUser {
             id: uid,
-            init_data: VerifiedInitData {
+            user: user.clone(),
+            init_data: Some(VerifiedInitData {
                 user: user.clone(),
                 auth_date: 1_800_000_000,
                 query_id: None,
-            },
-            user,
+            }),
+            source: crate::auth::AuthSource::InitData,
+            device_id: None,
         }
     }
 
