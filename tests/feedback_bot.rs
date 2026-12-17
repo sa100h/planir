@@ -274,7 +274,7 @@ fn keyboard_carries_take_reject_ask_with_short_id() {
         screen: "backlog".to_owned(),
         title: "Заголовок".to_owned(),
         importance: plannir::feedback::Importance::Sometimes,
-        body: "Описание".to_owned(),
+        body: "Тестовое описание задачи".to_owned(),
         context: json!({}),
     };
     let keyboard = plannir::feedback::notify::keyboard(&notification);
@@ -306,7 +306,7 @@ async fn take_marks_triaged_and_edits_message() {
         return;
     };
     let row = stand
-        .feedback_row("Кнопка <b>зависла</b>", "Поле ввода & друзья")
+        .feedback_row("Кнопка <b>зависла</b>", "Поле ввода и список друзей")
         .await;
     let short = row.short();
 
@@ -347,7 +347,7 @@ async fn take_on_triaged_is_idempotent() {
         return;
     };
     let row = stand
-        .feedback_row("Заголовок для повторного нажатия", "Тело для повторного")
+        .feedback_row("Заголовок для повторного нажатия", "Тестовое описание для повторного нажатия")
         .await;
     plannir::feedback::repo::update_status(&stand.pool, row.id, "triaged", Some("взято из бота"))
         .await
@@ -380,7 +380,7 @@ async fn reject_marks_rejected_and_edits_message() {
     let Some(stand) = Stand::start(910_100_103).await else {
         return;
     };
-    let row = stand.feedback_row("Кнопка отклонить", "Тело").await;
+    let row = stand.feedback_row("Кнопка отклонить", "Тестовое описание заявки").await;
     let short = row.short();
 
     let edit_mock = stand.server.mock(|when, then| {
@@ -412,7 +412,7 @@ async fn reject_on_rejected_is_idempotent() {
     let Some(stand) = Stand::start(910_100_104).await else {
         return;
     };
-    let row = stand.feedback_row("Повторное отклонение", "Тело").await;
+    let row = stand.feedback_row("Повторное отклонение", "Тестовое описание заявки").await;
     plannir::feedback::repo::update_status(&stand.pool, row.id, "rejected", None)
         .await
         .expect("rejected");
@@ -438,7 +438,7 @@ async fn ask_sets_admin_note_and_answers_owner() {
     let Some(stand) = Stand::start(910_100_105).await else {
         return;
     };
-    let row = stand.feedback_row("Уточнение", "Описание").await;
+    let row = stand.feedback_row("Уточнение", "Тестовое описание задачи").await;
     let short = row.short();
 
     let answer_mock = stand.server.mock(|when, then| {
@@ -460,19 +460,19 @@ async fn ask_sets_admin_note_and_answers_owner() {
 }
 
 #[tokio::test]
-async fn ask_on_done_is_idempotent() {
+async fn ask_refreshes_admin_note_idempotently() {
     let Some(stand) = Stand::start(910_100_110).await else {
         return;
     };
-    let row = stand.feedback_row("Уточнение 2", "Описание").await;
-    plannir::feedback::repo::update_status(&stand.pool, row.id, "done", None)
+    let row = stand.feedback_row("Уточнение 2", "Тестовое описание задачи").await;
+    plannir::feedback::repo::update_status(&stand.pool, row.id, "done", Some("решено"))
         .await
         .expect("done");
 
-    let already_mock = stand.server.mock(|when, then| {
+    let toast_mock = stand.server.mock(|when, then| {
         when.method(POST)
             .path(path("answerCallbackQuery"))
-            .body_includes("Уже решена");
+            .body_includes("Напишите уточнение");
         then.status(200).json_body(ok_body(0));
     });
 
@@ -481,8 +481,10 @@ async fn ask_on_done_is_idempotent() {
         .await;
 
     let updated = stand.row(row.id).await.expect("заявка");
+    // ask — не переход состояния: статус сохраняется, admin_note меняется.
     assert_eq!(updated.status, "done");
-    already_mock.assert();
+    assert_eq!(updated.admin_note.as_deref(), Some("нужно уточнение"));
+    toast_mock.assert();
 }
 
 #[tokio::test]
@@ -490,7 +492,7 @@ async fn unknown_short_answers_and_changes_nothing() {
     let Some(stand) = Stand::start(910_100_106).await else {
         return;
     };
-    let row = stand.feedback_row("Не про меня", "Тело").await;
+    let row = stand.feedback_row("Не про меня", "Тестовое описание заявки").await;
 
     let alert_mock = stand.server.mock(|when, then| {
         when.method(POST)
@@ -516,7 +518,7 @@ async fn non_admin_callback_is_refused_without_changes() {
         return;
     };
     let intruder: i64 = 910_100_107 + 777_000;
-    let row = stand.feedback_row("Чужой", "Тело").await;
+    let row = stand.feedback_row("Чужой", "Тестовое описание заявки").await;
     let short = row.short();
 
     let alert_mock = stand.server.mock(|when, then| {
@@ -546,7 +548,7 @@ async fn hook_failure_does_not_fail_creation_and_keeps_tg_message_id_empty() {
     let Some(stand) = Stand::start(910_100_108).await else {
         return;
     };
-    let row = stand.feedback_row("Хук", "Тело").await;
+    let row = stand.feedback_row("Хук", "Тестовое описание заявки").await;
 
     let server = stand.server.mock(|when, then| {
         when.method(POST).path(path("sendMessage"));
@@ -577,7 +579,7 @@ async fn hook_saves_tg_message_id() {
     let Some(stand) = Stand::start(910_100_109).await else {
         return;
     };
-    let row = stand.feedback_row("Хук 2", "Тело").await;
+    let row = stand.feedback_row("Хук 2", "Тестовое описание заявки").await;
 
     let sent = stand.server.mock(|when, then| {
         when.method(POST)
