@@ -565,9 +565,11 @@ impl Dispatcher {
         let notification = OwnerNotification::from_row(chat_id, row);
         let original = notify::message_text(&notification);
         let new_text = notify::with_status_line(&original, status_line);
+        // Кнопки убрать — `reply_markup: {"inline_keyboard": []}` (§8).
+        let empty_keyboard = teloxide::types::InlineKeyboardMarkup::new(vec![]);
         if let Some((edit_chat_id, message_id)) = position {
             self.api
-                .edit_message_text_html(edit_chat_id, message_id, &new_text, None)
+                .edit_message_text_html(edit_chat_id, message_id, &new_text, Some(&empty_keyboard))
                 .await?;
         } else {
             // Сообщение недоступно — пришлем текст статуса новым сообщением.
