@@ -210,6 +210,13 @@ fn is_trusted(ip: &IpAddr, proxies: &[TrustedProxy]) -> bool {
         .any(|proxy| in_subnet(ip, proxy.addr, proxy.prefix_len))
 }
 
+/// Адрес клиента с учётом доверенных прокси — для маршрутов PWA (0.6.0-1),
+/// которым нужен `anon:{ip}` без middleware-стека.
+pub fn client_ip_for(request: &Request, config: &Config) -> Option<String> {
+    let proxies = parsed_proxies(config);
+    client_ip(request, &proxies)
+}
+
 /// Собрать крайний правый валидный хоп из `X-Forwarded-For`.
 ///
 /// Строится справа налево, пока встречается допустимый IPv4/IPv6 адрес
