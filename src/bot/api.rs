@@ -109,7 +109,9 @@ impl BotApi {
         text: &str,
         keyboard: Option<&InlineKeyboardMarkup>,
     ) -> Result<(), AppError> {
-        let _ = self.send_message_id_internal(chat_id, text, keyboard).await?;
+        let _ = self
+            .send_message_id_internal(chat_id, text, keyboard)
+            .await?;
         Ok(())
     }
 
@@ -155,10 +157,13 @@ impl BotApi {
     ) -> Result<i64, AppError> {
         let payload = Self::message_payload_html(chat_id, text, keyboard)?;
         let result: Value = self.call("sendMessage", Some(payload)).await?;
-        result.get("message_id").and_then(Value::as_i64).ok_or_else(|| {
-            tracing::error!("bot api: результат sendMessage без message_id");
-            AppError::Internal
-        })
+        result
+            .get("message_id")
+            .and_then(Value::as_i64)
+            .ok_or_else(|| {
+                tracing::error!("bot api: результат sendMessage без message_id");
+                AppError::Internal
+            })
     }
 
     /// `sendMessage`, но `429` возвращается отдельным случем с `retry_after`,

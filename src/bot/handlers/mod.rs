@@ -33,15 +33,15 @@ use teloxide::types::{
 };
 use uuid::Uuid;
 
-use crate::admin::{self, AuditEntry, ACTION_FEEDBACK_UPDATE};
+use crate::admin::{self, ACTION_FEEDBACK_UPDATE, AuditEntry};
 use crate::bot::api::BotApi;
 use crate::bot::webhook::UpdateHandler;
 use crate::config::Config;
 use crate::error::AppError;
+use crate::feedback::FeedbackStatus;
 use crate::feedback::dto::OwnerNotification;
 use crate::feedback::notify;
 use crate::feedback::repo as feedback_repo;
-use crate::feedback::FeedbackStatus;
 use crate::storage::{self, ObjectStore};
 use crate::users::{UserProfile, repo as users_repo};
 use crate::voice::confirm::{self, ConfirmOutcome, EditOutcome};
@@ -399,7 +399,9 @@ impl Dispatcher {
             CallbackAction::FeedbackAsk { short_id } => (FeedbackActionKind::Ask, short_id),
             _ => {
                 // Мёртвый путь: вызывается только из fb-ветки dispatch_callback.
-                self.api.answer_callback_query(callback_id, None, false).await?;
+                self.api
+                    .answer_callback_query(callback_id, None, false)
+                    .await?;
                 return Ok(());
             }
         };
@@ -429,15 +431,15 @@ impl Dispatcher {
         let current = row.status_enum().ok_or(AppError::Internal)?;
 
         match kind {
-            FeedbackActionKind::Take => self
-                .feedback_take(callback_id, chat_id, position, &row, current, profile)
-                .await,
-            FeedbackActionKind::Reject => self
-                .feedback_reject(callback_id, chat_id, position, &row, current, profile)
-                .await,
-            FeedbackActionKind::Ask => self
-                .feedback_ask(callback_id, &row, current, profile)
-                .await,
+            FeedbackActionKind::Take => {
+                self.feedback_take(callback_id, chat_id, position, &row, current, profile)
+                    .await
+            }
+            FeedbackActionKind::Reject => {
+                self.feedback_reject(callback_id, chat_id, position, &row, current, profile)
+                    .await
+            }
+            FeedbackActionKind::Ask => self.feedback_ask(callback_id, &row, current, profile).await,
         }
     }
 
@@ -480,10 +482,13 @@ impl Dispatcher {
 
         // Ответ — edit сообщения: убрать кнопки, дописать статус (§8).
         let text = format!("✅ Взято: #{}", updated.short());
-        self.edit_feedback_message(chat_id, position, row, &text).await?;
+        self.edit_feedback_message(chat_id, position, row, &text)
+            .await?;
 
         let toast = format!("Взято: #{}", updated.short());
-        self.api.answer_callback_query(callback_id, Some(&toast), false).await?;
+        self.api
+            .answer_callback_query(callback_id, Some(&toast), false)
+            .await?;
         Ok(())
     }
 
@@ -524,10 +529,13 @@ impl Dispatcher {
         .await;
 
         let text = format!("🗑 Отклонено: #{}", updated.short());
-        self.edit_feedback_message(chat_id, position, row, &text).await?;
+        self.edit_feedback_message(chat_id, position, row, &text)
+            .await?;
 
         let toast = format!("Отклонено: #{}", updated.short());
-        self.api.answer_callback_query(callback_id, Some(&toast), false).await?;
+        self.api
+            .answer_callback_query(callback_id, Some(&toast), false)
+            .await?;
         Ok(())
     }
 
@@ -549,8 +557,13 @@ impl Dispatcher {
         )
         .await;
 
-        let toast = format!("Напишите уточнение ответом на сообщение — заявка #{}", row.short());
-        self.api.answer_callback_query(callback_id, Some(&toast), false).await?;
+        let toast = format!(
+            "Напишите уточнение ответом на сообщение — заявка #{}",
+            row.short()
+        );
+        self.api
+            .answer_callback_query(callback_id, Some(&toast), false)
+            .await?;
         Ok(())
     }
 
@@ -566,7 +579,9 @@ impl Dispatcher {
         let original = notify::message_text(&notification);
         let new_text = notify::with_status_line(&original, status_line);
         // Кнопки убрать — `reply_markup: {"inline_keyboard": []}` (§8).
-        let empty_keyboard = teloxide::types::InlineKeyboardMarkup::new(Vec::<Vec<teloxide::types::InlineKeyboardButton>>::new());
+        let empty_keyboard = teloxide::types::InlineKeyboardMarkup::new(Vec::<
+            Vec<teloxide::types::InlineKeyboardButton>,
+        >::new());
         if let Some((edit_chat_id, message_id)) = position {
             self.api
                 .edit_message_text_html(edit_chat_id, message_id, &new_text, Some(&empty_keyboard))

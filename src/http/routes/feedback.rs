@@ -27,8 +27,8 @@ use crate::auth::AuthUser;
 use crate::error::AppError;
 use crate::feedback::repo::{self, NewFeedback};
 use crate::feedback::{
-    FeedbackKind, Importance, MAX_BODY_LEN, MAX_CONTEXT_BYTES, MAX_SCREENSHOT_BYTES,
-    MAX_TITLE_LEN, MIN_BODY_LEN, MIN_TITLE_LEN,
+    FeedbackKind, Importance, MAX_BODY_LEN, MAX_CONTEXT_BYTES, MAX_SCREENSHOT_BYTES, MAX_TITLE_LEN,
+    MIN_BODY_LEN, MIN_TITLE_LEN,
 };
 use crate::http::reject::MultipartBody;
 use crate::http::routes::consented_profile;
@@ -134,7 +134,9 @@ async fn create(
                 }
             }
         } else {
-            tracing::info!("feedback: уведомление владельцу пропущено — BotApi не настроен (TELEGRAM_BOT_TOKEN)");
+            tracing::info!(
+                "feedback: уведомление владельцу пропущено — BotApi не настроен (TELEGRAM_BOT_TOKEN)"
+            );
         }
     }
 
