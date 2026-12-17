@@ -106,7 +106,11 @@ async fn read_body(request: Request) -> Result<Vec<u8>, AppError> {
 /// Парсит JSON-тело: отсечение 422 по схеме, 400 по синтаксису
 /// (тот же контракт, что у `JsonBody`).
 fn parse_json<T: serde::de::DeserializeOwned>(raw: &[u8]) -> Result<T, AppError> {
-    let effective = if raw.is_empty() { b"{}".as_slice() } else { raw };
+    let effective = if raw.is_empty() {
+        b"{}".as_slice()
+    } else {
+        raw
+    };
     serde_json::from_slice(effective).map_err(|err| {
         if err.is_data() {
             AppError::BadRequest(err.to_string())
@@ -137,18 +141,17 @@ async fn start(
 
     // device_name опционален; нормализуем (обрезать до 64 символов, вычистить
     // управляющие). Пустой после нормализации — хранится как ''.
-    let device_name = normalize_device_name(body.device_name.as_deref().unwrap_or(""))
-        .unwrap_or_default();
+    let device_name =
+        normalize_device_name(body.device_name.as_deref().unwrap_or("")).unwrap_or_default();
 
     let pool = state.pool();
 
     // ТЗ §3.1: заявки старше суток чистятся (при создании нового запроса).
     // Ошибка очистки не должна ронять создание заявки — лог и продолжаем.
-    if let Err(err) = sqlx::query(
-        "DELETE FROM pwa_login_requests WHERE expires_at < now() - interval '1 day'",
-    )
-    .execute(pool)
-    .await
+    if let Err(err) =
+        sqlx::query("DELETE FROM pwa_login_requests WHERE expires_at < now() - interval '1 day'")
+            .execute(pool)
+            .await
     {
         tracing::warn!(error = %err, "pwa: очистка старых заявок не удалась");
     }
@@ -182,10 +185,10 @@ async fn start(
             Err(err) => {
                 // Конкурентное создание: тот же код среди pending — генератор
                 // переродит новый код.
-                if let Some(db_err) = err.as_database_error() {
-                    if db_err.code().as_deref() == Some("23505") {
-                        continue;
-                    }
+                if let Some(db_err) = err.as_database_error()
+                    && db_err.code().as_deref() == Some("23505")
+                {
+                    continue;
                 }
                 return Err(err.into());
             }
@@ -204,7 +207,7 @@ async fn start(
     if bot_username.is_empty() {
         return Err(AppError::NotReady("bot_username не сконфигурирован"));
     }
-    let deep_link = format!("https://t.me/{bot_username}?start=pwa_{rid}");
+    let deep_link = crate::pwa::deep_link(&bot_username, rid);
 
     Ok((
         StatusCode::CREATED,
@@ -240,10 +243,10 @@ async fn status(
     let raw_query = request.uri().query().unwrap_or_default().to_owned();
     let mut request_id: Option<Uuid> = None;
     for pair in raw_query.split('&') {
-        if let Some((key, val)) = pair.split_once('=') {
-            if key == "request_id" {
-                request_id = Uuid::parse_str(val).ok();
-            }
+        if let Some((key, val)) = pair.split_once('=')
+            && key == "request_id"
+        {
+            request_id = Uuid::parse_str(val).ok();
         }
     }
     let Some(request_id) = request_id else {
@@ -269,7 +272,12 @@ async fn status(
     match row_status.as_str() {
         "pending" => {
             // Истёкшая заявка → expired (единственный срок жизни).
-            if row_expires_at <= chrono::Utc::now() {
+            if crate::pwa::effective_request_status(
+                &row_status,
+                row_expires_at,
+                chrono::Utc::now(),
+            ) == "expired"
+            {
                 sqlx::query(
                     "UPDATE pwa_login_requests SET status = 'expired' \
                      WHERE id = $1 AND status = 'pending'",
@@ -307,9 +315,8 @@ async fn status(
             }
 
             // Создаём устройство.
-            let tg_user_id = row_tg_user_id.ok_or(AppError::NotReady(
-                "заявка approved без tg_user_id",
-            ))?;
+            let tg_user_id =
+                row_tg_user_id.ok_or(AppError::NotReady("заявка approved без tg_user_id"))?;
             let profile = users::ensure_user(pool, tg_user_id).await?;
             let token = token_from_bytes(&generate_token_bytes());
             let token_hash = sha256_token(&token);
@@ -317,7 +324,7 @@ async fn status(
                 .get(axum::http::header::USER_AGENT)
                 .and_then(|v| v.to_str().ok())
                 .map(|s| s.chars().take(256).collect::<String>());
-            let last_ip = ip.filter(|s| !s.is_empty()).or(row_created_ip.map(|s| s));
+            let last_ip = ip.filter(|s| !s.is_empty()).or(row_created_ip);
             let device_id = Uuid::new_v4();
             sqlx::query(
                 "INSERT INTO pwa_devices (id, user_id, token_hash, device_name, user_agent, last_ip, created_at, last_seen_at) \
@@ -334,8 +341,14 @@ async fn status(
 
             // Уведомление о новом устройстве (§3.5) — fire-and-forget; сбой
             // уведомления не должен ронять опрос.
-            notify_new_device(state.bot_api(), tg_user_id, &row_device_name, &last_ip, device_id)
-                .await;
+            notify_new_device(
+                state.bot_api(),
+                tg_user_id,
+                &row_device_name,
+                &last_ip,
+                device_id,
+            )
+            .await;
 
             Ok(Json(StatusResponse {
                 status: "approved".into(),
@@ -365,10 +378,7 @@ async fn status(
 
 /// Отзыв токена текущего устройства (Bearer). Повторный вызов → 401 экстрактора
 /// (токен уже отозван).
-async fn logout(
-    State(state): State<AppState>,
-    user: AuthUser,
-) -> Result<Response, AppError> {
+async fn logout(State(state): State<AppState>, user: AuthUser) -> Result<Response, AppError> {
     let Some(device_id) = user.device_id else {
         return Err(AppError::BadRequest(
             "logout доступен только по Bearer-токену (initData-вход — нечего отзывать)".into(),
@@ -421,13 +431,11 @@ async fn delete_device(
         .map_err(|_| AppError::BadRequest("id устройства не является UUID".into()))?;
     let profile = users::ensure_user(state.pool(), user.id).await?;
 
-    let row = sqlx::query(
-        "SELECT id, revoked_at FROM pwa_devices WHERE id = $1 AND user_id = $2",
-    )
-    .bind(device_id)
-    .bind(profile.id)
-    .fetch_optional(state.pool())
-    .await?;
+    let row = sqlx::query("SELECT id, revoked_at FROM pwa_devices WHERE id = $1 AND user_id = $2")
+        .bind(device_id)
+        .bind(profile.id)
+        .fetch_optional(state.pool())
+        .await?;
 
     let Some(row) = row else {
         return Err(AppError::NotFound);
@@ -467,19 +475,16 @@ async fn notify_new_device(
     let mut text = format!(
         "Вход в приложение «Планир» с нового устройства\n\nУстройство: {device_label}\nВремя: {now}"
     );
-    if let Some(ip) = last_ip {
-        if !ip.is_empty() {
-            text.push_str(&format!("\nIP: {ip}"));
-        }
+    if let Some(ip) = last_ip
+        && !ip.is_empty()
+    {
+        text.push_str(&format!("\nIP: {ip}"));
     }
 
     let keyboard = teloxide::types::InlineKeyboardMarkup::new([[
         teloxide::types::InlineKeyboardButton::callback(
             "Отозвать",
-            crate::bot::handlers::callbacks::CallbackAction::PwaRevoke {
-                device_id,
-            }
-            .encode(),
+            crate::bot::handlers::callbacks::CallbackAction::PwaRevoke { device_id }.encode(),
         ),
     ]]);
 

@@ -277,6 +277,16 @@ mod tests {
             CallbackAction::FeedbackAsk {
                 short_id: "abcd1234".to_owned(),
             },
+            // PWA-вход (§3.6): pwa:ok:/pwa:no:/pwa:rv: <uuid>.
+            CallbackAction::PwaApprove {
+                request_id: sample_id(),
+            },
+            CallbackAction::PwaReject {
+                request_id: sample_id(),
+            },
+            CallbackAction::PwaRevoke {
+                device_id: sample_id(),
+            },
         ];
         for action in variants {
             let data = action.encode();
@@ -339,6 +349,14 @@ mod tests {
             "fb:take:abcd1234:extra".to_owned(),
             "fb:whatever:abcd1234".to_owned(),
             "fb:take:\u{1F199}".to_owned(),
+            // Кнопки PWA (§3.6): чужие формы — отказ.
+            "pwa:ok:не-uuid".to_owned(),
+            "pwa:no:не-uuid".to_owned(),
+            "pwa:rv:не-uuid".to_owned(),
+            "pwa:ok:6f1a1c9e-3b1e-4a5a-9c7d-2b0f4e6a8c11:лишнее".to_owned(),
+            "pwa:no:6f1a1c9e-3b1e-4a5a-9c7d-2b0f4e6a8c11:на".to_owned(),
+            "pwa:rv:6f1a1c9e-3b1e-4a5a-9c7d-2b0f4e6a8c11:лишние".to_owned(),
+            "pwa:whatever:6f1a1c9e-3b1e-4a5a-9c7d-2b0f4e6a8c11".to_owned(),
         ];
         for data in broken {
             assert_eq!(parse(&data), None, "«{data}» обязан быть отвергнут");
