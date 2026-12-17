@@ -16,7 +16,7 @@
 //! секреты и `tg_user_id` в ответ не попадают.
 
 use axum::extract::{Path, Request, State};
-use axum::http::{HeaderMap, StatusCode};
+use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post};
 use axum::{Json, Router};
@@ -28,8 +28,8 @@ use crate::auth::AuthUser;
 use crate::error::AppError;
 use crate::http::middleware::ratelimit::{anonymous_subject, client_ip_for};
 use crate::pwa::{
-    CODE_LEN, format_code, generate_code, generate_token_bytes, normalize_device_name,
-    sha256_token, token_from_bytes,
+    format_code, generate_code, generate_token_bytes, normalize_device_name, sha256_token,
+    token_from_bytes,
 };
 use crate::ratelimit::{self, Decision, Scope};
 use crate::state::AppState;
@@ -51,7 +51,7 @@ pub fn router() -> Router<AppState> {
         .route("/api/v1/auth/pwa/status", get(status))
         .route("/api/v1/auth/pwa/logout", post(logout))
         .route("/api/v1/auth/pwa/devices", get(devices))
-        .route("/api/v1/auth/pwa/devices/:id", delete(delete_device))
+        .route("/api/v1/auth/pwa/devices/{id}", delete(delete_device))
 }
 
 #[derive(Debug, Deserialize)]
@@ -60,7 +60,6 @@ struct StartBody {
 }
 
 #[derive(Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
 struct StartResponse {
     request_id: Uuid,
     code: String,
@@ -98,23 +97,21 @@ struct DeviceEntry {
 /// 128 КБ).
 async fn read_body(request: Request) -> Result<Vec<u8>, AppError> {
     let (_parts, body) = request.into_parts();
-    axum::body::to_bytes(body, 64 * 1024)
+    let bytes = axum::body::to_bytes(body, 64 * 1024)
         .await
-        .map_err(|_| AppError::Malformed("тело запроса не прочитано".into()))
+        .map_err(|_| AppError::Malformed("тело запроса не прочитано".into()))?;
+    Ok(bytes.to_vec())
 }
 
 /// Парсит JSON-тело: отсечение 422 по схеме, 400 по синтаксису
 /// (тот же контракт, что у `JsonBody`).
 fn parse_json<T: serde::de::DeserializeOwned>(raw: &[u8]) -> Result<T, AppError> {
-    if raw.is_empty() {
-        return serde_json::from_slice(b"{}")
-            .map_err(|err| AppError::Malformed(err.body_text().to_owned()));
-    }
-    serde_json::from_slice(raw).map_err(|err| {
+    let effective = if raw.is_empty() { b"{}".as_slice() } else { raw };
+    serde_json::from_slice(effective).map_err(|err| {
         if err.is_data() {
-            AppError::BadRequest(err.body_text().to_owned())
+            AppError::BadRequest(err.to_string())
         } else {
-            AppError::Malformed(err.body_text().to_owned())
+            AppError::Malformed(err.to_string())
         }
     })
 }
@@ -314,7 +311,7 @@ async fn status(
                 "заявка approved без tg_user_id",
             ))?;
             let profile = users::ensure_user(pool, tg_user_id).await?;
-            let token = token_from_bytes(generate_token_bytes());
+            let token = token_from_bytes(&generate_token_bytes());
             let token_hash = sha256_token(&token);
             let user_agent = headers
                 .get(axum::http::header::USER_AGENT)
