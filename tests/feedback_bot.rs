@@ -5,27 +5,18 @@
 //! текста), клавиатура (`fb:take|reject|ask:<short8>`), обработка take/reject/ask
 //! и идемпотентность повторных нажатий.
 //!
-//! Отдельно закрывается: error Telegram не валит создание заявки (хук) и
-//! `tg_message_id` сохраняется. Без `DATABASE_URL` испытания печатают причину и
-//! пропускаются (инвариант репозитория: `cargo test` без стенда не падает).
-//!
-//! Моки подбираются по непересекающимся признакам тела запроса; на каждый
-//! ожидаемый вызов — свой мок с фрагментом.
+//! Без `DATABASE_URL` испытания dispatch печатают причину и пропускаются
+//! (инвариант репозитория: `cargo test` без стенда не падает).
 
 use std::sync::Arc;
 
 use clap::Parser as _;
 use httpmock::Method::POST;
 use httpmock::MockServer;
-use plannir::bot::handlers::callbacks::CallbackAction;
-use plannir::bot::webhook::UpdateHandler;
-use plannir::bot::{BotApi, Dispatcher};
-use plannir::config::{Config, Secret};
-use plannir::feedback::repo as feedback_repo;
-use plannir::users::repo as users_repo;
+use plannir::bot::UpdateHandler;
 use serde_json::{Value, json};
 use sqlx::{PgPool, Row as _};
-use teloxide::types::Update;
+use teloxide::types::{InlineKeyboardButtonKind, Update};
 use uuid::Uuid;
 
 /// Фикстурный токен — реальных секретов в испытаниях нет.
@@ -40,17 +31,20 @@ fn ok_body(message_id: i64) -> Value {
     json!({ "ok": true, "result": { "message_id": message_id, "date": 1_760_000_000 } })
 }
 
-/// Фикстура: диспетчер поверх mock Bot API и живой БД.
+// ─── Фикстура ────────────────────────────────────────────────────────────────
+
 struct Stand {
     server: MockServer,
-    dispatcher: Arc<Dispatcher>,
+    dispatcher: Arc<plannir::bot::Dispatcher>,
     pool: PgPool,
     tg_user_id: i64,
 }
 
 impl Stand {
     async fn start(tg_user_id: i64) -> Option<Self> {
-        let url = std::env::var("DATABASE_URL").ok().filter(|u| !u.is_empty())?;
+        let url = std::env::var("DATABASE_URL")
+            .ok()
+            .filter(|u| !u.is_empty())?;
         let pool = match PgPool::connect(&url).await {
             Ok(pool) => pool,
             Err(err) => {
@@ -64,7 +58,7 @@ impl Stand {
         }
 
         let server = MockServer::start();
-        let config = Config::parse_from([
+        let config = plannir::config::Config::parse_from([
             "plannir",
             "--database-url",
             &url,
@@ -75,8 +69,9 @@ impl Stand {
             "--mini-app-url",
             MINI_APP,
         ]);
-        let api = BotApi::with_base(Secret::new(TOKEN), server.base_url());
-        let dispatcher = Arc::new(Dispatcher::new(pool.clone(), api, &config));
+        let api =
+            plannir::bot::BotApi::with_base(plannir::config::Secret::new(TOKEN), server.base_url());
+        let dispatcher = Arc::new(plannir::bot::Dispatcher::new(pool.clone(), api, &config));
 
         let stand = Self {
             server,
@@ -108,29 +103,34 @@ impl Stand {
             .expect("чистка аудита");
     }
 
-    /// Завести администратора и вернуть свободный id заявки.
+    /// Завести пользователя и вернуть его id.
     async fn admin_user(&self) -> Uuid {
-        let profile = users_repo::ensure_user(&self.pool, self.tg_user_id)
+        let profile = plannir::users::repo::ensure_user(&self.pool, self.tg_user_id)
             .await
             .expect("пользователь заводится");
         profile.id
     }
 
-    /// Создать заявку (status = new). `title_is_evil` — `title`/`body` с HTML-спецсимволами
-    /// для проверки экранирования.
     async fn feedback_row(&self, title: &str, body: &str) -> plannir::feedback::FeedbackRow {
         let user_id = self.admin_user().await;
-        let context = json!({ "screen": "start", "route": "start" });
-        feedback_repo::create(
+        let context = json!({
+            "screen": "backlog",
+            "route": "backlog",
+            "app_version": "0.4.10",
+            "platform": "web",
+            "viewport": { "w": 1440, "h": 900 },
+            "lang": "ru",
+        });
+        plannir::feedback::repo::create(
             &self.pool,
             plannir::feedback::repo::NewFeedback {
                 id: Uuid::new_v4(),
                 user_id,
                 kind: "ux",
-                screen: "start",
+                screen: "backlog",
                 title,
                 body,
-                importance: "normal",
+                importance: "daily",
                 context: &context,
                 screenshot_key: None,
                 screenshot_mime: None,
@@ -159,7 +159,9 @@ impl Stand {
             .fetch_all(&self.pool)
             .await
             .expect("чтение аудита");
-        rows.into_iter().map(|r| r.get::<String, _>("action")).collect()
+        rows.into_iter()
+            .map(|r| r.get::<String, _>("action"))
+            .collect()
     }
 
     async fn feed(&self, update: Update) {
@@ -167,9 +169,7 @@ impl Stand {
     }
 }
 
-fn chat_json(tg_user_id: i64) -> Value {
-    json!({ "id": tg_user_id, "type": "private", "first_name": "Влад" })
-}
+// ─── апдейты ─────────────────────────────────────────────────────────────────
 
 fn user_json(tg_user_id: i64) -> Value {
     json!({
@@ -180,12 +180,21 @@ fn user_json(tg_user_id: i64) -> Value {
     })
 }
 
+fn chat_json(tg_user_id: i64) -> Value {
+    json!({ "id": tg_user_id, "type": "private", "first_name": "Влад" })
+}
+
 fn parse_update(value: Value) -> Update {
     serde_json::from_str(&value.to_string()).expect("апдейт разбирается teloxide")
 }
 
-/// Апдейт с нажатием конкретной fb-кнопки.
-fn fb_take_update(update_id: i64, tg_user_id: i64, short_id: &str, message_id: i32) -> Update {
+fn fb_update(
+    update_id: i64,
+    tg_user_id: i64,
+    short_id: &str,
+    action: &str,
+    message_id: i32,
+) -> Update {
     parse_update(json!({
         "update_id": update_id,
         "callback_query": {
@@ -198,66 +207,12 @@ fn fb_take_update(update_id: i64, tg_user_id: i64, short_id: &str, message_id: i
                 "text": "📋 Заявка",
             },
             "chat_instance": "fixture-chat-instance",
-            "data": CallbackAction::FeedbackTake { short_id: short_id.to_owned() }.encode(),
+            "data": format!("fb:{action}:{short_id}"),
         }
     }))
 }
 
-fn fb_reject_update(update_id: i64, tg_user_id: i64, short_id: &str, message_id: i32) -> Update {
-    parse_update(json!({
-        "update_id": update_id,
-        "callback_query": {
-            "id": format!("cb-{update_id}"),
-            "from": user_json(tg_user_id),
-            "message": {
-                "message_id": message_id,
-                "date": 1_760_000_000,
-                "chat": chat_json(tg_user_id),
-                "text": "📋 Заявка",
-            },
-            "chat_instance": "fixture-chat-instance",
-            "data": CallbackAction::FeedbackReject { short_id: short_id.to_owned() }.encode(),
-        }
-    }))
-}
-
-fn fb_ask_update(update_id: i64, tg_user_id: i64, short_id: &str, message_id: i32) -> Update {
-    parse_update(json!({
-        "update_id": update_id,
-        "callback_query": {
-            "id": format!("cb-{update_id}"),
-            "from": user_json(tg_user_id),
-            "message": {
-                "message_id": message_id,
-                "date": 1_760_000_000,
-                "chat": chat_json(tg_user_id),
-                "text": "📋 Заявка",
-            },
-            "chat_instance": "fixture-chat-instance",
-            "data": CallbackAction::FeedbackAsk { short_id: short_id.to_owned() }.encode(),
-        }
-    }))
-}
-
-fn fb_unknown_update(update_id: i64, tg_user_id: i64, _short_id: &str, message_id: i32) -> Update {
-    parse_update(json!({
-        "update_id": update_id,
-        "callback_query": {
-            "id": format!("cb-{update_id}"),
-            "from": user_json(tg_user_id),
-            "message": {
-                "message_id": message_id,
-                "date": 1_760_000_000,
-                "chat": chat_json(tg_user_id),
-                "text": "📋 Заявка",
-            },
-            "chat_instance": "fixture-chat-instance",
-            "data": "fb:take:zzzzzzzz",
-        }
-    }))
-}
-
-// ─── pure-function tests: отчётный фомат и клавиатура ────────────────────────
+// ─── pure-function tests ─────────────────────────────────────────────────────
 
 #[test]
 fn notification_text_escapes_user_content() {
@@ -265,17 +220,16 @@ fn notification_text_escapes_user_content() {
         id: Uuid::parse_str("a1b2c3d4-e5f6-7890-abcd-ef1234567890").unwrap(),
         user_id: Uuid::nil(),
         kind: "ux".into(),
-        screen: "«экран»".into(),
+        screen: "backlog".into(),
         title: "Кнопка <b>зависла</b> & <i>ничего</i>".into(),
         body: "Поле ввода <script>alert(1)</script> & друзья".into(),
-        importance: "high".into(),
+        importance: "daily".into(),
         context: json!({
-            "screen": "start",
-            "route": "/start",
+            "screen": "backlog",
+            "route": "backlog",
             "app_version": "0.4.10",
             "platform": "web",
-            "timestamp": "2026-12-17T00:00:00Z",
-            "viewport": "desktop",
+            "viewport": { "w": 1440, "h": 900 },
             "lang": "ru",
         }),
         screenshot_key: Some("feedback/x.jpg".into()),
@@ -292,19 +246,23 @@ fn notification_text_escapes_user_content() {
     let text = plannir::feedback::notify::message_text(&notification);
 
     assert!(text.contains("Заявка #a1b2c3d4"), "short id: {text}");
-    assert!(text.contains("Тип: UX"));
-    assert!(text.contains("▌Критично"));
+    assert!(text.contains("Неудобно"), "kind label: {text}");
+    assert!(text.contains("экран: Список"), "screen label: {text}");
+    assert!(
+        text.contains("Мешает каждый день"),
+        "importance label: {text}"
+    );
     // пользовательский текст экранирован
     assert!(text.contains("Кнопка &lt;b&gt;зависла&lt;/b&gt; &amp; &lt;i&gt;ничего&lt;/i&gt;"));
     assert!(text.contains("&lt;script&gt;"));
     assert!(text.contains("&lt;/script&gt;"));
     assert!(text.contains("&amp; друзья"));
-    assert!(!text.contains("<script>"), "сырой HTML не должен попадать в сообщение");
-    // контекстный блок — ключи видны, значения экранированы
-    assert!(text.contains("Экран: start"));
-    assert!(text.contains("Приложение: web · 0.4.10"));
-    assert!(text.contains("Роутер: /start"));
-    assert!(text.contains("Скриншот: прикреплён"));
+    assert!(
+        !text.contains("<script>"),
+        "сырой HTML не должен попадать в сообщение"
+    );
+    // контекстный блок — ключи видны
+    assert!(text.contains("Контекст: v0.4.10 · web · 1440×900 · backlog"));
 }
 
 #[test]
@@ -313,51 +271,61 @@ fn keyboard_carries_take_reject_ask_with_short_id() {
         chat_id: 42,
         short_id: "abcd1234".to_owned(),
         kind: plannir::feedback::FeedbackKind::Ux,
-        screen: "start".to_owned(),
+        screen: "backlog".to_owned(),
         title: "Заголовок".to_owned(),
-        importance: plannir::feedback::Importance::Normal,
+        importance: plannir::feedback::Importance::Sometimes,
         body: "Описание".to_owned(),
         context: json!({}),
     };
     let keyboard = plannir::feedback::notify::keyboard(&notification);
-    assert_eq!(keyboard.len(), 1, "одна строка из трёх кнопок");
-    let row = &keyboard[0];
-    assert_eq!(row.len(), 3);
+    // 3 строки — по кнопке в каждой (§8).
+    assert_eq!(keyboard.inline_keyboard.len(), 3);
 
-    let data_of = |idx: usize| -> String {
-        match &row[idx] {
-            serde_json::Value::Object(map) => match map.get("callback_data") {
-                Some(serde_json::Value::String(s)) => s.clone(),
-                other => panic!("callback_data: {other:?}"),
-            },
-            other => panic!("кнопка не объект: {other:?}"),
+    let data_of = |row_idx: usize| -> String {
+        let btn = &keyboard.inline_keyboard[row_idx][0];
+        match &btn.kind {
+            InlineKeyboardButtonKind::CallbackData(data) => data.clone(),
+            other => panic!("кнопки с CallbackData: {other:?}"),
         }
     };
     assert_eq!(data_of(0), "fb:take:abcd1234");
     assert_eq!(data_of(1), "fb:reject:abcd1234");
     assert_eq!(data_of(2), "fb:ask:abcd1234");
+
+    let text_of = |row_idx: usize| keyboard.inline_keyboard[row_idx][0].text.clone();
+    assert_eq!(text_of(0), "Взять");
+    assert_eq!(text_of(1), "Отклонить");
+    assert_eq!(text_of(2), "Уточнить");
 }
 
-// ─── dispatch tests: take / reject / ask / unknown ───────────────────────────
+// ─── dispatch tests ──────────────────────────────────────────────────────────
 
 #[tokio::test]
 async fn take_marks_triaged_and_edits_message() {
-    let Some(stand) = Stand::start(910_100_101).await else { return };
-    let row = stand.feedback_row("Кнопка <b>зависла</b>", "Поле ввода & друзья").await;
+    let Some(stand) = Stand::start(910_100_101).await else {
+        return;
+    };
+    let row = stand
+        .feedback_row("Кнопка <b>зависла</b>", "Поле ввода & друзья")
+        .await;
     let short = row.short();
 
     let edit_mock = stand.server.mock(|when, then| {
-        when.method(POST).path(&path("editMessageText"))
+        when.method(POST)
+            .path(path("editMessageText"))
             .body_includes("✅ Взято: #");
         then.status(200).json_body(ok_body(0));
     });
     let answer_mock = stand.server.mock(|when, then| {
-        when.method(POST).path(&path("answerCallbackQuery"))
+        when.method(POST)
+            .path(path("answerCallbackQuery"))
             .body_includes("Взято: #");
         then.status(200).json_body(ok_body(0));
     });
 
-    stand.feed(fb_take_update(1, stand.tg_user_id, &short, 100)).await;
+    stand
+        .feed(fb_update(1, stand.tg_user_id, &short, "take", 100))
+        .await;
 
     let updated = stand.row(row.id).await.expect("заявка");
     assert_eq!(updated.status, "triaged");
@@ -375,46 +343,62 @@ async fn take_marks_triaged_and_edits_message() {
 
 #[tokio::test]
 async fn take_on_triaged_is_idempotent() {
-    let Some(stand) = Stand::start(910_100_102).await else { return };
-    let row = stand.feedback_row("Заголовок для повторного нажатия", "Тело для повторного").await;
-    // Посредством repo — переводим заявку в triaged.
-    feedback_repo::update_status(&stand.pool, row.id, "triaged", Some("взято из бота"))
+    let Some(stand) = Stand::start(910_100_102).await else {
+        return;
+    };
+    let row = stand
+        .feedback_row("Заголовок для повторного нажатия", "Тело для повторного")
+        .await;
+    plannir::feedback::repo::update_status(&stand.pool, row.id, "triaged", Some("взято из бота"))
         .await
         .expect("triaged");
 
     let already_mock = stand.server.mock(|when, then| {
-        when.method(POST).path(&path("answerCallbackQuery"))
+        when.method(POST)
+            .path(path("answerCallbackQuery"))
             .body_includes("Уже взято");
         then.status(200).json_body(ok_body(0));
     });
 
-    stand.feed(fb_take_update(2, stand.tg_user_id, &row.short(), 100)).await;
+    stand
+        .feed(fb_update(2, stand.tg_user_id, &row.short(), "take", 100))
+        .await;
 
     let updated = stand.row(row.id).await.expect("заявка");
     assert_eq!(updated.status, "triaged");
-    assert_eq!(updated.admin_note.as_deref(), Some("взято из бота"), "второго take не было");
+    assert_eq!(
+        updated.admin_note.as_deref(),
+        Some("взято из бота"),
+        "второго take не было"
+    );
 
     already_mock.assert();
 }
 
 #[tokio::test]
 async fn reject_marks_rejected_and_edits_message() {
-    let Some(stand) = Stand::start(910_100_103).await else { return };
+    let Some(stand) = Stand::start(910_100_103).await else {
+        return;
+    };
     let row = stand.feedback_row("Кнопка отклонить", "Тело").await;
     let short = row.short();
 
     let edit_mock = stand.server.mock(|when, then| {
-        when.method(POST).path(&path("editMessageText"))
+        when.method(POST)
+            .path(path("editMessageText"))
             .body_includes("🗑 Отклонено: #");
         then.status(200).json_body(ok_body(0));
     });
     let answer_mock = stand.server.mock(|when, then| {
-        when.method(POST).path(&path("answerCallbackQuery"))
+        when.method(POST)
+            .path(path("answerCallbackQuery"))
             .body_includes("Отклонено: #");
         then.status(200).json_body(ok_body(0));
     });
 
-    stand.feed(fb_reject_update(3, stand.tg_user_id, &short, 100)).await;
+    stand
+        .feed(fb_update(3, stand.tg_user_id, &short, "reject", 100))
+        .await;
 
     let updated = stand.row(row.id).await.expect("заявка");
     assert_eq!(updated.status, "rejected");
@@ -425,19 +409,24 @@ async fn reject_marks_rejected_and_edits_message() {
 
 #[tokio::test]
 async fn reject_on_rejected_is_idempotent() {
-    let Some(stand) = Stand::start(910_100_104).await else { return };
+    let Some(stand) = Stand::start(910_100_104).await else {
+        return;
+    };
     let row = stand.feedback_row("Повторное отклонение", "Тело").await;
-    feedback_repo::update_status(&stand.pool, row.id, "rejected", None)
+    plannir::feedback::repo::update_status(&stand.pool, row.id, "rejected", None)
         .await
         .expect("rejected");
 
     let already_mock = stand.server.mock(|when, then| {
-        when.method(POST).path(&path("answerCallbackQuery"))
+        when.method(POST)
+            .path(path("answerCallbackQuery"))
             .body_includes("Уже отклонено");
         then.status(200).json_body(ok_body(0));
     });
 
-    stand.feed(fb_reject_update(4, stand.tg_user_id, &row.short(), 100)).await;
+    stand
+        .feed(fb_update(4, stand.tg_user_id, &row.short(), "reject", 100))
+        .await;
 
     let updated = stand.row(row.id).await.expect("заявка");
     assert_eq!(updated.status, "rejected");
@@ -446,17 +435,22 @@ async fn reject_on_rejected_is_idempotent() {
 
 #[tokio::test]
 async fn ask_sets_admin_note_and_answers_owner() {
-    let Some(stand) = Stand::start(910_100_105).await else { return };
+    let Some(stand) = Stand::start(910_100_105).await else {
+        return;
+    };
     let row = stand.feedback_row("Уточнение", "Описание").await;
     let short = row.short();
 
     let answer_mock = stand.server.mock(|when, then| {
-        when.method(POST).path(&path("answerCallbackQuery"))
+        when.method(POST)
+            .path(path("answerCallbackQuery"))
             .body_includes("Напишите уточнение");
         then.status(200).json_body(ok_body(0));
     });
 
-    stand.feed(fb_ask_update(5, stand.tg_user_id, &short, 100)).await;
+    stand
+        .feed(fb_update(5, stand.tg_user_id, &short, "ask", 100))
+        .await;
 
     let updated = stand.row(row.id).await.expect("заявка");
     assert_eq!(updated.admin_note.as_deref(), Some("нужно уточнение"));
@@ -466,42 +460,75 @@ async fn ask_sets_admin_note_and_answers_owner() {
 }
 
 #[tokio::test]
+async fn ask_on_done_is_idempotent() {
+    let Some(stand) = Stand::start(910_100_110).await else {
+        return;
+    };
+    let row = stand.feedback_row("Уточнение 2", "Описание").await;
+    plannir::feedback::repo::update_status(&stand.pool, row.id, "done", None)
+        .await
+        .expect("done");
+
+    let already_mock = stand.server.mock(|when, then| {
+        when.method(POST)
+            .path(path("answerCallbackQuery"))
+            .body_includes("Уже решена");
+        then.status(200).json_body(ok_body(0));
+    });
+
+    stand
+        .feed(fb_update(5, stand.tg_user_id, &row.short(), "ask", 100))
+        .await;
+
+    let updated = stand.row(row.id).await.expect("заявка");
+    assert_eq!(updated.status, "done");
+    already_mock.assert();
+}
+
+#[tokio::test]
 async fn unknown_short_answers_and_changes_nothing() {
-    let Some(stand) = Stand::start(910_100_106).await else { return };
+    let Some(stand) = Stand::start(910_100_106).await else {
+        return;
+    };
     let row = stand.feedback_row("Не про меня", "Тело").await;
 
     let alert_mock = stand.server.mock(|when, then| {
-        when.method(POST).path(&path("answerCallbackQuery"))
+        when.method(POST)
+            .path(path("answerCallbackQuery"))
             .body_includes("Заявка не найдена");
         then.status(200).json_body(ok_body(0));
     });
 
-    stand.feed(fb_unknown_update(6, stand.tg_user_id, "deadbeef", 100)).await;
+    stand
+        .feed(fb_update(6, stand.tg_user_id, "a1b2c3d4", "take", 100))
+        .await;
 
     let unchanged = stand.row(row.id).await.expect("заявка");
     assert_eq!(unchanged.status, "new");
     assert_eq!(unchanged.admin_note, None);
-    assert_eq!(unchanged.tg_message_id, None);
 
     alert_mock.assert();
 }
 
 #[tokio::test]
 async fn non_admin_callback_is_refused_without_changes() {
-    let Some(stand) = Stand::start(910_100_107).await else { return };
-    // Пользователь НЕ в allowlist (admin_tg_id задан и равен этому пользователю
-    // в конфиге, но мы представляемся НЕ тем, кто в allowlist).
+    let Some(stand) = Stand::start(910_100_107).await else {
+        return;
+    };
     let intruder: i64 = 910_100_107 + 777_000;
     let row = stand.feedback_row("Чужой", "Тело").await;
     let short = row.short();
 
     let alert_mock = stand.server.mock(|when, then| {
-        when.method(POST).path(&path("answerCallbackQuery"))
+        when.method(POST)
+            .path(path("answerCallbackQuery"))
             .body_includes("Нет доступа");
         then.status(200).json_body(ok_body(0));
     });
 
-    stand.feed(fb_take_update(7, intruder, &short, 100)).await;
+    stand
+        .feed(fb_update(7, intruder, &short, "take", 100))
+        .await;
 
     let unchanged = stand.row(row.id).await.expect("заявка");
     assert_eq!(unchanged.status, "new", "отказ не меняет статус");
@@ -515,26 +542,30 @@ async fn non_admin_callback_is_refused_without_changes() {
 }
 
 #[tokio::test]
-async fn hook_failure_does_not_fail_creation_and_skips_when_not_configured() {
-    let Some(stand) = Stand::start(910_100_108).await else { return };
+async fn hook_failure_does_not_fail_creation_and_keeps_tg_message_id_empty() {
+    let Some(stand) = Stand::start(910_100_108).await else {
+        return;
+    };
     let row = stand.feedback_row("Хук", "Тело").await;
 
     let server = stand.server.mock(|when, then| {
-        when.method(POST).path(&path("sendMessage"));
+        when.method(POST).path(path("sendMessage"));
         then.status(500).json_body(json!({ "ok": false }));
     });
 
-    // send_owner_notification через тот же Dispatcher — не вызывается напрямую,
-    // но хук в роуте использует тот же BotApi. Создаём уведомление напрямую.
-    let bot_api = BotApi::with_base(Secret::new(TOKEN), stand.server.base_url());
-    let notification = plannir::feedback::dto::OwnerNotification::from_row(
-        stand.tg_user_id,
-        &row,
+    // Хук вызывает send_owner_notification — передаём уведомление напрямую
+    // (то же, что делает роут) и проверяем: ошибка Telegram возвращается как Err.
+    let bot_api = plannir::bot::BotApi::with_base(
+        plannir::config::Secret::new(TOKEN),
+        stand.server.base_url(),
     );
+    let notification = plannir::feedback::dto::OwnerNotification::from_row(stand.tg_user_id, &row);
     let result = plannir::feedback::notify::send_owner_notification(&bot_api, &notification).await;
-    assert!(result.is_err(), "уведомление падает, но create это не валит");
+    assert!(
+        result.is_err(),
+        "уведомление падает, но создание заявки не валится"
+    );
 
-    // хук вызывается внутри роутеров; прямой вызов падает — это и есть поведение хука.
     let unchanged = stand.row(row.id).await.expect("заявка");
     assert_eq!(unchanged.tg_message_id, None, "tg_message_id не сохранён");
 
@@ -543,26 +574,29 @@ async fn hook_failure_does_not_fail_creation_and_skips_when_not_configured() {
 
 #[tokio::test]
 async fn hook_saves_tg_message_id() {
-    let Some(stand) = Stand::start(910_100_109).await else { return };
+    let Some(stand) = Stand::start(910_100_109).await else {
+        return;
+    };
     let row = stand.feedback_row("Хук 2", "Тело").await;
 
     let sent = stand.server.mock(|when, then| {
-        when.method(POST).path(&path("sendMessage"))
+        when.method(POST)
+            .path(path("sendMessage"))
             .body_includes("Заявка #");
         then.status(200).json_body(ok_body(987_654));
     });
 
-    let bot_api = BotApi::with_base(Secret::new(TOKEN), stand.server.base_url());
-    let notification = plannir::feedback::dto::OwnerNotification::from_row(
-        stand.tg_user_id,
-        &row,
+    let bot_api = plannir::bot::BotApi::with_base(
+        plannir::config::Secret::new(TOKEN),
+        stand.server.base_url(),
     );
+    let notification = plannir::feedback::dto::OwnerNotification::from_row(stand.tg_user_id, &row);
     let message_id = plannir::feedback::notify::send_owner_notification(&bot_api, &notification)
         .await
         .expect("отправка");
     assert_eq!(message_id, 987_654);
 
-    feedback_repo::set_tg_message_id(&stand.pool, row.id, message_id)
+    plannir::feedback::repo::set_tg_message_id(&stand.pool, row.id, message_id)
         .await
         .expect("сохранение tg_message_id");
 

@@ -222,10 +222,7 @@ pub async fn screenshot_keys_for_user(
 /// `None` — заявки нет. При нескольких совпадениях (практически невозможно
 /// из-за 32 бит энтропии) берётся новейшая — идемпотентный edit по статусу
 /// не полагается на уникальность, а аудит пишет тот же short.
-pub async fn find_by_short(
-    pool: &PgPool,
-    short: &str,
-) -> Result<Option<FeedbackRow>, sqlx::Error> {
+pub async fn find_by_short(pool: &PgPool, short: &str) -> Result<Option<FeedbackRow>, sqlx::Error> {
     sqlx::query_as::<_, FeedbackRow>(
         "SELECT id, user_id, kind, screen, title, body, importance, context,
                 screenshot_key, screenshot_mime, status, admin_note, voice_transcript,
