@@ -347,7 +347,10 @@ async fn take_on_triaged_is_idempotent() {
         return;
     };
     let row = stand
-        .feedback_row("Заголовок для повторного нажатия", "Тестовое описание для повторного нажатия")
+        .feedback_row(
+            "Заголовок для повторного нажатия",
+            "Тестовое описание для повторного нажатия",
+        )
         .await;
     plannir::feedback::repo::update_status(&stand.pool, row.id, "triaged", Some("взято из бота"))
         .await
@@ -380,7 +383,9 @@ async fn reject_marks_rejected_and_edits_message() {
     let Some(stand) = Stand::start(910_100_103).await else {
         return;
     };
-    let row = stand.feedback_row("Кнопка отклонить", "Тестовое описание заявки").await;
+    let row = stand
+        .feedback_row("Кнопка отклонить", "Тестовое описание заявки")
+        .await;
     let short = row.short();
 
     let edit_mock = stand.server.mock(|when, then| {
@@ -412,7 +417,9 @@ async fn reject_on_rejected_is_idempotent() {
     let Some(stand) = Stand::start(910_100_104).await else {
         return;
     };
-    let row = stand.feedback_row("Повторное отклонение", "Тестовое описание заявки").await;
+    let row = stand
+        .feedback_row("Повторное отклонение", "Тестовое описание заявки")
+        .await;
     plannir::feedback::repo::update_status(&stand.pool, row.id, "rejected", None)
         .await
         .expect("rejected");
@@ -438,7 +445,9 @@ async fn ask_sets_admin_note_and_answers_owner() {
     let Some(stand) = Stand::start(910_100_105).await else {
         return;
     };
-    let row = stand.feedback_row("Уточнение", "Тестовое описание задачи").await;
+    let row = stand
+        .feedback_row("Уточнение", "Тестовое описание задачи")
+        .await;
     let short = row.short();
 
     let answer_mock = stand.server.mock(|when, then| {
@@ -464,7 +473,9 @@ async fn ask_refreshes_admin_note_idempotently() {
     let Some(stand) = Stand::start(910_100_110).await else {
         return;
     };
-    let row = stand.feedback_row("Уточнение 2", "Тестовое описание задачи").await;
+    let row = stand
+        .feedback_row("Уточнение 2", "Тестовое описание задачи")
+        .await;
     plannir::feedback::repo::update_status(&stand.pool, row.id, "done", Some("решено"))
         .await
         .expect("done");
@@ -492,7 +503,9 @@ async fn unknown_short_answers_and_changes_nothing() {
     let Some(stand) = Stand::start(910_100_106).await else {
         return;
     };
-    let row = stand.feedback_row("Не про меня", "Тестовое описание заявки").await;
+    let row = stand
+        .feedback_row("Не про меня", "Тестовое описание заявки")
+        .await;
 
     let alert_mock = stand.server.mock(|when, then| {
         when.method(POST)
@@ -518,7 +531,9 @@ async fn non_admin_callback_is_refused_without_changes() {
         return;
     };
     let intruder: i64 = 910_100_107 + 777_000;
-    let row = stand.feedback_row("Чужой", "Тестовое описание заявки").await;
+    let row = stand
+        .feedback_row("Чужой", "Тестовое описание заявки")
+        .await;
     let short = row.short();
 
     let alert_mock = stand.server.mock(|when, then| {
@@ -579,7 +594,9 @@ async fn hook_saves_tg_message_id() {
     let Some(stand) = Stand::start(910_100_109).await else {
         return;
     };
-    let row = stand.feedback_row("Хук 2", "Тестовое описание заявки").await;
+    let row = stand
+        .feedback_row("Хук 2", "Тестовое описание заявки")
+        .await;
 
     let sent = stand.server.mock(|when, then| {
         when.method(POST)
