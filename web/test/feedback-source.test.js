@@ -206,6 +206,10 @@ function jsonResponse(body, status = 200) {
 function installFakeEnv() {
   const href = buildHref(RAW_INIT_DATA);
   globalThis.window = globalThis;
+globalThis.addEventListener = () => {};
+globalThis.removeEventListener = () => {};
+globalThis.localStorage = { getItem: () => null, setItem: () => {}, removeItem: () => {}, clear: () => {} };
+globalThis.sessionStorage = globalThis.localStorage;
   globalThis.location = { href, search: `?${new URLSearchParams(href.split('?')[1]).toString()}`, origin: 'https://example.com', reload() {} };
   globalThis.document = new TestDocument();
   globalThis.localStorage = {
