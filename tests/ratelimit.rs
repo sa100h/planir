@@ -27,7 +27,7 @@ use axum::response::Response;
 use axum::routing::get;
 use axum::{Json, Router};
 use clap::Parser as _;
-use plannir::auth::AuthUser;
+use plannir::auth::{AuthSource, AuthUser};
 use plannir::auth::initdata::{TelegramUser, VerifiedInitData};
 use plannir::config::Config;
 use plannir::http::middleware::ratelimit as rl_middleware;
@@ -138,12 +138,14 @@ async fn insert_auth_user(mut request: AxumRequest, next: Next) -> Response {
     };
     let auth_user = AuthUser {
         id: TEST_UID,
-        init_data: VerifiedInitData {
+        user: user.clone(),
+        init_data: Some(VerifiedInitData {
             user: user.clone(),
             auth_date: 1_800_000_000,
             query_id: None,
-        },
-        user,
+        }),
+        source: AuthSource::InitData,
+        device_id: None,
     };
     request.extensions_mut().insert(auth_user);
     next.run(request).await
