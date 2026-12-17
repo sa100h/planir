@@ -39,8 +39,8 @@ use plannir::http::router;
 use plannir::state::AppState;
 use reqwest::Client;
 use serde_json::{Value, json};
-use sqlx::postgres::{PgPool, PgPoolOptions};
 use sqlx::Row;
+use sqlx::postgres::{PgPool, PgPoolOptions};
 use tokio::net::TcpListener;
 use uuid::Uuid;
 
@@ -53,7 +53,12 @@ fn unique_uid() -> i64 {
 /// Уникальный IP испытания — свой субъект лимита на каждый прогон.
 fn unique_ip() -> String {
     let bytes = Uuid::new_v4().into_bytes();
-    format!("10.{}.{}.{}", bytes[0] % 254 + 1, bytes[1] % 254 + 1, bytes[2] % 254 + 1)
+    format!(
+        "10.{}.{}.{}",
+        bytes[0] % 254 + 1,
+        bytes[1] % 254 + 1,
+        bytes[2] % 254 + 1
+    )
 }
 
 /// Redis для испытаний. Если REDIS_URL не задан, пробуем 127.0.0.1:6379.
@@ -187,9 +192,7 @@ impl Harness {
     }
 
     async fn me(&self, token: Option<&str>) -> (StatusCode, Value) {
-        let mut request = self
-            .client
-            .get(format!("{}/api/v1/me", self.base));
+        let mut request = self.client.get(format!("{}/api/v1/me", self.base));
         if let Some(token) = token {
             request = request.header("Authorization", format!("Bearer {token}"));
         }
@@ -226,10 +229,7 @@ impl Harness {
     async fn delete_device(&self, token: &str, device_id: &str) -> StatusCode {
         let resp = self
             .client
-            .delete(format!(
-                "{}/api/v1/auth/pwa/devices/{device_id}",
-                self.base
-            ))
+            .delete(format!("{}/api/v1/auth/pwa/devices/{device_id}", self.base))
             .header("Authorization", format!("Bearer {token}"))
             .send()
             .await
@@ -248,12 +248,18 @@ async fn approve(h: &Harness, request_id: Uuid, uid: i64) {
     .execute(&h.pool)
     .await
     .expect("approve update");
-    assert_eq!(rows.rows_affected(), 1, "заявка должна существовать в pending");
+    assert_eq!(
+        rows.rows_affected(),
+        1,
+        "заявка должна существовать в pending"
+    );
 }
 
 #[tokio::test]
 async fn full_cycle_start_approve_token_me_logout_401() {
-    let Some(h) = Harness::new().await.unwrap() else { return };
+    let Some(h) = Harness::new().await.unwrap() else {
+        return;
+    };
     let ip = unique_ip();
     let uid = unique_uid();
     let device_name = format!("Тест iPhone {}", &Uuid::new_v4().to_string()[..8]);
@@ -321,14 +327,23 @@ async fn full_cycle_start_approve_token_me_logout_401() {
     // удаление своего устройства → 204 (повторный — 401 по экстрактору)
     // токен уже отозван, device её удалить нельзя: devices → 401.
     let (status, _body) = h.devices(&token).await;
-    assert_eq!(status, StatusCode::UNAUTHORIZED, "devices после logout — 401");
+    assert_eq!(
+        status,
+        StatusCode::UNAUTHORIZED,
+        "devices после logout — 401"
+    );
     // и прямой DELETE тоже 401 (токен отозван)
-    assert_eq!(h.delete_device(&token, &device_id).await, StatusCode::UNAUTHORIZED);
+    assert_eq!(
+        h.delete_device(&token, &device_id).await,
+        StatusCode::UNAUTHORIZED
+    );
 }
 
 #[tokio::test]
 async fn rejected_and_expired_requests_return_no_token() {
-    let Some(h) = Harness::new().await.unwrap() else { return };
+    let Some(h) = Harness::new().await.unwrap() else {
+        return;
+    };
     let ip = unique_ip();
 
     // rejected
@@ -371,7 +386,9 @@ async fn rejected_and_expired_requests_return_no_token() {
 
 #[tokio::test]
 async fn foreign_device_delete_returns_404_and_own_delete_is_204() {
-    let Some(h) = Harness::new().await.unwrap() else { return };
+    let Some(h) = Harness::new().await.unwrap() else {
+        return;
+    };
     let ip = unique_ip();
     let uid_a = unique_uid();
     let uid_b = unique_uid();
@@ -414,7 +431,10 @@ async fn foreign_device_delete_returns_404_and_own_delete_is_204() {
     );
 
     // Б — удаляет своё → 204
-    assert_eq!(h.delete_device(&token_b, &device_b).await, StatusCode::NO_CONTENT);
+    assert_eq!(
+        h.delete_device(&token_b, &device_b).await,
+        StatusCode::NO_CONTENT
+    );
 
     // Теперь устройств B нет; A всё ещё видит своё (1)
     let (status, body) = h.devices(&token_a).await;
@@ -424,7 +444,9 @@ async fn foreign_device_delete_returns_404_and_own_delete_is_204() {
 
 #[tokio::test]
 async fn bearer_device_older_than_180_days_is_rejected() {
-    let Some(h) = Harness::new().await.unwrap() else { return };
+    let Some(h) = Harness::new().await.unwrap() else {
+        return;
+    };
     let ip = unique_ip();
     let uid = unique_uid();
     let device_name = "Тест просроченный".to_owned();
@@ -461,12 +483,18 @@ async fn bearer_device_older_than_180_days_is_rejected() {
     .expect("stale update");
 
     let (status, _) = h.me(Some(&token)).await;
-    assert_eq!(status, StatusCode::UNAUTHORIZED, "просроченное устройство — 401");
+    assert_eq!(
+        status,
+        StatusCode::UNAUTHORIZED,
+        "просроченное устройство — 401"
+    );
 }
 
 #[tokio::test]
 async fn start_is_rate_limited_per_ip() {
-    let Some(h) = Harness::new().await.unwrap() else { return };
+    let Some(h) = Harness::new().await.unwrap() else {
+        return;
+    };
     if !h.redis_alive {
         eprintln!("[пропуск] Redis недоступен — лимит не проверяется");
         return;
@@ -477,15 +505,15 @@ async fn start_is_rate_limited_per_ip() {
     // 10 разрешённых запросов
     for i in 0..10 {
         let (status, body) = h.start(&ip, &device_name).await;
-        assert_eq!(
-            status,
-            StatusCode::CREATED,
-            "запрос #{i}: {status} {body}"
-        );
+        assert_eq!(status, StatusCode::CREATED, "запрос #{i}: {status} {body}");
     }
 
     // 11-й — 429
     let (status, body) = h.start(&ip, &device_name).await;
-    assert_eq!(status, StatusCode::TOO_MANY_REQUESTS, "11-й запрос → 429: {body}");
+    assert_eq!(
+        status,
+        StatusCode::TOO_MANY_REQUESTS,
+        "11-й запрос → 429: {body}"
+    );
     assert_eq!(body["error"]["code"], "too_many_requests");
 }

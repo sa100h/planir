@@ -66,6 +66,35 @@ pub fn normalize_device_name(raw: &str) -> Option<String> {
     Some(short)
 }
 
+/// Deep link для открытия бота с заявкой PWA (ТЗ §3.5).
+pub fn deep_link(bot_username: &str, request_id: uuid::Uuid) -> String {
+    format!("https://t.me/{bot_username}?start=pwa_{request_id}")
+}
+
+/// Эффективный статус заявки, учёты её срока жизни.
+///
+/// `pending` + истёкший `expires_at` → `expired`; остальные статусы (включая
+/// ранее завершившиеся) возвращаются как есть. Пустой/неизвестный статус —
+/// как есть: вызывающий код обязан отказать на неизвестном статусе.
+pub fn effective_request_status(
+    status: &str,
+    expires_at: chrono::DateTime<chrono::Utc>,
+    now: chrono::DateTime<chrono::Utc>,
+) -> &'static str {
+    if status == "pending" && expires_at <= now {
+        "expired"
+    } else {
+        match status {
+            "pending" => "pending",
+            "approved" => "approved",
+            "consumed" => "consumed",
+            "rejected" => "rejected",
+            "expired" => "expired",
+            _ => "unknown",
+        }
+    }
+}
+
 /// hex-кодирование байтов.
 fn hex_encode(bytes: impl AsRef<[u8]>) -> String {
     let mut out = String::with_capacity(bytes.as_ref().len() * 2);
@@ -107,6 +136,38 @@ mod tests {
         assert!(hash.chars().all(|c| c.is_ascii_hexdigit()));
         assert_eq!(hash, sha256_token(token));
         assert_ne!(hash, sha256_token("other-token"));
+    }
+
+    #[test]
+    fn deep_link_contains_bot_and_request_id() {
+        let rid = uuid::Uuid::parse_str("6f1a1c9e-3b1e-4a5a-9c7d-2b0f4e6a8c11").unwrap();
+        let link = deep_link("plannir_test_bot", rid);
+        assert_eq!(
+            link,
+            format!("https://t.me/plannir_test_bot?start=pwa_{rid}")
+        );
+    }
+
+    #[test]
+    fn expiry_status_maps_pending_expired_to_expired() {
+        let now = chrono::DateTime::parse_from_rfc3339("2026-12-17T12:00:00Z")
+            .unwrap()
+            .to_utc();
+        let expired = chrono::DateTime::parse_from_rfc3339("2026-12-17T10:00:00Z")
+            .unwrap()
+            .to_utc();
+        let future = chrono::DateTime::parse_from_rfc3339("2026-12-17T13:00:00Z")
+            .unwrap()
+            .to_utc();
+        assert_eq!(effective_request_status("pending", expired, now), "expired");
+        assert_eq!(effective_request_status("pending", future, now), "pending");
+        // Не-pending статусы сохраняются как есть.
+        assert_eq!(effective_request_status("approved", expired, now), "approved");
+        assert_eq!(effective_request_status("rejected", future, now), "rejected");
+        assert_eq!(effective_request_status("consumed", expired, now), "consumed");
+        assert_eq!(effective_request_status("expired", future, now), "expired");
+        // Неизвестный статус → "unknown" (вызывающий код откажет на нём).
+        assert_eq!(effective_request_status("garbage", future, now), "unknown");
     }
 
     #[test]
