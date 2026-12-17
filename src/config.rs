@@ -160,6 +160,12 @@ pub struct Config {
     )]
     pub admin_tg_ids: Vec<i64>,
 
+    /// ID Telegram-чата владельца для уведомления о новой заявке (0.5.0-1, §8
+    /// ТЗ). По умолчанию — первый id из `ADMIN_TELEGRAM_IDS`. Явное значение
+    /// приоритетнее.
+    #[arg(long, env = "FEEDBACK_NOTIFY_CHAT_ID")]
+    pub feedback_notify_chat_id: Option<i64>,
+
     /// Соль ключевого хэша для маскирования ПДн в логах (P8-T2). Не задана —
     /// идентификаторы усекаются (слабее), старт пишет предупреждение; в проде
     /// соль обязательна (`deploy/hardening.md`).
@@ -248,6 +254,23 @@ impl Config {
             let _ = dotenv::dotenv();
         }
         Self::parse()
+    }
+
+    /// ID чата владельца для уведомления о новой заявке (0.5.0-1, §8).
+    ///
+    /// Явное `FEEDBACK_NOTIFY_CHAT_ID` приоритетнее; иначе — первый id из
+    /// списка операторов (`ADMIN_TELEGRAM_IDS` + одиночный `ADMIN_TG_ID`, дедуп).
+    pub fn feedback_notify_chat_id(&self) -> Option<i64> {
+        if let Some(id) = self.feedback_notify_chat_id {
+            return Some(id);
+        }
+        let mut ids = self.admin_tg_ids.clone();
+        if let Some(id) = self.admin_tg_id
+            && !ids.contains(&id)
+        {
+            ids.push(id);
+        }
+        ids.first().copied()
     }
 }
 

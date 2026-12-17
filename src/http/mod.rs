@@ -41,6 +41,12 @@ pub const BODY_LIMIT_BYTES: usize = 128 * 1024;
 /// Запас на multipart-обёртку (границы и заголовки частей), байты.
 pub const VOICE_MULTIPART_OVERHEAD_BYTES: usize = 1024 * 1024;
 
+/// Предел тела `POST /api/v1/feedback`: скриншот ≤ 5 МБ плюс запас (0.5.0-1).
+///
+/// Голосовой приём (50 МБ) и тело заявок — отдельные группы, каждая со своим
+/// пределом: каркасный 128 КБ не давал бы влезть скриншоту.
+pub const FEEDBACK_BODY_LIMIT_BYTES: usize = crate::feedback::MAX_BODY_BYTES;
+
 /// Предел тела `POST /api/v1/voice`: аудио ≤ 50 МБ плюс запас (P4-T2).
 ///
 /// Голосовая группа несёт свой `RequestBodyLimitLayer` и `DefaultBodyLimit`,
@@ -108,7 +114,15 @@ pub fn router(state: AppState) -> Router {
         .layer(axum::extract::DefaultBodyLimit::max(VOICE_BODY_LIMIT_BYTES))
         .layer(RequestBodyLimitLayer::new(VOICE_BODY_LIMIT_BYTES));
 
+    // Заявки обратной связи (0.5.0-1): своё ограничение тела 6 МБ, как голосовой приём.
+    let feedback = routes::feedback::router()
+        .layer(axum::extract::DefaultBodyLimit::max(
+            FEEDBACK_BODY_LIMIT_BYTES,
+        ))
+        .layer(RequestBodyLimitLayer::new(FEEDBACK_BODY_LIMIT_BYTES));
+
     base.merge(voice)
+        .merge(feedback)
         .layer(axum::middleware::from_fn(
             middleware::request_id::request_id,
         ))

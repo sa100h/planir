@@ -948,3 +948,69 @@ async fn retention_schedules_next_pass_idempotently() -> Result<(), Box<dyn Erro
         .await?;
     Ok(())
 }
+
+/// 0.5.0-1 (revью 0.5.0-1, блокер 1): строка `feedback` и её скриншот уходят
+/// вместе с аккаунтом. Сама строка уносится каскадом `DELETE FROM users`, но
+/// объект в хранилище живёт отдельно — его удаление обязано идти вместе с
+/// остальными объектами пользователя (ТЗ §5).
+#[tokio::test]
+async fn deletion_removes_feedback_screenshots_too() -> Result<(), Box<dyn Error>> {
+    let Some(pool) = live_pool().await? else {
+        return Ok(());
+    };
+    let fixtures = Fixtures::new(&pool);
+    let uid = unique_uid();
+    let user_id = fixtures.seed_user(uid).await?;
+
+    // Посев: заявка со скриншотом — объект в хранилище + строка feedback.
+    let screenshot_key = format!("feedback/{user_id}/{}.png", Uuid::new_v4());
+    fixtures
+        .store
+        .put(
+            screenshot_key.clone(),
+            b"fake-png-bytes".to_vec(),
+            "image/png".to_owned(),
+        )
+        .await
+        .map_err(|err| format!("объект не записан: {err}"))?;
+    sqlx::query(
+        "INSERT INTO feedback (user_id, kind, screen, title, body, screenshot_key, screenshot_mime) \
+         VALUES ($1, 'bug', 'home', 'заголовок заявки', 'тело заявки достаточно длинное, чтобы пройти чек', $2, 'image/png')",
+    )
+    .bind(user_id)
+    .bind(&screenshot_key)
+    .execute(fixtures.pool)
+    .await?;
+
+    assert!(
+        fixtures.store.contains(&screenshot_key),
+        "объект на месте до удаления"
+    );
+
+    let report = delete_user_data(fixtures.pool, Some(&fixtures.store()), uid).await?;
+
+    assert_eq!(
+        report.feedback_screenshots_deleted, 1,
+        "считается строка feedback"
+    );
+    assert_eq!(
+        report.feedback_screenshot_objects_deleted, 1,
+        "объект скриншота удалён из хранилища"
+    );
+    assert!(
+        !fixtures.store.contains(&screenshot_key),
+        "объект скриншота удалён из хранилища"
+    );
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM feedback WHERE user_id = $1")
+            .bind(user_id)
+            .fetch_one(fixtures.pool)
+            .await?,
+        0,
+        "строки feedback сняты каскадом"
+    );
+
+    // Строки пользовательского пространства позади него чисты (delete уже убрал).
+    fixtures.cleanup(user_id, uid).await?;
+    Ok(())
+}
