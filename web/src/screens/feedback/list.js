@@ -262,14 +262,21 @@ export function createFeedbackListScreen({ client, mountNode, onBack, limit = 50
             url = null;
           }
         }
-        if (url) {
+        if (url && state.expandedId === id) {
           state.thumbUrls.set(id, url);
         } else {
-          state.thumbErrors.add(id);
+          if (url) {
+            try { URL.revokeObjectURL(url); } catch { /* noop */ }
+          }
+          if (state.expandedId === id) {
+            state.thumbErrors.add(id);
+          }
         }
       })
       .catch(() => {
-        state.thumbErrors.add(id);
+        if (state.expandedId === id) {
+          state.thumbErrors.add(id);
+        }
       })
       .finally(() => {
         state.loadingThumbs.delete(id);
