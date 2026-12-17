@@ -147,11 +147,20 @@ export function createFeedbackListScreen({ client, mountNode, onBack, limit = 50
     loadingThumbs: new Set(),
   };
 
+  function revokeThumbUrls() {
+    for (const url of state.thumbUrls.values()) {
+      if (typeof URL !== 'undefined' && typeof URL.revokeObjectURL === 'function') {
+        try { URL.revokeObjectURL(url); } catch { /* noop */ }
+      }
+    }
+    state.thumbUrls = new Map();
+  }
+
   function load() {
     state.status = 'loading';
     state.error = null;
     state.expandedId = null;
-    state.thumbUrls = new Map();
+    revokeThumbUrls();
     state.thumbErrors = new Set();
     state.loadingThumbs = new Set();
     render();
@@ -223,7 +232,13 @@ export function createFeedbackListScreen({ client, mountNode, onBack, limit = 50
     }
     const wasExpanded = state.expandedId === item.id;
     state.expandedId = wasExpanded ? null : item.id;
-    if (!wasExpanded && item.has_screenshot) {
+    if (wasExpanded) {
+      const url = state.thumbUrls.get(item.id);
+      if (url && typeof URL !== 'undefined' && typeof URL.revokeObjectURL === 'function') {
+        try { URL.revokeObjectURL(url); } catch { /* noop */ }
+      }
+      state.thumbUrls.delete(item.id);
+    } else if (item.has_screenshot) {
       ensureThumb(item.id);
     }
     render();
