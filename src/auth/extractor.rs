@@ -52,7 +52,10 @@ impl FromRequestParts<AppState> for AuthUser {
         parts: &mut Parts,
         state: &AppState,
     ) -> Result<Self, Self::Rejection> {
-        if parts.headers.contains_key(axum::http::header::AUTHORIZATION) {
+        if parts
+            .headers
+            .contains_key(axum::http::header::AUTHORIZATION)
+        {
             return bearer_auth(parts, state).await;
         }
 
@@ -164,12 +167,10 @@ async fn throttle_last_seen(
     if !stale {
         return;
     }
-    let result = sqlx::query(
-        "UPDATE pwa_devices SET last_seen_at = now() WHERE id = $1",
-    )
-    .bind(device_id)
-    .execute(state.pool())
-    .await;
+    let result = sqlx::query("UPDATE pwa_devices SET last_seen_at = now() WHERE id = $1")
+        .bind(device_id)
+        .execute(state.pool())
+        .await;
     if let Err(err) = result {
         tracing::warn!(reason = %err, "не удалось обновить last_seen_at");
     }

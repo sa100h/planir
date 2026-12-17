@@ -205,6 +205,17 @@ pub fn parse(data: &str) -> Option<CallbackAction> {
     }
 }
 
+/// Тело сообщения пользователя, если оно — код PWA-входа: ровно 6 цифр
+/// (протокол слабых клавиатур, ТЗ §3.5).
+pub fn text_code(text: &str) -> Option<&str> {
+    let trimmed = text.trim();
+    if trimmed.len() == 6 && trimmed.chars().all(|c| c.is_ascii_digit()) {
+        Some(trimmed)
+    } else {
+        None
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -332,16 +343,5 @@ mod tests {
         for data in broken {
             assert_eq!(parse(&data), None, "«{data}» обязан быть отвергнут");
         }
-    }
-}
-
-/// Тело сообщения пользователя, если оно — код PWA-входа: ровно 6 цифр
-/// (протокол слабых клавиатур, ТЗ §3.5).
-pub fn text_code(text: &str) -> Option<&str> {
-    let trimmed = text.trim();
-    if trimmed.len() == 6 && trimmed.chars().all(|c| c.is_ascii_digit()) {
-        Some(trimmed)
-    } else {
-        None
     }
 }

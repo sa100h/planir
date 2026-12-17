@@ -131,8 +131,9 @@ fn build_state(config: &Config, pool: sqlx::PgPool, redis: redis::Client) -> App
 
     // Один BotApi на сервис: диспетчер и HTTP-роутеры (уведомление владельцу, §8).
     let bot_api = Arc::new(plannir::bot::BotApi::new(token));
-    let dispatcher =
-        Dispatcher::new(pool.clone(), bot_api.as_ref().clone(), config).with_storage(store.clone());
+    let dispatcher = Dispatcher::new(pool.clone(), bot_api.as_ref().clone(), config)
+        .with_storage(store.clone())
+        .with_redis(redis.clone());
     tracing::info!("бот: команды включены (/start, /tasks, /settings, /calendar)");
     AppState::with_updates(config.clone(), pool, redis, Arc::new(dispatcher))
         .with_storage(store)
