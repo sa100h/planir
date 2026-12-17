@@ -180,6 +180,24 @@ export function createApiClient({
   }
 
   /**
+   * Буфер последних ошибок транспорта (§4): только статус, путь и время.
+   * Без тел запросов/ответов и персональных данных — только то, что нужно
+   * для диагностики, и не больше 3 записей (кольцевой буфер).
+   */
+  const recentErrors = [];
+
+  function recordRecentError(path, status) {
+    const value = String(path ?? '').trim();
+    if (!value) {
+      return;
+    }
+    recentErrors.push({ status: Number.isInteger(status) ? status : 0, path: value, at: new Date().toISOString() });
+    while (recentErrors.length > 3) {
+      recentErrors.shift();
+    }
+  }
+
+  /**
    * Выполнить запрос к API.
    *
    * @param {string} method HTTP-метод.
@@ -224,6 +242,7 @@ export function createApiClient({
       response = await fetchImpl(url, init);
     } catch (cause) {
       const aborted = cause?.name === 'AbortError';
+      recordRecentError(path, 0);
       throw new ApiError({
         status: 0,
         code: aborted ? 'timeout' : 'network_error',
@@ -237,6 +256,7 @@ export function createApiClient({
 
     if (!response.ok) {
       const error = await readError(response);
+      recordRecentError(path, error.status);
       const apiError = new ApiError(error);
       if (apiError.needsReauth && typeof onUnauthorized === 'function') {
         // Один вызов на отказ: повтор запроса — решение вызывающего кода, иначе
@@ -290,5 +310,80 @@ export function createApiClient({
     deleteCalendar: (id, options) => request('DELETE', `/calendars/${id}`, options),
     /** Справочник категорий пользователя (0.4.1). */
     listCategories: (options) => request('GET', '/categories', options),
+
+    /**
+     * Последние ≤3 ошибок транспорта/API (§4): только статус, путь, время.
+     * Копия массива — вызывающий код не может испортить буфер.
+     */
+    recentErrors: () => recentErrors.map((entry) => ({ ...entry })),
+
+    /**
+     * 0.5.0-2. Отправка заявки об обратной связи (multipart, §6.1).
+     * `form`: {kind, screen, title, body, importance, context?: string, file?: Blob}.
+     */
+    postFeedback: (form, options) => {
+      const fd = new FormData();
+      if (form && typeof form === 'object') {
+        for (const [key, value] of Object.entries(form)) {
+          if (key === 'file' || value === undefined || value === null) {
+            continue;
+          }
+          if (typeof value === 'string') {
+            fd.append(key, value);
+          } else {
+            fd.append(key, String(value));
+          }
+        }
+        if (form.file !== undefined && form.file !== null) {
+          fd.append('file', form.file, form.file?.name ?? 'screenshot.jpg');
+        }
+      }
+      return request('POST', '/feedback', { ...options, form: fd });
+    },
+
+    /** 0.5.0-2. Свои заявки (§6.2) — {items, total}. */
+    getMyFeedback: (query = {}, options) =>
+      request('GET', '/me/feedback', { ...options, query }),
+
+    /** 0.5.0-2. URL скриншота заявки (§6.3) — только путь; нужен auth-заголовок, см. getMyFeedbackScreenshot. */
+    feedbackScreenshotUrl: (id) => `/me/feedback/${encodeURIComponent(String(id ?? ''))}/screenshot`,
+
+    /**
+     * 0.5.0-2. Своё скриншот-изображение заявки (§6.3).
+     * Возвращает Blob с реальным Content-Type сервера; не проходит через JSON-request.
+     * Чужая заявка → 404 у сервера — сервис не раскрывает существование.
+     */
+    getMyFeedbackScreenshot: async (id, options = {}) => {
+      const path = `/me/feedback/${encodeURIComponent(String(id ?? ''))}/screenshot`;
+      const url = buildUrl(baseUrl, path);
+      const headers = { accept: 'image/*' };
+      const initData = getInitData?.();
+      if (initData) {
+        headers[INIT_DATA_HEADER] = initData;
+      }
+      const init = { method: 'GET', headers, credentials: 'omit', redirect: 'error' };
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), options.timeoutMs ?? timeoutMs);
+      let response;
+      try {
+        response = await fetchImpl(url, { ...init, signal: controller.signal });
+      } catch (cause) {
+        const aborted = cause?.name === 'AbortError';
+        recordRecentError(path, 0);
+        throw new ApiError({
+          status: 0,
+          code: aborted ? 'timeout' : 'network_error',
+          message: aborted ? 'Сервер не ответил.' : 'Сеть недоступна: запрос не дошёл до сервера.',
+        });
+      } finally {
+        clearTimeout(timer);
+      }
+      if (!response.ok) {
+        const error = await readError(response);
+        recordRecentError(path, error.status);
+        throw new ApiError(error);
+      }
+      return response.blob();
+    },
   };
 }
