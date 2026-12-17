@@ -33,6 +33,8 @@ import { createCreateScreen } from './screens/create/index.js';
 import { createVoiceScreen } from './screens/voice/index.js';
 import { createCalendarScreen } from './screens/calendar/index.js';
 import { createSettingsScreen } from './screens/settings/index.js';
+import { createFeedbackScreen } from './screens/feedback/index.js';
+import { createActionBuffer } from './screens/feedback/logic.js';
 import { errorBlock } from './components/states.js';
 
 /** Имя параметра строки запроса для локального `initData` (только dev). */
@@ -210,6 +212,14 @@ export function theme() {
 const THEME_KEY = 'plannir.theme';
 const VIEW_KEY = 'plannir.view';
 
+/** Сопоставить id вида док-переключателя с id экрана для автозаполнения «Где». */
+function screenIdFromView(view) {
+  if (view === 'matrix') return 'matrix';
+  if (view === 'cal') return 'calendar';
+  if (view === 'gantt' || view === 'list') return 'backlog';
+  return 'backlog';
+}
+
 /** Прочитать сохранённую тему/вид. Вне localStorage (SSR, старые вкладки) — дефолты. */
 function loadPrefs() {
   try {
@@ -317,6 +327,10 @@ export async function bootstrapPage({ fetchImpl = undefined } = {}) {
       applyTheme(currentTheme);
       let view = isValidView(savedView) ? savedView : 'list';
 
+      // Буфер последних 5 действий (§4) — общий для экрана обратной связи
+      // и оболочки; оболочка пишет переходы, сам экран — свои действия.
+      const actionBuffer = createActionBuffer(5);
+
       const body = el('div', { className: 'shell-body' });
       const screens = {
         backlog: createBacklogScreen({
@@ -329,7 +343,22 @@ export async function bootstrapPage({ fetchImpl = undefined } = {}) {
         create: createCreateScreen({ client, container: body, onCreated: () => show('backlog') }),
         voice: createVoiceScreen({ client, container: body, onApproved: () => show('backlog') }),
         calendar: createCalendarScreen({ client, container: body }),
-        settings: createSettingsScreen({ client, container: body }),
+        settings: createSettingsScreen({ client, container: body, onFeedback: () => show('feedback') }),
+        feedback: createFeedbackScreen({
+          client,
+          mountNode: body,
+          getCurrentScreen: () => screenIdFromView(view),
+          currentRoute: () => `#${screenIdFromView(view)}`,
+          getTheme: () => currentTheme,
+          getViewport: () => ({
+            w: globalThis.innerWidth ?? 0,
+            h: globalThis.innerHeight ?? 0,
+            dpr: globalThis.devicePixelRatio ?? 1,
+          }),
+          recentActions: actionBuffer,
+          onBack: () => show('backlog'),
+          onShowList: () => show('backlog'),
+        }),
       };
 
       // Листь — по одному на сессию: onClose и переходы в экраны закрывают его.
@@ -356,6 +385,10 @@ export async function bootstrapPage({ fetchImpl = undefined } = {}) {
           onEmail: () => {
             closeSheet();
             show('calendar');
+          },
+          onFeedback: () => {
+            closeSheet();
+            show('feedback');
           },
           onClose: () => {
             sheet = null;
@@ -398,6 +431,7 @@ export async function bootstrapPage({ fetchImpl = undefined } = {}) {
       mount(app, shell);
 
       async function show(id) {
+        actionBuffer.push(`nav:${id}`);
         const active = screens[id] ?? screens.backlog;
         await active.mount();
       }
