@@ -55,9 +55,10 @@ export function parseReminderOffset(raw) {
  * @param {object} options
  * @param {{getMe: Function, updateMe: Function, deleteMe: Function}} options.client клиент API.
  * @param {HTMLElement} options.container узел, куда рисуется экран.
+ * @param {() => void} [options.onFeedback] вызов для «Обратная связь» (0.5.0-2).
  * @returns {{mount: () => Promise<void>, reload: () => Promise<void>}}
  */
-export function createSettingsScreen({ client, container }) {
+export function createSettingsScreen({ client, container, onFeedback }) {
   const state = {
     loading: false,
     error: null,
@@ -196,6 +197,25 @@ export function createSettingsScreen({ client, container }) {
     });
   }
 
+  function feedbackSection() {
+    return el('section', {
+      className: 'section',
+      children: [
+        el('h3', { text: 'Обратная связь' }),
+        el('p', {
+          className: 'state-hint',
+          text: 'Сообщить о проблеме или предложить идею — это займёт минуту.',
+        }),
+        el('button', {
+          className: 'button',
+          text: 'Написать мне',
+          attrs: { type: 'button', 'data-role': 'feedback' },
+          on: { click: () => onFeedback?.() },
+        }),
+      ],
+    });
+  }
+
   function privacySection() {
     return el('section', {
       className: 'section',
@@ -258,6 +278,7 @@ export function createSettingsScreen({ client, container }) {
           el('h2', { text: 'Настройки' }),
           remindersSection(),
           noticeBlock(),
+          feedbackSection(),
           privacySection(),
           dangerSection(),
         ],
