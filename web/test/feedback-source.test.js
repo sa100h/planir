@@ -210,6 +210,7 @@ globalThis.addEventListener = () => {};
 globalThis.removeEventListener = () => {};
 globalThis.localStorage = { getItem: () => null, setItem: () => {}, removeItem: () => {}, clear: () => {} };
 globalThis.sessionStorage = globalThis.localStorage;
+globalThis.TelegramWebviewProxy = { postEvent: () => {} };
   globalThis.location = { href, search: `?${new URLSearchParams(href.split('?')[1]).toString()}`, origin: 'https://example.com', reload() {} };
   globalThis.document = new TestDocument();
   globalThis.localStorage = {
