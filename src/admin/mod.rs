@@ -30,6 +30,8 @@ pub const ACTION_STATS: &str = "admin.stats";
 pub const ACTION_AUDIT: &str = "admin.audit";
 /// Действие в аудите: отказ в доступе (запись пишется до ответа 403).
 pub const ACTION_DENIED: &str = "admin.denied";
+/// Действие в аудите: смена статуса заявки обратной связи (0.5.0-1).
+pub const ACTION_FEEDBACK_UPDATE: &str = "admin.feedback.update";
 
 /// Раздел аудита для админ-действий.
 pub const ENTITY: &str = "admin";
