@@ -215,3 +215,48 @@ pub async fn screenshot_keys_for_user(
     .fetch_all(pool)
     .await
 }
+
+/// Заявка по 8-символьному короткому id (§8: кнопки уведомления).
+///
+/// `short` — первые 8 символов `id::text` (`FeedbackRow::short()`).
+/// `None` — заявки нет. При нескольких совпадениях (практически невозможно
+/// из-за 32 бит энтропии) берётся новейшая — идемпотентный edit по статусу
+/// не полагается на уникальность, а аудит пишет тот же short.
+pub async fn find_by_short(
+    pool: &PgPool,
+    short: &str,
+) -> Result<Option<FeedbackRow>, sqlx::Error> {
+    sqlx::query_as::<_, FeedbackRow>(
+        "SELECT id, user_id, kind, screen, title, body, importance, context,
+                screenshot_key, screenshot_mime, status, admin_note, voice_transcript,
+                duplicate_of, tg_message_id, created_at, updated_at
+         FROM feedback
+         WHERE left(id::text, 8) = $1
+         ORDER BY created_at DESC
+         LIMIT 1",
+    )
+    .bind(short)
+    .fetch_optional(pool)
+    .await
+}
+
+/// Сохранить `tg_message_id` уведомления владельцу (§8). Возвращает строку заявки.
+pub async fn set_tg_message_id(
+    pool: &PgPool,
+    id: Uuid,
+    tg_message_id: i64,
+) -> Result<FeedbackRow, sqlx::Error> {
+    sqlx::query_as::<_, FeedbackRow>(
+        "UPDATE feedback
+         SET tg_message_id = $2,
+             updated_at = now()
+         WHERE id = $1
+         RETURNING id, user_id, kind, screen, title, body, importance, context,
+                   screenshot_key, screenshot_mime, status, admin_note, voice_transcript,
+                   duplicate_of, tg_message_id, created_at, updated_at",
+    )
+    .bind(id)
+    .bind(tg_message_id)
+    .fetch_one(pool)
+    .await
+}
