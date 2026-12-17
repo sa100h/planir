@@ -17,6 +17,7 @@ CREATE TABLE IF NOT EXISTS pwa_login_requests (
     created_at   TIMESTAMPTZ NOT NULL DEFAULT now(),
     expires_at   TIMESTAMPTZ NOT NULL,
     created_ip   TEXT,
+    device_name  TEXT NOT NULL DEFAULT '',
     approved_at  TIMESTAMPTZ,
     consumed_at  TIMESTAMPTZ
 );
