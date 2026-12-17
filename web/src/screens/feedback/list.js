@@ -166,8 +166,9 @@ export function createFeedbackListScreen({ client, mountNode, onBack, limit = 50
     render();
     return client.getMyFeedback({ limit, offset: 0 })
       .then((res) => {
-        state.items = Array.isArray(res?.items) ? res.items : [];
-        state.total = typeof res?.total === 'number' ? res.total : state.items.length;
+        const data = res?.data ?? res;
+        state.items = Array.isArray(data?.items) ? data.items : [];
+        state.total = typeof data?.total === 'number' ? data.total : state.items.length;
         state.status = 'ready';
       })
       .catch((error) => {
