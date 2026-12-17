@@ -206,6 +206,7 @@ async fn screenshot(
 // ---------- внутренние хелперы ----------
 
 /// Окончательно разобранные поля заявки (после всех проверок).
+#[derive(Debug)]
 struct Validated {
     kind: FeedbackKind,
     screen: String,
@@ -216,6 +217,7 @@ struct Validated {
     file: Option<ValidatedFile>,
 }
 
+#[derive(Debug)]
 struct ValidatedFile {
     bytes: Vec<u8>,
     mime: &'static str,
