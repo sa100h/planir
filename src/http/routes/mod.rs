@@ -4,6 +4,7 @@
 //! маршрутов, а `src/http/mod.rs::router()` собирает их вместе с каркасными
 //! `/healthz`/`/readyz` и middleware.
 
+pub mod auth_pwa;
 pub mod calendars;
 pub mod categories;
 pub mod confirmations;
