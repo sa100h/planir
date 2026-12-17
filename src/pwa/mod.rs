@@ -1,18 +1,23 @@
-//! PWA-вход (ТЗ docs/ops/pwa-tz.md §3): генерация кодов и токенов, хеширование.
+//! PWA-вход (ТЗ docs/ops/pwa-tz.md §3): генерация кодов и токенов, хеширование,
+//! нормализация имен устройств.
 //!
 //! Инварианты:
 //! - токен = 32 случайных байта → base64url (без `=`); в БД хранится только
 //!   `sha256(token)` — сырых токенов в БД/логах/отчётах нет;
 //! - код = 6 цифр, уникален среди `pending`-заявок (проверяет маршрут, не модуль);
-//! - `expires_at` = 180 дней от выдачи (ТЗ §3.1).
+//! - `device_name` — текст ≤64 символов после отсечения управляющих символов
+//!   (ТЗ §3.3, 422 при пустом имени).
 
 use aes_gcm::aead::{rand_core::RngCore, OsRng};
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD as B64URL;
 use sha2::{Digest, Sha256};
 
-/// TTL выданного токена, дни (ТЗ §3.1).
-pub const TOKEN_TTL_DAYS: i64 = 180;
+/// Длина кода в цифрах (ТЗ §3.2).
+pub const CODE_LEN: usize = 6;
+
+/// Максимальная длина `device_name` после нормализации (ТЗ §3.3).
+pub const MAX_DEVICE_NAME: usize = 64;
 
 /// Сгенерировать 32 случайных байта (CSPRNG, via `OsRng`).
 pub fn generate_token_bytes() -> [u8; 32] {
@@ -37,12 +42,31 @@ pub fn generate_code() -> u32 {
 
 /// Формат кода для передачи боту: "6 цифр" (ТЗ §3.4).
 pub fn format_code(code: u32) -> String {
-    format!("{code:06}")
+    format!("{code:0width$}", width = CODE_LEN)
 }
 
 /// sha256(token) в hex — только так токен появляется в БД и в логах.
 pub fn sha256_token(token: &str) -> String {
     hex_encode(Sha256::digest(token.as_bytes()))
+}
+
+/// Нормализация `device_name` (ТЗ §3.3): управляющие символы отсекаются,
+/// пробелы trim, длиннее 64 символов — обрезка, пустой после очистки — `None`.
+pub fn normalize_device_name(raw: &str) -> Option<String> {
+    let cleaned: String = raw
+        .chars()
+        .filter(|ch| !ch.is_control())
+        .collect();
+    let trimmed = cleaned.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let mut end = trimmed.chars().count();
+    if end > MAX_DEVICE_NAME {
+        end = MAX_DEVICE_NAME;
+    }
+    let short: String = trimmed.chars().take(end).collect();
+    Some(short)
 }
 
 /// hex-кодирование байтов.
@@ -62,7 +86,8 @@ mod tests {
     fn token_is_base64url_no_pad_and_32_bytes_backed() {
         let bytes = generate_token_bytes();
         let token = token_from_bytes(&bytes);
-        assert_eq!(token.len(), 43); // 32 байта → base64url без паддинга = 43 символа
+        // 32 байта → base64url без паддинга = 43 символа.
+        assert_eq!(token.len(), 43);
         assert!(!token.contains('='));
         assert!(!token.contains('+'));
         assert!(!token.contains('/'));
@@ -85,5 +110,17 @@ mod tests {
         assert!(hash.chars().all(|c| c.is_ascii_hexdigit()));
         assert_eq!(hash, sha256_token(token));
         assert_ne!(hash, sha256_token("other-token"));
+    }
+
+    #[test]
+    fn device_name_trims_and_truncates() {
+        assert_eq!(normalize_device_name("  iPhone  ").as_deref(), Some("iPhone"));
+        assert_eq!(normalize_device_name("a\u{0007}b\u{0001}").as_deref(), Some("ab"));
+        assert_eq!(normalize_device_name("   "), None);
+        let long = "x".repeat(200);
+        assert_eq!(normalize_device_name(&long).unwrap().len(), 64);
+        // Много байтов с многобайтовыми символами не должны ломать границу.
+        let unicode = "ы".repeat(100);
+        assert_eq!(normalize_device_name(&unicode).unwrap().chars().count(), 64);
     }
 }

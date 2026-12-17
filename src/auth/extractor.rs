@@ -81,7 +81,8 @@ async fn bearer_auth(parts: &mut Parts, state: &AppState) -> Result<AuthUser, Ap
     let row = sqlx::query(
         "SELECT pd.id, pd.user_id, pd.last_seen_at, u.tg_user_id, u.first_name \
          FROM pwa_devices pd JOIN users u ON u.id = pd.user_id \
-         WHERE pd.token_hash = $1 AND pd.revoked_at IS NULL AND pd.expires_at > now()",
+         WHERE pd.token_hash = $1 AND pd.revoked_at IS NULL \
+               AND pd.last_seen_at >= now() - interval '180 days'",
     )
     .bind(&token_hash)
     .fetch_optional(state.pool())
