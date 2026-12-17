@@ -338,12 +338,12 @@ export function createApiClient({
           fd.append('file', form.file, form.file?.name ?? 'screenshot.jpg');
         }
       }
-      return request('POST', '/feedback', { ...options, form: fd });
+      return request('POST', '/feedback', { ...options, form: fd }).then((res) => res?.data ?? res);
     },
 
     /** 0.5.0-2. Свои заявки (§6.2) — {items, total}. */
     getMyFeedback: (query = {}, options) =>
-      request('GET', '/me/feedback', { ...options, query }),
+      request('GET', '/me/feedback', { ...options, query }).then((res) => res?.data ?? res),
 
     /** 0.5.0-2. URL скриншота заявки (§6.3) — только путь; нужен auth-заголовок, см. getMyFeedbackScreenshot. */
     feedbackScreenshotUrl: (id) => `/me/feedback/${encodeURIComponent(String(id ?? ''))}/screenshot`,
