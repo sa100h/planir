@@ -2,7 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use super::{FeedbackKind, FeedbackRow, FeedbackStatus};
+use super::{FeedbackKind, FeedbackRow, Importance};
 
 /// Ответ `POST /api/v1/feedback` (201, §6.1).
 #[derive(Debug, Clone, Serialize)]
@@ -120,16 +120,36 @@ pub struct PatchFeedbackRequest {
     pub note: Option<String>,
 }
 
-/// Сообщение владельцу (§8; хук здесь, 0.5.0-4 включит).
+/// Сообщение владельцу (§8 ТЗ).
 ///
 /// Полей `user_id`/`tg_user_id` нет принципиально: их нельзя держать в логах
-/// и уведомлениях (§10). Только `short` и доменные значения.
+/// и уведомлениях (§10). Только `short` и доменные значения — то, что нужно
+/// шапке уведомления и клавиатуре.
 #[derive(Debug, Clone)]
 pub struct OwnerNotification {
     pub chat_id: i64,
     pub short_id: String,
-    pub title: String,
     pub kind: FeedbackKind,
-    pub status: FeedbackStatus,
-    pub has_screenshot: bool,
+    pub screen: String,
+    pub title: String,
+    pub importance: Importance,
+    pub body: String,
+    pub context: serde_json::Value,
+}
+
+impl OwnerNotification {
+    /// Собрать уведомление из строки заявки (общий конструктор для
+    /// create-маршрута и обработчиков бота после смены статуса).
+    pub fn from_row(chat_id: i64, row: &FeedbackRow) -> Self {
+        Self {
+            chat_id,
+            short_id: row.short(),
+            kind: row.kind_enum().unwrap_or(FeedbackKind::Ux),
+            screen: row.screen.clone(),
+            title: row.title.clone(),
+            importance: row.importance_enum().unwrap_or(Importance::Sometimes),
+            body: row.body.clone(),
+            context: row.context.clone(),
+        }
+    }
 }

@@ -27,8 +27,8 @@ use crate::auth::AuthUser;
 use crate::error::AppError;
 use crate::feedback::repo::{self, NewFeedback};
 use crate::feedback::{
-    FeedbackKind, FeedbackStatus, Importance, MAX_BODY_LEN, MAX_CONTEXT_BYTES,
-    MAX_SCREENSHOT_BYTES, MAX_TITLE_LEN, MIN_BODY_LEN, MIN_TITLE_LEN,
+    FeedbackKind, Importance, MAX_BODY_LEN, MAX_CONTEXT_BYTES, MAX_SCREENSHOT_BYTES, MAX_TITLE_LEN,
+    MIN_BODY_LEN, MIN_TITLE_LEN,
 };
 use crate::http::reject::MultipartBody;
 use crate::http::routes::consented_profile;
@@ -109,21 +109,34 @@ async fn create(
     )
     .await?;
 
-    // Хук уведомления владельцу (§8): только лог; доставку включит 0.5.0-4.
-    // Ошибка хука не валит заявку — она уже записана.
+    // Хук уведомления владельцу (§8): только лог; ошибку Telegram — не валит заявку.
+    // `tg_message_id` сохраняется — по нему бот будет править уведомление.
     if let Some(chat_id) = state.config().feedback_notify_chat_id() {
-        let notification = crate::feedback::dto::OwnerNotification {
-            chat_id,
-            short_id: row.short(),
-            title: row.title.clone(),
-            kind: validated.kind,
-            status: FeedbackStatus::New,
-            has_screenshot: row.screenshot_key.is_some(),
-        };
-        if let Err(err) =
-            crate::feedback::notify::send_owner_notification(chat_id, notification).await
-        {
-            tracing::warn!(error = %err, "feedback: хук уведомления не сработал (не валит заявку)");
+        if let Some(bot_api) = state.bot_api() {
+            let notification = crate::feedback::dto::OwnerNotification::from_row(chat_id, &row);
+            match crate::feedback::notify::send_owner_notification(bot_api, &notification).await {
+                Ok(message_id) => {
+                    if let Err(err) =
+                        crate::feedback::repo::set_tg_message_id(state.pool(), row.id, message_id)
+                            .await
+                    {
+                        tracing::warn!(
+                            error = %err,
+                            "feedback: не удалось сохранить tg_message_id (заявка уже создана)"
+                        );
+                    }
+                }
+                Err(err) => {
+                    tracing::warn!(
+                        error = %err,
+                        "feedback: хук уведомления не сработал (не валит заявку)"
+                    );
+                }
+            }
+        } else {
+            tracing::info!(
+                "feedback: уведомление владельцу пропущено — BotApi не настроен (TELEGRAM_BOT_TOKEN)"
+            );
         }
     }
 
