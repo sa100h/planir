@@ -19,6 +19,17 @@
   --radius: 10px;
   --gap: 10px;
 
+  /* Токены шкалы отступов и приглушённого текста (0.5.0-3, ревью B1):
+     использованы в fb-list / fb-footer / gantt-*. */
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-6: 24px;
+  --space-8: 32px;
+  --muted: var(--hint);
+  --radius-sm: 8px;
+
   /* Палитра категорий R2 (§4): P0 красный, P1 жёлтый, P2 синий, P3 серый,
      выполненные — серый (не подсвечены). Глубины подложки/рамки/текста — R3. */
   --p0: #e35d6a;
@@ -2039,7 +2050,7 @@ body.theme-light .drag-overlay {
 }
 .fb-status { display: inline-block; padding: 3px 9px; border-radius: 999px; font-size: 11px; font-weight: 700; flex-shrink: 0; }
 .fb-status-accent { background: rgba(84, 111, 255, 0.18); color: var(--accent); }
-.fb-status-done { background: rgba(108, 196, 138, 0.16); color: #6cc48a; }
+.fb-status-done { background: rgba(108, 196, 138, 0.16); color: var(--success); }
 .fb-status-muted { background: var(--chip-bg); color: var(--muted); }
 .fb-list-details { padding: 0 12px 12px; display: flex; flex-direction: column; gap: var(--space-2); }
 .fb-list-body-text { font-size: 13px; line-height: 1.45; color: var(--text); margin: 0; white-space: pre-wrap; word-break: break-word; }
