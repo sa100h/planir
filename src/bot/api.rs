@@ -43,6 +43,11 @@ pub enum SendFailure {
 }
 
 /// Клиент методов Bot API.
+///
+/// Делится между webhook-диспетчером и HTTP-роутерами (`Arc<BotApi>`),
+/// поэтому состояние — `Clone`-able: транспорт (`reqwest::Client`) и
+/// `Secret` клонируются без копирования секретного содержимого.
+#[derive(Clone)]
 pub struct BotApi {
     http: reqwest::Client,
     base: String,
@@ -104,9 +109,38 @@ impl BotApi {
         text: &str,
         keyboard: Option<&InlineKeyboardMarkup>,
     ) -> Result<(), AppError> {
-        let payload = Self::message_payload(chat_id, text, keyboard)?;
-        let _: Value = self.call("sendMessage", Some(payload)).await?;
+        let _ = self.send_message_id_internal(chat_id, text, keyboard).await?;
         Ok(())
+    }
+
+    /// Как [`send_message`](Self::send_message), но возвращает `message_id`
+    /// отправленного сообщения (Telegram присваивает его на своей стороне).
+    /// Нужен уведомлению владельцу (§8 ТЗ): `tg_message_id` пишется в заявку.
+    pub async fn send_message_id(
+        &self,
+        chat_id: i64,
+        text: &str,
+        keyboard: Option<&InlineKeyboardMarkup>,
+    ) -> Result<i64, AppError> {
+        self.send_message_id_internal(chat_id, text, keyboard)
+            .await?
+            .ok_or_else(|| {
+                tracing::error!("bot api: результат sendMessage без message_id");
+                AppError::Internal
+            })
+    }
+
+    /// Общая часть `send_message`/`send_message_id`: отправляет и отдаёт
+    /// `message_id` (`None`, если бот ответил без него — mock без result).
+    async fn send_message_id_internal(
+        &self,
+        chat_id: i64,
+        text: &str,
+        keyboard: Option<&InlineKeyboardMarkup>,
+    ) -> Result<Option<i64>, AppError> {
+        let payload = Self::message_payload(chat_id, text, keyboard)?;
+        let result: Value = self.call("sendMessage", Some(payload)).await?;
+        Ok(result.get("message_id").and_then(Value::as_i64))
     }
 
     /// `sendMessage`, но `429` возвращается отдельным случем с `retry_after`,
