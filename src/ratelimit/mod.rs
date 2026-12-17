@@ -15,6 +15,10 @@
 //! | `voice` | 10 | 5 мин |
 //! | `api` | 200 | 5 мин |
 //! | `tasks-write` | 60 | 1 мин |
+//! | `feedback` | 10 | сутки |
+//! | `pwa-start` | 10 | час |
+//! | `pwa-status` | 1000 | час |
+//! | `pwa-code-fallback` | 5 | час |
 //!
 //! ## Fail-open
 //!
@@ -48,11 +52,25 @@ pub enum Scope {
     TasksWrite,
     /// Заявки обратной связи (0.5.0-1, §6.1 ТЗ): 10 заявок / сутки.
     Feedback,
+    /// PWA: старт входа по коду (0.6.0-1): 10 / час по IP.
+    PwaStart,
+    /// PWA: опрос статуса запроса (0.6.0-1): 1000 / час по IP.
+    PwaStatus,
+    /// PWA: неудачные попытки ввода кода 6 цифр (0.6.0-1): 5 / час на пользователя.
+    PwaCodeFallback,
 }
 
 impl Scope {
     /// Все области — для испытаний и документации.
-    pub const ALL: [Self; 4] = [Self::Voice, Self::Api, Self::TasksWrite, Self::Feedback];
+    pub const ALL: [Self; 7] = [
+        Self::Voice,
+        Self::Api,
+        Self::TasksWrite,
+        Self::Feedback,
+        Self::PwaStart,
+        Self::PwaStatus,
+        Self::PwaCodeFallback,
+    ];
 
     /// Имя области в ключе и в логах.
     pub fn as_str(self) -> &'static str {
@@ -61,6 +79,9 @@ impl Scope {
             Self::Api => "api",
             Self::TasksWrite => "tasks-write",
             Self::Feedback => "feedback",
+            Self::PwaStart => "pwa-start",
+            Self::PwaStatus => "pwa-status",
+            Self::PwaCodeFallback => "pwa-code-fallback",
         }
     }
 
@@ -82,6 +103,18 @@ impl Scope {
             Self::Feedback => Quota {
                 limit: 10,
                 window: Duration::from_secs(86_400),
+            },
+            Self::PwaStart => Quota {
+                limit: 10,
+                window: Duration::from_secs(3_600),
+            },
+            Self::PwaStatus => Quota {
+                limit: 1000,
+                window: Duration::from_secs(3_600),
+            },
+            Self::PwaCodeFallback => Quota {
+                limit: 5,
+                window: Duration::from_secs(3_600),
             },
         }
     }
