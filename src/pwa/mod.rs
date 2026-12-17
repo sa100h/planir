@@ -8,7 +8,7 @@
 //! - `device_name` — текст ≤64 символов после отсечения управляющих символов
 //!   (ТЗ §3.3, 422 при пустом имени).
 
-use aes_gcm::aead::{rand_core::RngCore, OsRng};
+use aes_gcm::aead::{OsRng, rand_core::RngCore};
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD as B64URL;
 use sha2::{Digest, Sha256};
@@ -53,10 +53,7 @@ pub fn sha256_token(token: &str) -> String {
 /// Нормализация `device_name` (ТЗ §3.3): управляющие символы отсекаются,
 /// пробелы trim, длиннее 64 символов — обрезка, пустой после очистки — `None`.
 pub fn normalize_device_name(raw: &str) -> Option<String> {
-    let cleaned: String = raw
-        .chars()
-        .filter(|ch| !ch.is_control())
-        .collect();
+    let cleaned: String = raw.chars().filter(|ch| !ch.is_control()).collect();
     let trimmed = cleaned.trim();
     if trimmed.is_empty() {
         return None;
@@ -114,8 +111,14 @@ mod tests {
 
     #[test]
     fn device_name_trims_and_truncates() {
-        assert_eq!(normalize_device_name("  iPhone  ").as_deref(), Some("iPhone"));
-        assert_eq!(normalize_device_name("a\u{0007}b\u{0001}").as_deref(), Some("ab"));
+        assert_eq!(
+            normalize_device_name("  iPhone  ").as_deref(),
+            Some("iPhone")
+        );
+        assert_eq!(
+            normalize_device_name("a\u{0007}b\u{0001}").as_deref(),
+            Some("ab")
+        );
         assert_eq!(normalize_device_name("   "), None);
         let long = "x".repeat(200);
         assert_eq!(normalize_device_name(&long).unwrap().len(), 64);

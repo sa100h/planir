@@ -149,7 +149,7 @@ impl Dispatcher {
     /// кнопки — «Войти» (pwa:ok) и «Отмена» (pwa:no). Запрос, которого уже нет
     /// или который истёк, — сообщение об устаревании без кнопок.
     pub(crate) async fn cmd_start_pwa(
-        &mut self,
+        &self,
         chat_id: i64,
         _tg_user_id: i64,
         arg: &str,
@@ -181,11 +181,9 @@ impl Dispatcher {
                 .await;
         };
 
-        let mut text = String::from(
-            "Вход в приложение «Планир»\n\nКод подтверждения: ",
-        );
+        let mut text = String::from("Вход в приложение «Планир»\n\nКод подтверждения: ");
         text.push_str(&row.code);
-        text.push_str("\n");
+        text.push('\n');
         if !row.device_name.is_empty() {
             text.push_str(&format!("Устройство: {}\n", row.device_name));
         }

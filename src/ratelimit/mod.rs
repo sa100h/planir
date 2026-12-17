@@ -188,7 +188,11 @@ pub async fn check_with(client: &redis::Client, scope: Scope, subject: &str) -> 
 }
 
 /// Запрос к Redis и разбор ответа скрипта.
-async fn evaluate(client: &redis::Client, scope: Scope, subject: &str) -> Result<Decision, AppError> {
+async fn evaluate(
+    client: &redis::Client,
+    scope: Scope,
+    subject: &str,
+) -> Result<Decision, AppError> {
     let mut conn = client.get_multiplexed_async_connection().await?;
     let quota = scope.quota();
     let now_ms = unix_millis();

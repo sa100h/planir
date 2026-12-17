@@ -869,11 +869,13 @@ impl Dispatcher {
 
         // PWA-вход (0.6.0-1): deep-link /start pwa_<request_id> — бот присылает код.
         // До consent-гейта: это вход, а не данные.
-        if let Some(arg) = text.strip_prefix("/start").map(str::trim) {
-            if let Some(payload) = arg.strip_prefix("pwa_") {
-                let payload = payload.split_whitespace().next().unwrap_or("");
-                return self.cmd_start_pwa(chat_id, tg_user_id, payload).await;
-            }
+        if let Some(payload) = text
+            .strip_prefix("/start")
+            .map(str::trim)
+            .and_then(|arg| arg.strip_prefix("pwa_"))
+        {
+            let payload = payload.split_whitespace().next().unwrap_or("");
+            return self.cmd_start_pwa(chat_id, tg_user_id, payload).await;
         }
 
         // PWA-вход: сообщение ровно из 6 цифр — fallback для слабых клавиатур
@@ -977,44 +979,7 @@ impl Dispatcher {
             },
         }
     }
-}
 
-impl UpdateHandler for Dispatcher {
-    fn handle(&self, update: Update) -> Pin<Box<dyn Future<Output = ()> + Send + '_>> {
-        Box::pin(async move {
-            // P9-T2: счётчик принятых апдейтов (`TelegramUpdatesSilent`). Считаем
-            // здесь, а не в webhook-маршруте: сюда приходят апдейты из обоих
-            // источников (webhook и polling), и это единственная общая точка.
-            crate::metrics::record_telegram_updates(1);
-
-            let outcome = match &update.kind {
-                UpdateKind::Message(message) => self.on_message(message).await,
-                UpdateKind::CallbackQuery(query) => self.on_callback(query).await,
-                UpdateKind::Error(err) => {
-                    // Апдейт не разобрался teloxide: логируем и продолжаем жить.
-                    tracing::warn!(error = %err, "бот: апдейт не разобран");
-                    Ok(())
-                }
-                other => {
-                    tracing::debug!(
-                        kind = kind_name(other),
-                        "бот: тип апдейта не обрабатывается в v1"
-                    );
-                    Ok(())
-                }
-            };
-
-            if let Err(err) = outcome {
-                // Падать нельзя: webhook уже ответил 200, отказ пользователю
-                // уходит сообщением, а подробности — в лог.
-                tracing::warn!(
-                    error = %err,
-                    update_id = update.id.0,
-                    "бот: апдейт обработан с ошибкой"
-                );
-            }
-        })
-    }
     /// Кнопки PWA-входа (0.6.0-1, ТЗ §3.5): подтверждение/отмена входа
     /// и отзыв устройства. Проверка до consent-гейта — это сам вход,
     /// а не данные.
@@ -1030,12 +995,11 @@ impl UpdateHandler for Dispatcher {
         let pool = &self.pool;
         match action {
             CallbackAction::PwaApprove { request_id } => {
-                let row = sqlx::query(
-                    "SELECT status, expires_at FROM pwa_login_requests WHERE id = $1",
-                )
-                .bind(request_id)
-                .fetch_optional(pool)
-                .await?;
+                let row =
+                    sqlx::query("SELECT status, expires_at FROM pwa_login_requests WHERE id = $1")
+                        .bind(request_id)
+                        .fetch_optional(pool)
+                        .await?;
                 let Some(row) = row else {
                     return self
                         .api
@@ -1174,7 +1138,9 @@ impl UpdateHandler for Dispatcher {
         text: &str,
     ) -> Result<(), AppError> {
         if let Some((_, message_id)) = position {
-            self.api.edit_message_text(chat_id, message_id, text, None).await
+            self.api
+                .edit_message_text(chat_id, message_id, text, None)
+                .await
         } else {
             self.api.send_message(chat_id, text, None).await
         }
@@ -1215,9 +1181,15 @@ impl UpdateHandler for Dispatcher {
             if updated.rows_affected() == 0 {
                 // Запрос успел встать в approved между SELECT и UPDATE — это
                 // успех, не неудача.
-                return self.api.send_message(chat_id, "✅ Вход подтверждён", None).await;
+                return self
+                    .api
+                    .send_message(chat_id, "✅ Вход подтверждён", None)
+                    .await;
             }
-            return self.api.send_message(chat_id, "✅ Вход подтверждён", None).await;
+            return self
+                .api
+                .send_message(chat_id, "✅ Вход подтверждён", None)
+                .await;
         }
 
         // Нет активного запроса — неудачная попытка в счётчике.
@@ -1244,9 +1216,44 @@ impl UpdateHandler for Dispatcher {
             .send_message(chat_id, "Код не найден или устарел.", None)
             .await
     }
-
 }
 
+impl UpdateHandler for Dispatcher {
+    fn handle(&self, update: Update) -> Pin<Box<dyn Future<Output = ()> + Send + '_>> {
+        Box::pin(async move {
+            // P9-T2: счётчик принятых апдейтов (`TelegramUpdatesSilent`). Считаем
+            // здесь, а не в webhook-маршруте: сюда приходят апдейты из обоих
+            // источников (webhook и polling), и это единственная общая точка.
+            crate::metrics::record_telegram_updates(1);
+
+            let outcome = match &update.kind {
+                UpdateKind::Message(message) => self.on_message(message).await,
+                UpdateKind::CallbackQuery(query) => self.on_callback(query).await,
+                UpdateKind::Error(err) => {
+                    // Апдейт не разобрался teloxide: логируем и продолжаем жить.
+                    tracing::warn!(error = %err, "бот: апдейт не разобран");
+                    Ok(())
+                }
+                other => {
+                    tracing::debug!(
+                        kind = kind_name(other),
+                        "бот: тип апдейта не обрабатывается в v1"
+                    );
+                    Ok(())
+                }
+            };
+
+            if let Err(err) = outcome {
+                // Падать нельзя: webhook уже ответил 200, отказ пользователю
+                // уходит сообщением, а подробности — в лог.
+                tracing::warn!(
+                    error = %err,
+                    update_id = update.id.0,
+                    "бот: апдейт обработан с ошибкой"
+                );
+            }
+        })
+    }
 }
 
 /// Имя варианта апдейта — для логов (в `Debug` может быть PII переписки).
