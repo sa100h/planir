@@ -33,6 +33,8 @@ import { createCreateScreen } from './screens/create/index.js';
 import { createVoiceScreen } from './screens/voice/index.js';
 import { createCalendarScreen } from './screens/calendar/index.js';
 import { createSettingsScreen } from './screens/settings/index.js';
+import { createFeedbackScreen } from './screens/feedback/index.js';
+import { createActionBuffer } from './screens/feedback/logic.js';
 import { errorBlock } from './components/states.js';
 
 /** Имя параметра строки запроса для локального `initData` (только dev). */
@@ -210,6 +212,14 @@ export function theme() {
 const THEME_KEY = 'plannir.theme';
 const VIEW_KEY = 'plannir.view';
 
+/** Сопоставить id вида док-переключателя с id экрана для автозаполнения «Где». */
+function screenIdFromView(view) {
+  if (view === 'matrix') return 'matrix';
+  if (view === 'cal') return 'calendar';
+  if (view === 'gantt' || view === 'list') return 'backlog';
+  return 'backlog';
+}
+
 /** Прочитать сохранённую тему/вид. Вне localStorage (SSR, старые вкладки) — дефолты. */
 function loadPrefs() {
   try {
@@ -316,6 +326,28 @@ export async function bootstrapPage({ fetchImpl = undefined } = {}) {
       let currentTheme = savedTheme;
       applyTheme(currentTheme);
       let view = isValidView(savedView) ? savedView : 'list';
+      // Активный экран для автозаполнения «Где» и контекста §4 (B1): указывает
+      // на реально показанный экран, обновляется в show(); вид док-переключателя
+      // (list/matrix/gantt/cal) используется только внутри «Список».
+      // Источник открытия «Обратной связи» сохраняется отдельно (feedbackSource),
+      // потому что сам переход в feedback перезаписывает currentScreen.
+      let currentScreen = 'backlog';
+      // Экран, из которого открылся «Обратная связь» (на момент вызова
+      // show('feedback')). Служебный переключатель «Список/Матрица/Гант/Кал»
+      // не пишет currentScreen, поэтому пока пользователь на «Списке», источник
+      // 'backlog' — там используется screenIdFromView(view) (view → screenId).
+      let feedbackSource = null;
+
+      function feedbackScreenId() {
+        if (feedbackSource && feedbackSource !== 'backlog') {
+          return feedbackSource;
+        }
+        return screenIdFromView(view);
+      }
+
+      // Буфер последних 5 действий (§4) — общий для экрана обратной связи
+      // и оболочки; оболочка пишет переходы, сам экран — свои действия.
+      const actionBuffer = createActionBuffer(5);
 
       const body = el('div', { className: 'shell-body' });
       const screens = {
@@ -329,7 +361,22 @@ export async function bootstrapPage({ fetchImpl = undefined } = {}) {
         create: createCreateScreen({ client, container: body, onCreated: () => show('backlog') }),
         voice: createVoiceScreen({ client, container: body, onApproved: () => show('backlog') }),
         calendar: createCalendarScreen({ client, container: body }),
-        settings: createSettingsScreen({ client, container: body }),
+        settings: createSettingsScreen({ client, container: body, onFeedback: () => show('feedback') }),
+        feedback: createFeedbackScreen({
+          client,
+          mountNode: body,
+          getCurrentScreen: () => feedbackScreenId(),
+          currentRoute: () => `#${feedbackScreenId()}`,
+          getTheme: () => currentTheme,
+          getViewport: () => ({
+            w: globalThis.innerWidth ?? 0,
+            h: globalThis.innerHeight ?? 0,
+            dpr: globalThis.devicePixelRatio ?? 1,
+          }),
+          recentActions: actionBuffer,
+          onBack: () => show('backlog'),
+          onShowList: () => show('backlog'),
+        }),
       };
 
       // Листь — по одному на сессию: onClose и переходы в экраны закрывают его.
@@ -356,6 +403,10 @@ export async function bootstrapPage({ fetchImpl = undefined } = {}) {
           onEmail: () => {
             closeSheet();
             show('calendar');
+          },
+          onFeedback: () => {
+            closeSheet();
+            show('feedback');
           },
           onClose: () => {
             sheet = null;
@@ -398,7 +449,16 @@ export async function bootstrapPage({ fetchImpl = undefined } = {}) {
       mount(app, shell);
 
       async function show(id) {
+        actionBuffer.push(`nav:${id}`);
         const active = screens[id] ?? screens.backlog;
+        // B1: запоминаем исходный экран ДО перезаписи currentScreen — иначе
+        // автозаполнение «Где»/context.screen/route при входе в «Обратную
+        // связь» всегда видит 'feedback'. При повторе (из самого feedback)
+        // источник — 'feedback'.
+        if (id === 'feedback') {
+          feedbackSource = currentScreen === 'feedback' ? 'feedback' : currentScreen;
+        }
+        currentScreen = screens[id] ? id : 'backlog';
         await active.mount();
       }
 

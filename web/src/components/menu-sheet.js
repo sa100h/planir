@@ -27,10 +27,11 @@ export const THEMES = [
  * @param {(theme: string) => void} [options.onTheme] вызов при переключении.
  * @param {() => void} [options.onProfile] вызов для «Настройки профиля» (settings).
  * @param {() => void} [options.onEmail] вызов для «Настройки почты» (calendar).
+ * @param {() => void} [options.onFeedback] вызов для «Обратная связь» (feedback).
  * @param {() => void} [options.onClose] вызов при клике по маске.
  * @returns {{root: HTMLElement, close: () => void}}
  */
-export function createMenuSheet({ theme = 'dark', onTheme, onProfile, onEmail, onClose } = {}) {
+export function createMenuSheet({ theme = 'dark', onTheme, onProfile, onEmail, onFeedback, onClose } = {}) {
   const themeButtons = new Map();
 
   const seg = el('div', { className: 'seg-3' });
@@ -87,6 +88,20 @@ export function createMenuSheet({ theme = 'dark', onTheme, onProfile, onEmail, o
             children: [
               el('div', { text: 'Настройки почты' }),
               el('div', { className: 'pop-sub', text: 'iCloud CalDAV · дайджест в 09:00' }),
+            ],
+          }),
+          el('span', { className: 'pop-chevron', children: [renderIcon('chevron-right')] }),
+        ],
+      }),
+      el('button', {
+        className: 'pop-row',
+        attrs: { type: 'button', 'data-role': 'feedback' },
+        on: { click: () => onFeedback?.() },
+        children: [
+          el('div', {
+            children: [
+              el('div', { text: 'Обратная связь' }),
+              el('div', { className: 'pop-sub', text: 'Сообщить о проблеме или предложить идею' }),
             ],
           }),
           el('span', { className: 'pop-chevron', children: [renderIcon('chevron-right')] }),
