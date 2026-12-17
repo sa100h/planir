@@ -52,7 +52,7 @@ pub const FEEDBACK_PREFIX: &str = "fb";
 pub const MAX_CALLBACK_DATA: usize = 64;
 
 /// Действие, закодированное в `callback_data`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CallbackAction {
     /// Согласие на обработку данных.
     ConsentAccept,
@@ -87,7 +87,7 @@ pub enum CallbackAction {
 impl CallbackAction {
     /// Данные для кнопки. Длина гарантированно укладывается в
     /// [`MAX_CALLBACK_DATA`] (проверено испытанием для всех вариантов).
-    pub fn encode(self) -> String {
+    pub fn encode(&self) -> String {
         match self {
             Self::ConsentAccept => CONSENT_ACCEPT.to_owned(),
             Self::Command(command) => format!("cmd:{}", command.name()),
@@ -98,7 +98,7 @@ impl CallbackAction {
             }
             Self::TaskDelete { task_id } => format!("tk:d:{task_id}"),
             Self::SettingsNotify { enabled } => {
-                if enabled {
+                if *enabled {
                     "st:n:on".to_owned()
                 } else {
                     "st:n:off".to_owned()
