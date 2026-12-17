@@ -34,6 +34,7 @@ import { createVoiceScreen } from './screens/voice/index.js';
 import { createCalendarScreen } from './screens/calendar/index.js';
 import { createSettingsScreen } from './screens/settings/index.js';
 import { createFeedbackScreen } from './screens/feedback/index.js';
+import { createFeedbackListScreen } from './screens/feedback/list.js';
 import { createActionBuffer } from './screens/feedback/logic.js';
 import { errorBlock } from './components/states.js';
 
@@ -357,7 +358,12 @@ export async function bootstrapPage({ fetchImpl = undefined } = {}) {
           }),
           recentActions: actionBuffer,
           onBack: () => show('backlog'),
-          onShowList: () => show('backlog'),
+          onShowList: () => show('feedback-list'),
+        }),
+        'feedback-list': createFeedbackListScreen({
+          client,
+          mountNode: body,
+          onBack: () => show('feedback'),
         }),
       };
 
