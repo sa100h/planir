@@ -272,11 +272,8 @@ async fn status(
     match row_status.as_str() {
         "pending" => {
             // Истёкшая заявка → expired (единственный срок жизни).
-            if crate::pwa::effective_request_status(
-                &row_status,
-                row_expires_at,
-                chrono::Utc::now(),
-            ) == "expired"
+            if crate::pwa::effective_request_status(&row_status, row_expires_at, chrono::Utc::now())
+                == "expired"
             {
                 sqlx::query(
                     "UPDATE pwa_login_requests SET status = 'expired' \
