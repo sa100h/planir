@@ -48,6 +48,9 @@ pub const CONFIRM_PREFIX: &str = "cf";
 /// Префикс кнопок уведомления владельцу о заявке (§8).
 pub const FEEDBACK_PREFIX: &str = "fb";
 
+/// Префикс кнопок PWA-входа по коду из бота (ТЗ §3.5).
+pub const PWA_PREFIX: &str = "pwa";
+
 /// Предел Telegram на длину `callback_data`.
 pub const MAX_CALLBACK_DATA: usize = 64;
 
@@ -82,6 +85,12 @@ pub enum CallbackAction {
     FeedbackReject { short_id: String },
     /// Кнопка «Уточнить» уведомления владельцу (§8).
     FeedbackAsk { short_id: String },
+    /// Кнопка «Войти» на запросе-заявке PWA (§3.5).
+    PwaApprove { request_id: Uuid },
+    /// Кнопка «Отмена» на запросе-заявке PWA (§3.5).
+    PwaReject { request_id: Uuid },
+    /// Кнопка «Отозвать» в уведомлении о новом устройстве (§3.6).
+    PwaRevoke { device_id: Uuid },
 }
 
 impl CallbackAction {
@@ -111,6 +120,9 @@ impl CallbackAction {
             Self::FeedbackTake { short_id } => format!("{FEEDBACK_PREFIX}:take:{short_id}"),
             Self::FeedbackReject { short_id } => format!("{FEEDBACK_PREFIX}:reject:{short_id}"),
             Self::FeedbackAsk { short_id } => format!("{FEEDBACK_PREFIX}:ask:{short_id}"),
+            Self::PwaApprove { request_id } => format!("{PWA_PREFIX}:ok:{request_id}"),
+            Self::PwaReject { request_id } => format!("{PWA_PREFIX}:no:{request_id}"),
+            Self::PwaRevoke { device_id } => format!("{PWA_PREFIX}:rv:{device_id}"),
         }
     }
 }
@@ -178,6 +190,17 @@ pub fn parse(data: &str) -> Option<CallbackAction> {
         [FEEDBACK_PREFIX, "ask", short] => {
             valid_short_id(short).map(|short_id| CallbackAction::FeedbackAsk { short_id })
         }
+        // Кнопки PWA-входа (§3.5/§3.6): `request_id`/`device_id` — из данных
+        // клиента, право и состояние проверяются по БД в обработчике.
+        [PWA_PREFIX, "ok", id] => Some(CallbackAction::PwaApprove {
+            request_id: Uuid::parse_str(id).ok()?,
+        }),
+        [PWA_PREFIX, "no", id] => Some(CallbackAction::PwaReject {
+            request_id: Uuid::parse_str(id).ok()?,
+        }),
+        [PWA_PREFIX, "rv", id] => Some(CallbackAction::PwaRevoke {
+            device_id: Uuid::parse_str(id).ok()?,
+        }),
         _ => None,
     }
 }
