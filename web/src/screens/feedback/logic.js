@@ -220,8 +220,8 @@ export function buildContext(input = {}) {
 
 /**
  * Сериализовать контекст в строку для multipart-поля `context` (§4).
- * Сервер отклоняет больше 8 КБ — при превышении возвращает отказ, а не «обрезанную»
- * историю: молча править контекст нельзя.
+ * Сервер отклоняет больше 8 КБ — клиент держит ≤ 4 КБ (§4): молча править
+ * контекст нельзя, поэтому при превышении возвращаем отказ, а не «обрезанную» историю.
  *
  * @param {object} context
  * @returns {{ok: true, value: string, bytes: number} | {ok: false, message: string}}
@@ -229,7 +229,7 @@ export function buildContext(input = {}) {
 export function serializeContext(context) {
   const value = JSON.stringify(context ?? {});
   const bytes = new TextEncoder().encode(value).length;
-  const LIMIT = 8 * 1024;
+  const LIMIT = 4 * 1024;
   if (bytes > LIMIT) {
     return { ok: false, message: 'Контекст слишком большой.' };
   }

@@ -1,7 +1,8 @@
 //! Раскладка экрана «Обратная связь» (0.5.0-2) — чистый render, без состояния.
 //!
-//! Состояние формы живёт в index.js; views.js только рисует. Обработчики
-//! приходят через data-role-атрибуты — index.js привязывает их к состоянию.
+//! Состояние формы живёт в index.js; views.js только рисует и вешает обработчики
+//! через data-role-атрибуты — index.js привязывает их к состоянию. Только el(),
+//! никаких innerHTML с пользовательским текстом (§2.4).
 
 import { el } from '../../components/dom.js';
 import { renderIcon } from '../../components/icons.js';
@@ -11,13 +12,20 @@ import {
   SCREENS,
   TITLE_MAX,
   BODY_MAX,
+  TITLE_MIN,
+  BODY_MIN,
   screenLabel,
 } from './logic.js';
 
-function segmentRow(name, options, value, dataRole) {
+export const BODY_PLACEHOLDERS = [
+  'Как сейчас: что происходит',
+  'Как хотелось бы: что должно быть',
+];
+
+function segmentRow(name, options, value, dataRole, handlers) {
   const buttons = options.map((option) => {
     const active = value === option.id;
-    const button = el('button', {
+    return el('button', {
       className: `fb-choice${active ? ' is-active' : ''}`,
       attrs: {
         type: 'button',
@@ -25,9 +33,9 @@ function segmentRow(name, options, value, dataRole) {
         'data-value': option.id,
         'aria-pressed': active ? 'true' : 'false',
       },
+      on: { click: () => handlers?.[dataRole]?.(option.id) },
       text: option.label,
     });
-    return button;
   });
   return el('div', { className: 'fb-choices', attrs: { role: 'group', 'aria-label': name }, children: buttons });
 }
@@ -47,10 +55,13 @@ function fieldSection({ label, control, error, hint }) {
 /**
  * Форма (§2.2): тип → «Где» → заголовок → описание → важность → скриншот → отправить.
  *
- * @param {object} state {kind, screen, title, body, importance, screenshot, sending, sent, errors, status}
+ * @param {object} state {kind, screen, title, body, importance, screenshot, sending, sent,
+ *   errors, status, screenshotError, screenPickerOpen, submittable, bodyPlaceholderIndex}
+ * @param {object} [handlers] {onBack, onKind, onScreenToggle, onScreen, onTitle, onBody,
+ *   onBodyFocus, onBodyBlur, onImportance, onScreenshotPick, onScreenshotRemove, onSubmit}
  * @returns {Node}
  */
-export function formView(state) {
+export function formView(state, handlers = {}) {
   const title = state.title ?? '';
   const body = state.body ?? '';
   const errors = state.errors ?? {};
@@ -61,6 +72,7 @@ export function formView(state) {
       el('button', {
         className: 'fb-back',
         attrs: { type: 'button', 'data-role': 'back', 'aria-label': 'Назад' },
+        on: { click: () => handlers.onBack?.() },
         children: [renderIcon('chevron-left')],
       }),
       el('h1', { className: 'fb-title', text: 'Обратная связь' }),
@@ -70,73 +82,83 @@ export function formView(state) {
   const typeSection = fieldSection({
     label: 'Тип',
     error: errors.kind,
-    control: segmentRow('Тип заявки', KINDS, state.kind ?? '', 'set-kind'),
+    control: segmentRow('Тип заявки', KINDS, state.kind ?? '', 'set-kind', {
+      'set-kind': (id) => handlers.onKind?.(id),
+    }),
     hint: errors.kind ? null : 'Выберите тип заявки.',
   });
 
-  const screenControl = el('div', {
-    className: 'fb-screen-row',
-    children: [
-      el('span', { className: 'fb-screen-label', text: `Где: ${screenLabel(state.screen) ?? state.screen ?? '—'}` }),
-      el('button', {
-        className: 'fb-change',
-        attrs: { type: 'button', 'data-role': 'toggle-screen', 'aria-pressed': state.screenPickerOpen ? 'true' : 'false' },
-        text: 'Изменить',
-      }),
-    ],
-  });
+  const pickerChildren = [
+    el('span', { className: 'fb-screen-label', text: `Экран: ${screenLabel(state.screen) ?? state.screen ?? '—'}` }),
+    el('button', {
+      className: 'fb-change',
+      attrs: {
+        type: 'button',
+        'data-role': 'toggle-screen',
+        'aria-pressed': state.screenPickerOpen ? 'true' : 'false',
+      },
+      on: { click: () => handlers.onScreenToggle?.() },
+      text: state.screenPickerOpen ? 'Скрыть' : 'Изменить',
+    }),
+  ];
   if (state.screenPickerOpen) {
-    screenControl.appendChild(segmentRow('Экран', SCREENS, state.screen ?? '', 'set-screen'));
+    pickerChildren.push(segmentRow('Экран', SCREENS, state.screen ?? '', 'set-screen', {
+      'set-screen': (id) => handlers.onScreen?.(id),
+    }));
   }
   const screenSection = fieldSection({
     label: 'Где это было',
-    control: screenControl,
+    control: el('div', { className: 'fb-screen-row', children: pickerChildren }),
     error: errors.screen,
   });
 
   const titleInput = el('input', {
     className: 'fb-input',
-    text: title,
     attrs: {
       type: 'text',
       'data-role': 'title',
       'aria-label': 'Заголовок',
+      placeholder: 'Коротко: что не так или что хочется',
       maxlength: String(TITLE_MAX),
-      'aria-describedby': 'fb-title-hint',
-      autofocus: '',
+      value: title,
     },
+    on: { input: (event) => handlers.onTitle?.(event.target.value) },
   });
-  // фиктивный атрибут автофокуса отключаем, чтобы тесты не ловили всплывающие окна.
-  titleInput.removeAttribute('autofocus');
+  const titleHint = el('p', { className: 'fb-hint fb-counter', attrs: { 'data-role': 'title-hint' }, text: `${title.length}/${TITLE_MAX}` });
   const titleSection = fieldSection({
     label: 'Заголовок',
     error: errors.title,
-    control: titleInput,
-    hint: `${title.length}/${TITLE_MAX}`,
+    control: el('div', { className: 'fb-input-wrap', children: [titleInput, titleHint] }),
   });
 
   const bodyInput = el('textarea', {
     className: 'fb-textarea',
-    text: body,
     attrs: {
       'data-role': 'body',
       'aria-label': 'Описание',
+      placeholder: BODY_PLACEHOLDERS[state.bodyPlaceholderIndex ?? 0],
       maxlength: String(BODY_MAX),
-      'aria-describedby': 'fb-body-hint',
       rows: '6',
     },
+    on: {
+      input: (event) => handlers.onBody?.(event.target.value, event.target),
+      focus: (event) => handlers.onBodyFocus?.(event.target),
+      blur: (event) => handlers.onBodyBlur?.(event.target),
+    },
+    text: body,
   });
+  const bodyHint = el('p', { className: 'fb-hint fb-counter', attrs: { 'data-role': 'body-hint' }, text: `${body.length}/${BODY_MAX}` });
   const bodySection = fieldSection({
     label: 'Описание',
     error: errors.body,
-    control: bodyInput,
-    hint: `${body.length}/${BODY_MAX} — что случилось и шаги`,
+    control: el('div', { className: 'fb-input-wrap', children: [bodyInput, bodyHint] }),
   });
 
   const importanceSection = fieldSection({
     label: 'Важность',
-    control: segmentRow('Важность', IMPORTANCES, state.importance ?? '', 'set-importance'),
-    hint: 'Часть заголовка не блокирует отправку — только если не выбрано.',
+    control: segmentRow('Важность', IMPORTANCES, state.importance ?? '', 'set-importance', {
+      'set-importance': (id) => handlers.onImportance?.(id),
+    }),
   });
 
   // Скриншот (необязательно).
@@ -154,6 +176,7 @@ export function formView(state) {
           el('button', {
             className: 'fb-shot-remove',
             attrs: { type: 'button', 'data-role': 'remove-screenshot', 'aria-label': 'Убрать скриншот' },
+            on: { click: () => handlers.onScreenshotRemove?.() },
             text: 'Убрать',
           }),
         ],
@@ -182,6 +205,7 @@ export function formView(state) {
           id: 'fb-screenshot-input',
           hidden: '',
         },
+        on: { change: (event) => handlers.onScreenshotPick?.(event.target?.files?.[0] ?? null) },
       }),
       ...(state.screenshotError ? [el('p', { className: 'fb-error', attrs: { role: 'alert' }, text: state.screenshotError })] : []),
       el('p', { className: 'fb-hint', text: 'JPEG/PNG/WebP, до 5 МБ. Сжимается на клиенте — 1600 р., JPEG 0.8.' }),
@@ -195,19 +219,20 @@ export function formView(state) {
       ? 'Отправляем…'
       : state.submittable
         ? null
-        : 'Заполните тип, заголовок и описание, чтобы отправить.';
+        : `Заполните тип, заголовок (≥ ${TITLE_MIN}) и описание (≥ ${BODY_MIN}), чтобы отправить.`;
 
   const submitWrap = el('footer', {
     className: 'fb-footer',
     children: [
       el('button', {
-        className: 'fb-send',
+        className: `fb-send${submitDisabled ? ' is-disabled' : ''}`,
         attrs: {
           type: 'button',
           'data-role': 'submit',
-          disabled: submitDisabled ? '' : null,
+          'aria-disabled': submitDisabled ? 'true' : 'false',
           'aria-busy': state.sending ? 'true' : 'false',
         },
+        on: { click: () => handlers.onSubmit?.() },
         text: state.sending ? 'Отправляем…' : 'Отправить',
       }),
       ...(submitHint ? [el('p', { className: 'fb-hint', text: submitHint })] : []),
@@ -215,41 +240,47 @@ export function formView(state) {
     ],
   });
 
-  const root = el('div', { className: 'screen screen-feedback', children: [
-    header,
-    typeSection,
-    screenSection,
-    titleSection,
-    bodySection,
-    importanceSection,
-    shotSection,
-    submitWrap,
-  ] });
-  return root;
+  return el('div', {
+    className: 'screen screen-feedback',
+    children: [
+      header,
+      typeSection,
+      screenSection,
+      titleSection,
+      bodySection,
+      importanceSection,
+      shotSection,
+      submitWrap,
+    ],
+  });
 }
 
 /**
  * Экран-подтверждение (§2.2): «Спасибо! Заявка №<short> принята».
  *
- * @param {object} state {shortId, handlers?}
+ * @param {object} state {shortId, listHint?}
+ * @param {object} [handlers] {onBack, onShowList}
  * @returns {Node}
  */
-export function confirmationView(state = {}) {
+export function confirmationView(state = {}, handlers = {}) {
   const headline = `Спасибо! Заявка №${state.shortId ?? '—'} принята`;
   return el('div', {
     className: 'screen screen-feedback fb-confirm',
     children: [
       el('div', { className: 'fb-confirm-mark', attrs: { 'aria-hidden': 'true' }, text: '✓' }),
       el('h2', { className: 'fb-confirm-title', text: headline }),
-      el('p', { className: 'fb-confirm-sub', text: 'Можно отметить, что заявка важна — она появится в «Моих заявках».' }),
+      el('p', { className: 'fb-confirm-sub', text: 'Заявка принята. Она появится в «Моих заявках» после того, как её просмотрят.' }),
       el('button', {
         className: 'fb-confirm-cta',
         attrs: { type: 'button', 'data-role': 'show-list' },
+        on: { click: () => handlers.onShowList?.() },
         text: 'Мои заявки',
       }),
+      ...(state.listHint ? [el('p', { className: 'fb-hint', text: state.listHint })] : []),
       el('button', {
         className: 'fb-confirm-close',
         attrs: { type: 'button', 'data-role': 'back' },
+        on: { click: () => handlers.onBack?.() },
         text: 'Закрыть',
       }),
     ],
