@@ -239,7 +239,7 @@ fn fb_ask_update(update_id: i64, tg_user_id: i64, short_id: &str, message_id: i3
     }))
 }
 
-fn fb_unknown_update(update_id: i64, tg_user_id: i64, short_id: &str, message_id: i32) -> Update {
+fn fb_unknown_update(update_id: i64, tg_user_id: i64, _short_id: &str, message_id: i32) -> Update {
     parse_update(json!({
         "update_id": update_id,
         "callback_query": {
@@ -348,12 +348,12 @@ async fn take_marks_triaged_and_edits_message() {
 
     let edit_mock = stand.server.mock(|when, then| {
         when.method(POST).path(&path("editMessageText"))
-            .body_contains("✅ Взято: #");
+            .body_includes("✅ Взято: #");
         then.status(200).json_body(ok_body(0));
     });
     let answer_mock = stand.server.mock(|when, then| {
         when.method(POST).path(&path("answerCallbackQuery"))
-            .body_contains("Взято: #");
+            .body_includes("Взято: #");
         then.status(200).json_body(ok_body(0));
     });
 
@@ -384,7 +384,7 @@ async fn take_on_triaged_is_idempotent() {
 
     let already_mock = stand.server.mock(|when, then| {
         when.method(POST).path(&path("answerCallbackQuery"))
-            .body_contains("Уже взято");
+            .body_includes("Уже взято");
         then.status(200).json_body(ok_body(0));
     });
 
@@ -405,12 +405,12 @@ async fn reject_marks_rejected_and_edits_message() {
 
     let edit_mock = stand.server.mock(|when, then| {
         when.method(POST).path(&path("editMessageText"))
-            .body_contains("🗑 Отклонено: #");
+            .body_includes("🗑 Отклонено: #");
         then.status(200).json_body(ok_body(0));
     });
     let answer_mock = stand.server.mock(|when, then| {
         when.method(POST).path(&path("answerCallbackQuery"))
-            .body_contains("Отклонено: #");
+            .body_includes("Отклонено: #");
         then.status(200).json_body(ok_body(0));
     });
 
@@ -433,7 +433,7 @@ async fn reject_on_rejected_is_idempotent() {
 
     let already_mock = stand.server.mock(|when, then| {
         when.method(POST).path(&path("answerCallbackQuery"))
-            .body_contains("Уже отклонено");
+            .body_includes("Уже отклонено");
         then.status(200).json_body(ok_body(0));
     });
 
@@ -452,7 +452,7 @@ async fn ask_sets_admin_note_and_answers_owner() {
 
     let answer_mock = stand.server.mock(|when, then| {
         when.method(POST).path(&path("answerCallbackQuery"))
-            .body_contains("Напишите уточнение");
+            .body_includes("Напишите уточнение");
         then.status(200).json_body(ok_body(0));
     });
 
@@ -472,7 +472,7 @@ async fn unknown_short_answers_and_changes_nothing() {
 
     let alert_mock = stand.server.mock(|when, then| {
         when.method(POST).path(&path("answerCallbackQuery"))
-            .body_contains("Заявка не найдена");
+            .body_includes("Заявка не найдена");
         then.status(200).json_body(ok_body(0));
     });
 
@@ -497,7 +497,7 @@ async fn non_admin_callback_is_refused_without_changes() {
 
     let alert_mock = stand.server.mock(|when, then| {
         when.method(POST).path(&path("answerCallbackQuery"))
-            .body_contains("Нет доступа");
+            .body_includes("Нет доступа");
         then.status(200).json_body(ok_body(0));
     });
 
@@ -548,7 +548,7 @@ async fn hook_saves_tg_message_id() {
 
     let sent = stand.server.mock(|when, then| {
         when.method(POST).path(&path("sendMessage"))
-            .body_contains("Заявка #");
+            .body_includes("Заявка #");
         then.status(200).json_body(ok_body(987_654));
     });
 

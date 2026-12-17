@@ -566,7 +566,7 @@ impl Dispatcher {
         let original = notify::message_text(&notification);
         let new_text = notify::with_status_line(&original, status_line);
         // Кнопки убрать — `reply_markup: {"inline_keyboard": []}` (§8).
-        let empty_keyboard = teloxide::types::InlineKeyboardMarkup::new(vec![]);
+        let empty_keyboard = teloxide::types::InlineKeyboardMarkup::new(Vec::<Vec<teloxide::types::InlineKeyboardButton>>::new());
         if let Some((edit_chat_id, message_id)) = position {
             self.api
                 .edit_message_text_html(edit_chat_id, message_id, &new_text, Some(&empty_keyboard))
