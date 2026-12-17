@@ -3,7 +3,7 @@
 //! Состояние формы живёт здесь; views.js — рендер, logic.js — решения.
 //! Входы: «Обратная связь» в меню-шторке и кнопка в настройках (tma.js).
 
-import { mount } from '../../components/dom.js';
+import { mount as mountInto } from '../../components/dom.js';
 import {
   KINDS,
   SCREENS,
@@ -239,7 +239,7 @@ export function createFeedbackScreen({
         },
         onSubmit: () => handleSubmit(),
       });
-    mount(mountNode, view);
+    mountInto(mountNode, view);
   }
 
   async function handleScreenshotFile(file) {

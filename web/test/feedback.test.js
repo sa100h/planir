@@ -356,7 +356,8 @@ test('formView показывает выбор экрана, когда откр
 
 test('confirmationView показывает короткую id заявки', () => {
   const view = confirmationView({ shortId: 'f-12345678' });
-  assert.ok(view.textContent.includes('f-12345678'));
+  const texts = view.descendants().map((node) => node.textContent).join(' ');
+  assert.ok(texts.includes('f-12345678'));
 });
 
 test('confirmationView даёт кнопку «Мои заявки» и «Закрыть»', () => {
