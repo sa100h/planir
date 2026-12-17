@@ -28,14 +28,13 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use axum::http::StatusCode;
-use chrono::{DateTime, Utc};
 use clap::Parser as _;
 use plannir::auth::INIT_DATA_HEADER;
 use plannir::auth::initdata::sign_fields;
 use plannir::config::Config;
 use plannir::state::AppState;
 use plannir::storage::InMemoryStore;
-use reqwest::{Method, StatusCode as _};
+use reqwest::Method;
 use serde_json::{Value, json};
 use sqlx::postgres::{PgPool, PgPoolOptions};
 use tokio::net::TcpListener;
@@ -76,7 +75,7 @@ fn enc(value: &str) -> String {
     for byte in value.as_bytes() {
         match byte {
             b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'!' | b'~' | b'*'
-            | b'\'' | b'(' | b')' => out.push(byte as char),
+            | b'\'' | b'(' | b')' => out.push(*byte as char),
             _ => out.push_str(&format!("%{byte:02X}")),
         }
     }
@@ -151,7 +150,7 @@ impl Harness {
     /// Поднять стенд; `None` — PostgreSQL недоступен (испытание пропускается).
     async fn new(admin_ids: &[i64], with_storage: bool) -> Result<Option<Self>, Box<dyn Error>> {
         let url = database_url();
-        let pool = PgPoolOptions::new()
+        let pool = match PgPoolOptions::new()
             .max_connections(4)
             .acquire_timeout(Duration::from_secs(3))
             .connect(&url)
@@ -167,6 +166,9 @@ impl Harness {
         plannir::db::run_migrations(&pool).await?;
 
         let redis = redis_url();
+        // Админы идут через ENV, а не через флаг: clap отклоняет значение
+        // вида "-123" как опцию (тест-фикстуры намеренно отрицательные).
+        std::env::set_var("ADMIN_TELEGRAM_IDS", admin_ids.iter().map(i64::to_string).collect::<Vec<_>>().join(","));
         let mut argv: Vec<String> = vec![
             "plannir".to_owned(),
             "--database-url".to_owned(),
@@ -176,11 +178,8 @@ impl Harness {
             "--telegram-bot-token".to_owned(),
             TOKEN.to_owned(),
         ];
-        if !admin_ids.is_empty() {
-            argv.push("--admin-telegram-ids".to_owned());
-            argv.push(admin_ids.iter().map(i64::to_string).collect::<Vec<_>>().join(","));
-        }
         let config = Config::parse_from(argv);
+        std::env::remove_var("ADMIN_TELEGRAM_IDS");
 
         let storage = if with_storage {
             Some(Arc::new(InMemoryStore::new()))
@@ -276,9 +275,10 @@ impl Harness {
         kind: &'static str,
         title: &'static str,
         body: &'static str,
-    ) -> [Part<'static>; 3] {
+    ) -> [Part<'static>; 4] {
         [
             ("kind", None, None, kind.as_bytes()),
+            ("screen", None, None, b"matrix"),
             ("title", None, None, title.as_bytes()),
             ("body", None, None, body.as_bytes()),
         ]
@@ -293,9 +293,9 @@ impl Harness {
     ) -> [Part<'static>; 5] {
         [
             ("kind", None, None, kind.as_bytes()),
+            ("screen", None, None, b"matrix"),
             ("title", None, None, title.as_bytes()),
             ("body", None, None, body.as_bytes()),
-            ("screen", None, None, b"matrix"),
             ("file", Some("screen.png"), Some("image/png"), png),
         ]
     }
@@ -370,8 +370,9 @@ async fn create_with_screenshot_uploads_to_storage_and_serves_it() -> Result<(),
     let parts = Harness::valid_parts_with_file("feature", "заголовок заявки", "текст заявки со скриншотом", png);
     let response = harness.post_feedback(uid, &parts).await?;
     if response.status() != StatusCode::CREATED {
+        let status = response.status();
         let text = response.text().await?;
-        panic!("201 ожидался, получено {}: {text}", response.status());
+        panic!("201 ожидался, получено {status}: {text}");
     }
     let body: Value = response.json().await?;
     let (id, _short) = assert_created(&body)?;
