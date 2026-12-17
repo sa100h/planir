@@ -329,11 +329,18 @@ export async function bootstrapPage({ fetchImpl = undefined } = {}) {
       // Активный экран для автозаполнения «Где» и контекста §4 (B1): указывает
       // на реально показанный экран, обновляется в show(); вид док-переключателя
       // (list/matrix/gantt/cal) используется только внутри «Список».
+      // Источник открытия «Обратной связи» сохраняется отдельно (feedbackSource),
+      // потому что сам переход в feedback перезаписывает currentScreen.
       let currentScreen = 'backlog';
+      // Экран, из которого открылся «Обратная связь» (на момент вызова
+      // show('feedback')). Служебный переключатель «Список/Матрица/Гант/Кал»
+      // не пишет currentScreen, поэтому пока пользователь на «Списке», источник
+      // 'backlog' — там используется screenIdFromView(view) (view → screenId).
+      let feedbackSource = null;
 
       function feedbackScreenId() {
-        if (currentScreen !== 'backlog') {
-          return currentScreen;
+        if (feedbackSource && feedbackSource !== 'backlog') {
+          return feedbackSource;
         }
         return screenIdFromView(view);
       }
@@ -444,6 +451,13 @@ export async function bootstrapPage({ fetchImpl = undefined } = {}) {
       async function show(id) {
         actionBuffer.push(`nav:${id}`);
         const active = screens[id] ?? screens.backlog;
+        // B1: запоминаем исходный экран ДО перезаписи currentScreen — иначе
+        // автозаполнение «Где»/context.screen/route при входе в «Обратную
+        // связь» всегда видит 'feedback'. При повторе (из самого feedback)
+        // источник — 'feedback'.
+        if (id === 'feedback') {
+          feedbackSource = currentScreen === 'feedback' ? 'feedback' : currentScreen;
+        }
         currentScreen = screens[id] ? id : 'backlog';
         await active.mount();
       }
