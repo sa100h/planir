@@ -32,6 +32,7 @@ use sqlx::postgres::PgPool;
 use uuid::Uuid;
 
 use crate::error::AppError;
+use crate::feedback::repo::screenshot_keys_for_user;
 use crate::jobs::queue;
 use crate::jobs::worker::{JobError, JobFuture, JobHandler};
 use crate::storage::{ObjectStore, StorageError};
@@ -94,6 +95,10 @@ pub struct DeletionReport {
     pub audio_uploads_deleted: u64,
     /// Объекты аудио, удалённые из приватного хранилища.
     pub audio_objects_deleted: u64,
+    /// Строки `feedback` с ключом скриншота (их уносится `DELETE FROM users`).
+    pub feedback_screenshots_deleted: u64,
+    /// Скриншоты, удалённые из приватного хранилища.
+    pub feedback_screenshot_objects_deleted: u64,
     /// Записи очереди, в которых лежали данные пользователя.
     pub queue_rows_deleted: u64,
     /// Строки технического журнала по пользователю.
@@ -155,12 +160,12 @@ pub async fn enqueue_deletion(
     queue::enqueue(pool, DELETION_JOB_KIND, &payload, Utc::now()).await
 }
 
-/// Удалить все данные пользователя: строки в БД и объекты аудио.
+/// Удалить все данные пользователя: строки в БД и объекты аудио и скриншотов.
 ///
 /// Последовательность: ключи объектов → объекты в хранилище → записи очереди →
 /// журнал аудита → строка `users` (каскады снимают `tasks`,
-/// `calendar_connections` вместе с `calendar_events`, `pending_confirms` и
-/// `voice_uploads`).
+/// `calendar_connections` вместе с `calendar_events`, `pending_confirms`,
+/// `voice_uploads` и `feedback`).
 ///
 /// Записи очереди самого вида [`DELETION_JOB_KIND`] не удаляются: это
 /// технический след выполнения (в них нет расшифровки), его снимает ретеншн по
@@ -193,23 +198,35 @@ pub async fn delete_user_data(
             .await
             .map_err(db_error)?;
 
+    // Скриншоты заявок: ключи живут в `feedback`, но строки уносятся каскадом
+    // `DELETE FROM users` — ключи собираем до этого, иначе файлы сиротами
+    // останутся в бакете (ТЗ §5).
+    let screenshot_keys: Vec<String> = screenshot_keys_for_user(pool, user_id)
+        .await
+        .map_err(db_error)?;
+
     let mut report = DeletionReport {
         user_id: Some(user_id),
         audio_uploads_deleted: keys.len() as u64,
+        feedback_screenshots_deleted: screenshot_keys.len() as u64,
         ..DeletionReport::default()
     };
 
-    // Объекты — до строк: ключи живут в `voice_uploads`, и то, что не удалено
-    // сейчас, придётся удалять вслепую.
-    if !keys.is_empty() {
+    // Объекты — до строк: ключи живут в `voice_uploads` и `feedback`, и то,
+    // что не удалено сейчас, придётся удалять вслепую.
+    if !keys.is_empty() || !screenshot_keys.is_empty() {
         let Some(store) = store else {
             return Err(JobError::transient(
-                "хранилище объектов не сконфигурировано: аудио пользователя удалить нечем",
+                "хранилище объектов не сконфигурировано: объекты пользователя удалить нечем",
             ));
         };
-        for key in keys {
+        for key in &keys {
             store.delete(key).await.map_err(storage_error)?;
             report.audio_objects_deleted += 1;
+        }
+        for key in &screenshot_keys {
+            store.delete(key).await.map_err(storage_error)?;
+            report.feedback_screenshot_objects_deleted += 1;
         }
     }
 

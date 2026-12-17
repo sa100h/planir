@@ -226,6 +226,11 @@ impl IntoResponse for AppError {
         if let Self::Validation { fields } = &self {
             object["error"]["fields"] = json!(fields);
         }
+        if let Self::BadRequest(reason) = &self {
+            // ТЗ §2.3: 400/422 — текст ошибки из details (422 — File-поля
+            // скриншота, причины валидации тела).
+            object["error"]["details"] = json!(reason);
+        }
         if let Some(url) = self.consent_url() {
             object["error"]["consentUrl"] = json!(url);
         }
