@@ -28,10 +28,29 @@ class TestNode {
     this._text = null;
     this._value = null;
     this.parentNode = null;
+    this.style = {};
+    this.checked = false;
+    this.disabled = false;
   }
 
   get firstChild() {
     return this.childNodes[0] ?? null;
+  }
+
+  focus() {}
+
+  blur() {}
+
+  click() {
+    this.fire('click');
+  }
+
+  get innerHTML() {
+    return this.textContent;
+  }
+
+  set innerHTML(value) {
+    this.textContent = value;
   }
 
   get classList() {
