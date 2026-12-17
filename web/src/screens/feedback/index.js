@@ -9,6 +9,8 @@ import {
   SCREENS,
   ALLOWED_IMAGE_TYPES,
   MAX_SCREENSHOT_BYTES,
+  TITLE_MAX,
+  BODY_MAX,
   validateForm,
   buildContext,
   serializeContext,
@@ -54,7 +56,6 @@ export function createFeedbackScreen({
   currentRoute,
   getTheme,
   getViewport,
-  getPlatform,
   getTgVersion,
   recentActions,
   recentApiErrors,
@@ -117,10 +118,12 @@ export function createFeedbackScreen({
     const viewport = safeCall(getViewport) ?? (typeof window !== 'undefined'
       ? { w: window.innerWidth, h: window.innerHeight, dpr: window.devicePixelRatio || 1 }
       : { w: 0, h: 0, dpr: 1 });
-    const platform = safeCall(getPlatform) || detectPlatform();
+    // currentRoute — функция-провайдер (tma.js) или строка; берём значение.
+    const route = typeof currentRoute === 'function' ? currentRoute() : (currentRoute || screenId);
+    const platform = detectPlatform();
     return buildContext({
       screen: screenId,
-      route: currentRoute || screenId,
+      route,
       platform,
       tgVersion: safeCall(getTgVersion),
       theme,
@@ -160,10 +163,10 @@ export function createFeedbackScreen({
     const titleHint = findByRole(root, 'title-hint');
     const bodyHint = findByRole(root, 'body-hint');
     if (titleHint) {
-      titleHint.textContent = `${state.title.length}/${120}`;
+      titleHint.textContent = `${state.title.length}/${TITLE_MAX}`;
     }
     if (bodyHint) {
-      bodyHint.textContent = `${state.body.length}/${2000}`;
+      bodyHint.textContent = `${state.body.length}/${BODY_MAX}`;
     }
   }
 

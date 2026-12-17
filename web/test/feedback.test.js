@@ -150,11 +150,12 @@ const VALID = {
   importance: 'daily',
 };
 
-function mountOptions(client) {
+function mountOptions(client, screen = 'backlog') {
   return {
     client,
     mountNode: new TestNode('div'),
-    currentScreen: 'backlog',
+    getCurrentScreen: () => screen,
+    currentRoute: () => `#${screen}`,
   };
 }
 
@@ -451,4 +452,37 @@ test('createFeedbackScreen обрабатывает ошибку сервера 
   assert.equal(finalState.sent, false);
   assert.match(finalState.status, /проверьте поля|Слишком/);
   assert.equal(finalState.errors.title, 'Слишком коротко');
+});
+
+test('createFeedbackScreen префиллирует «Где» и контекст из getCurrentScreen', async () => {
+  let received = null;
+  const client = {
+    postFeedback: async (form) => {
+      received = form;
+      return { id: 'f-settings1234567890' };
+    },
+  };
+  const options = mountOptions(client, 'settings');
+  const screen = createFeedbackScreen(options);
+  screen.mount();
+
+  assert.equal(screen.getState().screen, 'settings');
+  const label = options.mountNode.descendants().find((n) => (n.textContent ?? '').includes('Настройки'));
+  assert.ok(label, 'форма показывает «Настройки» как текущий экран');
+
+  await options.mountNode.find((n) => n.attributes?.get('data-role') === 'title')
+    .trigger('input', { target: { value: 'Кнопка меню не открывается' } });
+  await options.mountNode.find((n) => n.attributes?.get('data-role') === 'body')
+    .trigger('input', { target: { value: 'При нажатии в меню ничего не происходит, ни картинка, ни переключение экрана.' } });
+  const kindBtn = options.mountNode.find((n) => n.attributes?.get('data-role') === 'set-kind' && n.attributes?.get('data-value') === 'bug');
+  await kindBtn.trigger('click');
+
+  await options.mountNode.find((n) => n.attributes?.get('data-role') === 'submit').trigger('click');
+
+  assert.equal(screen.getState().screen, 'settings');
+  assert.ok(received, 'postFeedback был вызван');
+  assert.equal(received.screen, 'settings');
+  const context = JSON.parse(received.context);
+  assert.equal(context.screen, 'settings');
+  assert.equal(context.route, '#settings');
 });

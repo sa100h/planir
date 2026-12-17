@@ -326,6 +326,17 @@ export async function bootstrapPage({ fetchImpl = undefined } = {}) {
       let currentTheme = savedTheme;
       applyTheme(currentTheme);
       let view = isValidView(savedView) ? savedView : 'list';
+      // Активный экран для автозаполнения «Где» и контекста §4 (B1): указывает
+      // на реально показанный экран, обновляется в show(); вид док-переключателя
+      // (list/matrix/gantt/cal) используется только внутри «Список».
+      let currentScreen = 'backlog';
+
+      function feedbackScreenId() {
+        if (currentScreen !== 'backlog') {
+          return currentScreen;
+        }
+        return screenIdFromView(view);
+      }
 
       // Буфер последних 5 действий (§4) — общий для экрана обратной связи
       // и оболочки; оболочка пишет переходы, сам экран — свои действия.
@@ -347,8 +358,8 @@ export async function bootstrapPage({ fetchImpl = undefined } = {}) {
         feedback: createFeedbackScreen({
           client,
           mountNode: body,
-          getCurrentScreen: () => screenIdFromView(view),
-          currentRoute: () => `#${screenIdFromView(view)}`,
+          getCurrentScreen: () => feedbackScreenId(),
+          currentRoute: () => `#${feedbackScreenId()}`,
           getTheme: () => currentTheme,
           getViewport: () => ({
             w: globalThis.innerWidth ?? 0,
@@ -433,6 +444,7 @@ export async function bootstrapPage({ fetchImpl = undefined } = {}) {
       async function show(id) {
         actionBuffer.push(`nav:${id}`);
         const active = screens[id] ?? screens.backlog;
+        currentScreen = screens[id] ? id : 'backlog';
         await active.mount();
       }
 
