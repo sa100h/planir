@@ -95,7 +95,7 @@ pub struct DeletionReport {
     pub audio_uploads_deleted: u64,
     /// Объекты аудио, удалённые из приватного хранилища.
     pub audio_objects_deleted: u64,
-    /// Строки `feedback` с ключом скриншота (их уносится `DELETE FROM users`).
+    /// Строки `feedback`, удалённые в транзакции удаления аккаунта.
     pub feedback_screenshots_deleted: u64,
     /// Скриншоты, удалённые из приватного хранилища.
     pub feedback_screenshot_objects_deleted: u64,
@@ -208,7 +208,6 @@ pub async fn delete_user_data(
     let mut report = DeletionReport {
         user_id: Some(user_id),
         audio_uploads_deleted: keys.len() as u64,
-        feedback_screenshots_deleted: screenshot_keys.len() as u64,
         ..DeletionReport::default()
     };
 
@@ -221,11 +220,11 @@ pub async fn delete_user_data(
             ));
         };
         for key in &keys {
-            store.delete(key).await.map_err(storage_error)?;
+            store.delete(key.clone()).await.map_err(storage_error)?;
             report.audio_objects_deleted += 1;
         }
         for key in &screenshot_keys {
-            store.delete(key).await.map_err(storage_error)?;
+            store.delete(key.clone()).await.map_err(storage_error)?;
             report.feedback_screenshot_objects_deleted += 1;
         }
     }
@@ -241,6 +240,18 @@ pub async fn delete_user_data(
         .map_err(db_error)?
         .rows_affected();
     report.audit_rows_deleted = audit_rows;
+
+    // Строки `feedback` удаляем явно, а не полагаемся на DB-каскад: ключи
+    // уже ушли в хранилище выше, а каскад может отсутствовать там, где
+    // схема отставала от миграции (локальный стенд). Кросс-проверка
+    // счётчиков смысла не теряет — строки всё равно удаляются.
+    let feedback_deleted = sqlx::query("DELETE FROM feedback WHERE user_id = $1")
+        .bind(user_id)
+        .execute(&mut *tx)
+        .await
+        .map_err(db_error)?
+        .rows_affected();
+    report.feedback_screenshots_deleted = feedback_deleted;
 
     let users_deleted = sqlx::query("DELETE FROM users WHERE id = $1")
         .bind(user_id)
@@ -477,6 +488,8 @@ mod tests {
             user_id: None,
             audio_uploads_deleted: 2,
             audio_objects_deleted: 2,
+            feedback_screenshots_deleted: 1,
+            feedback_screenshot_objects_deleted: 1,
             queue_rows_deleted: 1,
             audit_rows_deleted: 3,
             users_deleted: 1,
@@ -484,6 +497,8 @@ mod tests {
         let json = serde_json::to_value(&report).expect("отчёт сериализуется");
         assert_eq!(json["usersDeleted"], 1);
         assert_eq!(json["audioObjectsDeleted"], 2);
+        assert_eq!(json["feedbackScreenshotsDeleted"], 1);
+        assert_eq!(json["feedbackScreenshotObjectsDeleted"], 1);
         assert_eq!(json["auditRowsDeleted"], 3);
     }
 }
