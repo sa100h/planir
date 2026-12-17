@@ -179,6 +179,14 @@ pub fn classify(text: &str) -> Incoming<'_> {
     }
 }
 
+/// Группа fb-кнопок уведомления владельцу (§8).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FeedbackActionKind {
+    Take,
+    Reject,
+    Ask,
+}
+
 /// Диспетчер апдейтов: команды, ответы и инлайн-кнопки.
 pub struct Dispatcher {
     pool: PgPool,
