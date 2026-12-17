@@ -20,6 +20,9 @@
 //! | `cf:c:<uuid>` | подтверждение голосовой задачи (P4-T5) |
 //! | `cf:e:<uuid>` | правка полей голосовой задачи |
 //! | `cf:x:<uuid>` | отмена голосовой задачи |
+//! | `fb:take:<short8>` | «Взять» — triage (§8) |
+//! | `fb:reject:<short8>` | «Отклонить» — reject (§8) |
+//! | `fb:ask:<short8>` | «Уточнить» — admin_note + вопрос (§8) |
 //!
 //! Ограничение Telegram — 64 байта на `callback_data`; самое длинное значение
 //! (`tk:s:<uuid>:canceled` — 50 байт, `cf:c:<uuid>` — 41 байт) проверяется
@@ -41,6 +44,9 @@ pub const TASK_LIST: &str = "tk:l";
 
 /// Префикс кнопок подтверждения голосовой задачи (P4-T5).
 pub const CONFIRM_PREFIX: &str = "cf";
+
+/// Префикс кнопок уведомления владельцу о заявке (§8).
+pub const FEEDBACK_PREFIX: &str = "fb";
 
 /// Предел Telegram на длину `callback_data`.
 pub const MAX_CALLBACK_DATA: usize = 64;
@@ -70,6 +76,12 @@ pub enum CallbackAction {
     ConfirmEdit { pending_id: Uuid },
     /// Отменить голосовую задачу: задача не создаётся.
     ConfirmCancel { pending_id: Uuid },
+    /// Кнопка «Взять» уведомления владельцу (§8).
+    FeedbackTake { short_id: String },
+    /// Кнопка «Отклонить» уведомления владельцу (§8).
+    FeedbackReject { short_id: String },
+    /// Кнопка «Уточнить» уведомления владельцу (§8).
+    FeedbackAsk { short_id: String },
 }
 
 impl CallbackAction {
@@ -96,7 +108,19 @@ impl CallbackAction {
             Self::ConfirmCreate { pending_id } => format!("{CONFIRM_PREFIX}:c:{pending_id}"),
             Self::ConfirmEdit { pending_id } => format!("{CONFIRM_PREFIX}:e:{pending_id}"),
             Self::ConfirmCancel { pending_id } => format!("{CONFIRM_PREFIX}:x:{pending_id}"),
+            Self::FeedbackTake { short_id } => format!("{FEEDBACK_PREFIX}:take:{short_id}"),
+            Self::FeedbackReject { short_id } => format!("{FEEDBACK_PREFIX}:reject:{short_id}"),
+            Self::FeedbackAsk { short_id } => format!("{FEEDBACK_PREFIX}:ask:{short_id}"),
         }
+    }
+}
+
+/// Проверить короткое id заявки (§8): ровно 8 hex-символов.
+fn valid_short_id(short: &str) -> Option<String> {
+    if short.len() == 8 && short.chars().all(|ch| ch.is_ascii_hexdigit()) {
+        Some(short.to_owned())
+    } else {
+        None
     }
 }
 
@@ -142,6 +166,17 @@ pub fn parse(data: &str) -> Option<CallbackAction> {
         }),
         [CONFIRM_PREFIX, "x", id] => Some(CallbackAction::ConfirmCancel {
             pending_id: Uuid::parse_str(id).ok()?,
+        }),
+        // Кнопки уведомления владельцу (§8): 8 hex-символов — короткое id,
+        // право по БД проверяет вызывающая сторона, не разбор.
+        [FEEDBACK_PREFIX, "take", short] => valid_short_id(short).map(|short_id| {
+            CallbackAction::FeedbackTake { short_id }
+        }),
+        [FEEDBACK_PREFIX, "reject", short] => valid_short_id(short).map(|short_id| {
+            CallbackAction::FeedbackReject { short_id }
+        }),
+        [FEEDBACK_PREFIX, "ask", short] => valid_short_id(short).map(|short_id| {
+            CallbackAction::FeedbackAsk { short_id }
         }),
         _ => None,
     }
@@ -199,6 +234,15 @@ mod tests {
             CallbackAction::ConfirmCancel {
                 pending_id: sample_id(),
             },
+            CallbackAction::FeedbackTake {
+                short_id: "abcd1234".to_owned(),
+            },
+            CallbackAction::FeedbackReject {
+                short_id: "abcd1234".to_owned(),
+            },
+            CallbackAction::FeedbackAsk {
+                short_id: "abcd1234".to_owned(),
+            },
         ];
         for action in variants {
             let data = action.encode();
@@ -253,6 +297,14 @@ mod tests {
             "cf:z:6f1a1c9e-3b1e-4a5a-9c7d-2b0f4e6a8c11".to_owned(),
             format!("cf:c:{id}:лишнее"),
             format!("st:c:{id}"),
+            // Кнопки уведомления владельцу (§8): чужие/испорченные формы — отказ.
+            "fb:take:abc".to_owned(),
+            "fb:take:abcd12345".to_owned(),
+            "fb:take:xyz1234".to_owned(),
+            "fb:take:abcd12GH".to_owned(),
+            "fb:take:abcd1234:extra".to_owned(),
+            "fb:whatever:abcd1234".to_owned(),
+            "fb:take:\u{1F199}".to_owned(),
         ];
         for data in broken {
             assert_eq!(parse(&data), None, "«{data}» обязан быть отвергнут");
