@@ -121,6 +121,20 @@ async fn bearer_auth(parts: &mut Parts, state: &AppState) -> Result<AuthUser, Ap
     })
 }
 
+/// Решение: нужно ли обновить `last_seen_at` сейчас.
+///
+/// Обновляем редко (throttle 5 минут) — без отдельной tмpоrырариcовки.
+/// Без `last_seen_at` — обновляем (новое устройство).
+fn needs_last_seen_update(
+    last_seen_at: Option<chrono::DateTime<chrono::Utc>>,
+    now: chrono::DateTime<chrono::Utc>,
+) -> bool {
+    const THROTTLE_SECS: i64 = 5 * 60;
+    last_seen_at
+        .map(|ts| now - ts > chrono::Duration::seconds(THROTTLE_SECS))
+        .unwrap_or(true)
+}
+
 /// Путь Mini App (P1-T1): `x-telegram-init-data`.
 async fn initdata_auth(parts: &mut Parts, state: &AppState) -> Result<AuthUser, AppError> {
     let Some(token) = state.config().telegram_bot_token.as_ref() else {
@@ -160,11 +174,7 @@ async fn throttle_last_seen(
     device_id: uuid::Uuid,
     last_seen_at: Option<chrono::DateTime<chrono::Utc>>,
 ) {
-    const THROTTLE_SECS: i64 = 5 * 60;
-    let stale = last_seen_at
-        .map(|ts| chrono::Utc::now() - ts > chrono::Duration::seconds(THROTTLE_SECS))
-        .unwrap_or(true);
-    if !stale {
+    if !needs_last_seen_update(last_seen_at, chrono::Utc::now()) {
         return;
     }
     let result = sqlx::query("UPDATE pwa_devices SET last_seen_at = now() WHERE id = $1")
@@ -173,5 +183,30 @@ async fn throttle_last_seen(
         .await;
     if let Err(err) = result {
         tracing::warn!(reason = %err, "не удалось обновить last_seen_at");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::needs_last_seen_update;
+
+    #[test]
+    fn throttle_updates_only_after_five_minutes() {
+        let now = chrono::DateTime::parse_from_rfc3339("2026-12-17T12:00:00Z")
+            .unwrap()
+            .to_utc();
+        let fresh = chrono::DateTime::parse_from_rfc3339("2026-12-17T11:59:00Z")
+            .unwrap()
+            .to_utc();
+        let stale = chrono::DateTime::parse_from_rfc3339("2026-12-17T11:50:00Z")
+            .unwrap()
+            .to_utc();
+
+        // Свежие записи (< 5 минут) — не обновляем.
+        assert!(!needs_last_seen_update(Some(fresh), now));
+        // Старые (> 5 минут) — обновляем.
+        assert!(needs_last_seen_update(Some(stale), now));
+        // Нет last_seen_at (новое устройство) — обновляем.
+        assert!(needs_last_seen_update(None, now));
     }
 }

@@ -491,6 +491,14 @@ async fn bearer_device_older_than_180_days_is_rejected() {
 }
 
 #[tokio::test]
+async fn unknown_bearer_token_is_401() {
+    let Some(h) = Harness::new().await.unwrap() else { return };
+    let unknown_token = "AAAABBBBCCCC".to_owned(); // 12 байт — формат невалидный, но Bearer передаётся
+    let (status, _) = h.me(Some(&unknown_token)).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED, "неизвестный токен → 401");
+}
+
+#[tokio::test]
 async fn start_is_rate_limited_per_ip() {
     let Some(h) = Harness::new().await.unwrap() else {
         return;
