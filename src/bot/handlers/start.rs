@@ -223,7 +223,7 @@ impl Dispatcher {
              FROM pwa_login_requests WHERE id = $1",
         )
         .bind(request_id)
-        .fetch_optional(self.pool.clone())
+        .fetch_optional(&self.pool)
         .await?;
         Ok(row.map(|r| LoginRequestRow {
             code: r.get::<String, _>("code"),

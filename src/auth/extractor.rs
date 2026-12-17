@@ -139,7 +139,7 @@ async fn initdata_auth(parts: &mut Parts, state: &AppState) -> Result<AuthUser, 
         AppError::Unauthorized
     })?;
 
-    Ok(Self {
+    Ok(AuthUser {
         id: verified.user.id,
         user: verified.user.clone(),
         init_data: Some(verified),
