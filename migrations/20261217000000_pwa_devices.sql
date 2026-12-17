@@ -21,7 +21,9 @@ CREATE TABLE IF NOT EXISTS pwa_login_requests (
     approved_at  TIMESTAMPTZ,
     consumed_at  TIMESTAMPTZ
 );
-CREATE INDEX IF NOT EXISTS pwa_login_requests_pending_idx
+-- Уникальность кода среди pending-заявок — на уровне БД, а не только в коде:
+-- конкурентные POST /start не могут выдать один и тот же код дважды.
+CREATE UNIQUE INDEX IF NOT EXISTS pwa_login_requests_pending_code_idx
     ON pwa_login_requests (code) WHERE status = 'pending';
 
 CREATE TABLE IF NOT EXISTS pwa_devices (
