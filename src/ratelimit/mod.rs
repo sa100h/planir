@@ -52,12 +52,7 @@ pub enum Scope {
 
 impl Scope {
     /// Все области — для испытаний и документации.
-    pub const ALL: [Self; 4] = [
-        Self::Voice,
-        Self::Api,
-        Self::TasksWrite,
-        Self::Feedback,
-    ];
+    pub const ALL: [Self; 4] = [Self::Voice, Self::Api, Self::TasksWrite, Self::Feedback];
 
     /// Имя области в ключе и в логах.
     pub fn as_str(self) -> &'static str {

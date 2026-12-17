@@ -116,10 +116,13 @@ pub fn router(state: AppState) -> Router {
 
     // Заявки обратной связи (0.5.0-1): своё ограничение тела 6 МБ, как голосовой приём.
     let feedback = routes::feedback::router()
-        .layer(axum::extract::DefaultBodyLimit::max(FEEDBACK_BODY_LIMIT_BYTES))
+        .layer(axum::extract::DefaultBodyLimit::max(
+            FEEDBACK_BODY_LIMIT_BYTES,
+        ))
         .layer(RequestBodyLimitLayer::new(FEEDBACK_BODY_LIMIT_BYTES));
 
-    base.merge(voice).merge(feedback)
+    base.merge(voice)
+        .merge(feedback)
         .layer(axum::middleware::from_fn(
             middleware::request_id::request_id,
         ))
