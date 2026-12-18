@@ -27,11 +27,14 @@ test('buildSw: /api/v1/* НЕ перехватывается', () => {
   assert.match(sw, /return;/);
 });
 
-test('buildSw: skipWaiting + clients.claim + SKIP_WAITING-message', () => {
+test('buildSw: skipWaiting только по message SKIP_WAITING, не в install (ТЗ §4.2)', () => {
   const sw = buildSw({ version: 'v1', assets: FAKE_ASSETS });
-  assert.match(sw, /skipWaiting\(\)/);
+  const installMatch = sw.match(/addEventListener\('install'[\s\S]*?\n\}\);/);
+  assert.ok(installMatch, 'install-обработчик не найден');
+  assert.ok(!/skipWaiting/.test(installMatch[0]), 'install-обработчик не должен вызывать skipWaiting');
   assert.match(sw, /clients\.claim\(\)/);
   assert.match(sw, /event\.data\.type === 'SKIP_WAITING'/);
+  assert.match(sw, /self\.skipWaiting\(\)/); // в message-обработчике
 });
 
 test('buildSw: precache содержит ассеты сборки', () => {

@@ -26,7 +26,7 @@ test('оба пути отсутствуют — null (сигнал «нужен
   assert.equal(pickAuthHeader({}), null);
 });
 
-test('initData передаётся как есть (без обрезки), token — trim', () => {
+test('initData и token — оба trim', () => {
   const auth = pickAuthHeader({ initData: '  init-data  ', deviceToken: '  token  ' });
   assert.equal(auth.name, INIT_DATA_HEADER);
   assert.equal(auth.value, 'init-data');

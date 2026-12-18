@@ -66,7 +66,6 @@ self.addEventListener('install', (event) => {
   event.waitUntil(
     caches.open(SHELL_CACHE)
       .then((cache) => cache.addAll(__ASSETS__))
-      .then(() => self.skipWaiting())
   );
 });
 
