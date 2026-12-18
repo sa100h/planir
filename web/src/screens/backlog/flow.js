@@ -26,9 +26,9 @@ export async function loadPage(ctx, { reset }) {
   const { client, state, render, data } = ctx;
   state.loading = true;
   state.error = null;
-  state.offline = false;
   if (reset) {
     state.cursor = null;
+    state.offline = false; // свежий список — красный флаг «офлайн» снимается
   }
   render();
   try {
