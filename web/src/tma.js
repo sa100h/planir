@@ -41,6 +41,32 @@ import { errorBlock } from './components/states.js';
 /** Имя параметра строки запроса для локального `initData` (только dev). */
 export const DEV_INIT_DATA_PARAM = 'initData';
 
+/**
+ * Ключ localStorage, где устройство хранит Bearer-токен PWA (§6.1 ТЗ, 0.6.0-5).
+ * Пока хранитель токена не реализован, функция всё равно умеет его читать —
+ * это нужно для выборки заголовка в api.js (§4.3).
+ */
+export const DEVICE_TOKEN_KEY = 'planir.device_token';
+
+/** Прочитать Bearer-токен устройства из localStorage (или `null`). */
+export function getDeviceToken() {
+  try {
+    const token = globalThis.localStorage?.getItem(DEVICE_TOKEN_KEY);
+    return token || null;
+  } catch {
+    return null;
+  }
+}
+
+/** Прочитать сохранённую тему (или `null`, если пользователь ничего не выбрал). */
+function loadSavedTheme() {
+  try {
+    return globalThis.localStorage?.getItem('plannir.theme') ?? null;
+  } catch {
+    return null;
+  }
+}
+
 /** Идёт ли сборка в режиме разработки (в Node/SSR — false). */
 const IS_DEV = import.meta.env?.DEV === true;
 
@@ -100,7 +126,8 @@ export function devInitDataFromLocation() {
  * @param {object} [options]
  * @param {string|null} [options.devInitData] подставить это `initData` вне
  *   Telegram (локальная отладка). В прод-сборке аргумент не действует.
- * @returns {Promise<{cleanup: Function, inTelegram: boolean, hasInitData: boolean}>}
+ * @returns {Promise<{cleanup: Function, inTelegram: boolean, hasInitData: boolean, mode: 'telegram'|'standalone', deviceToken: string|null}>}
+ *   `mode` — 'telegram' внутри Telegram, 'standalone' вне его (PWA, §4.3).
  */
 export async function initTelegram({ devInitData = null } = {}) {
   // Локальная отладка: `devInitData` (или `?initData=`) отдаётся напрямую через
@@ -130,7 +157,18 @@ export async function initTelegram({ devInitData = null } = {}) {
     viewport.expand();
   }
 
-  return { cleanup, inTelegram: inTelegram(), hasInitData: getInitData() !== null };
+  // Standalone (PWA, §4.3): нет Telegram.WebApp — SDK не нужен, не бросаем.
+  // `themeParams` не читаем (тема — из prefers-color-scheme / localStorage,
+  // см. bootstrapPage), `viewport.expand/ready` — no-op, `HapticFeedback` —
+  // no-op (в коде приложения не вызывается).
+  const telegram = inTelegram();
+  return {
+    cleanup,
+    inTelegram: telegram,
+    hasInitData: getInitData() !== null,
+    mode: telegram ? 'telegram' : 'standalone',
+    deviceToken: getDeviceToken(),
+  };
 }
 
 /**
@@ -173,6 +211,7 @@ export function createClient(options = {}) {
   return createApiClient({
     baseUrl: options.baseUrl ?? DEFAULT_BASE_URL,
     getInitData,
+    getDeviceToken,
     // Просроченный `initData` лечится только новым запуском: перезагружаем Mini App.
     onUnauthorized: () => {
       globalThis.location?.reload();
@@ -192,6 +231,81 @@ export function theme() {
   } catch {
     return null;
   }
+}
+
+// ── Service worker (PWA, §4.2) ──────────────────────────────────────────────
+//
+// Регистрация — в точке входа (tma.js). В dev-сборке не регистрируем, чтобы
+// не ломать HMR; ошибки регистрации — только console.warn (приложение не
+// падает). При доступном обновлении показываем баннер «Доступно обновление —
+// перезагрузить»; клик по кнопке вызывает SKIP_WAITING, новый SW активируется,
+// загоняет `controllerchange`, и страница перезагружается.
+
+const UPDATE_BANNER_TEXT = 'Доступно обновление — перезагрузить';
+
+function showUpdateBanner() {
+  if (typeof document === 'undefined') return;
+  if (document.querySelector?.('.pwa-update')) return;
+  const btn = el('button', {
+    className: 'pwa-update-btn',
+    attrs: { type: 'button' },
+    text: 'Перезагрузить',
+  });
+  const banner = el('div', {
+    className: 'pwa-update',
+    attrs: { role: 'status', 'aria-live': 'polite' },
+    children: [el('span', { className: 'pwa-update-text', text: UPDATE_BANNER_TEXT }), btn],
+  });
+  btn.addEventListener('click', () => {
+    const reg = navigator.serviceWorker?.getRegistration?.() ?? null;
+    reg?.waiting?.postMessage?.({ type: 'SKIP_WAITING' });
+    // Подстраховка: если wait не пришло, убежим прямо — старый SW уже
+    // controlает страницу, новый controllerchange сам перезагрузит.
+  });
+  document.body.append(banner);
+}
+
+/**
+ * Зарегистрировать service worker (только в прод-сборке) и подписать баннер
+ * обновления. Нет в Node/SSR и без регистрации SW — no-op.
+ */
+export function registerServiceWorker() {
+  if (typeof navigator === 'undefined' || !('serviceWorker' in navigator)) return null;
+  if (IS_DEV === true) return null;
+  try {
+    navigator.serviceWorker
+      .register('/sw.js')
+      .then((registration) => {
+        // Уже существует ожидающий SW (новый релиз пришёл раньше этой загрузки).
+        if (registration?.waiting) showUpdateBanner();
+        registration?.addEventListener?.('updatefound', () => {
+          const worker = registration.installing;
+          if (!worker) return;
+          worker.addEventListener('statechange', () => {
+            if (worker.state === 'installed' && navigator.serviceWorker.controller) {
+              // Новый SW установлен, старый ещё держит страницу — предложить обновление.
+              showUpdateBanner();
+            }
+          });
+        });
+      })
+      .catch((error) => {
+        if (typeof console !== 'undefined') {
+          console.warn('[pwa] service worker registration failed:', error?.message ?? error);
+        }
+      });
+  } catch (error) {
+    if (typeof console !== 'undefined') {
+      console.warn('[pwa] service worker registration failed:', error?.message ?? error);
+    }
+  }
+  // Новый SW активировался → перезагрузить страницу, чтобы подхватить его.
+  if (typeof window !== 'undefined') {
+    window.addEventListener('controllerchange', () => {
+      if (typeof window.location?.reload === 'function') window.location.reload();
+    });
+  }
+  return null;
 }
 
 // ── Запуск страницы ────────────────────────────────────────────────────────
@@ -287,10 +401,12 @@ export async function bootstrapPage({ fetchImpl = undefined } = {}) {
   };
 
   const state = await initTelegram();
+  registerServiceWorker();
   const user = displayUser();
   // Диагностический объект: доступен из консоли и автотестов как `plannir.diag`.
   const diag = {
     inTelegram: state.inTelegram,
+    mode: state.mode,
     hasInitData: state.hasInitData,
     user: user ? { username: user.username, firstName: user.firstName, lastName: user.lastName } : null,
     consentAt: null,
@@ -298,9 +414,23 @@ export async function bootstrapPage({ fetchImpl = undefined } = {}) {
   globalThis.plannir = { diag };
   debugStatus(diag);
 
-  if (!state.hasInitData) {
-    // Без initData приложение не может работать (Telegram не прислал параметры
-    // запуска): показываем штатный экран состояния, а не строку статуса.
+  // Standalone (PWA, §4.3): нет initData и нет device-токена → экран входа.
+  // Полный экран входа с кодом из бота — в 0.6.0-5; здесь — честный сигнал.
+  if (state.mode === 'standalone' && !state.hasInitData && !state.deviceToken) {
+    showScreenError(
+      {
+        code: 'sign_in_required',
+        message: 'Войдите в приложение: откройте его через бота в Telegram (код из сообщения бота).',
+        userMessage: 'Войдите в приложение: откройте его через бота в Telegram.',
+      },
+      'Нужен вход',
+    );
+    return;
+  }
+
+  if (!state.hasInitData && state.mode === 'telegram') {
+    // Без initData в Telegram приложение не может работать: штатный экран
+    // состояния, а не строка статуса.
     showScreenError(
       {
         code: 'no_init_data',
@@ -323,8 +453,10 @@ export async function bootstrapPage({ fetchImpl = undefined } = {}) {
     // политику, и экран покажет это человеку (см. `components/states.js`).
 
     if (app) {
-      const { theme: savedTheme, view: savedView } = loadPrefs();
-      let currentTheme = savedTheme;
+      const { view: savedView } = loadPrefs();
+      const savedTheme = loadSavedTheme();
+      const prefersDark = globalThis.matchMedia?.('(prefers-color-scheme: dark)')?.matches;
+      const currentTheme = savedTheme ?? (state.mode === 'standalone' ? (prefersDark === false ? 'light' : 'dark') : 'dark');
       applyTheme(currentTheme);
       let view = isValidView(savedView) ? savedView : 'list';
 
@@ -435,6 +567,15 @@ export async function bootstrapPage({ fetchImpl = undefined } = {}) {
 
       const shell = el('div', { className: 'shell', children: [body, dock.root] });
       mount(app, shell);
+
+      // Standalone (PWA, §4.3): системный «Назад»/popstate — в «Список задач».
+      // В Telegram — существующее поведение, не перехватываем.
+      if (state.mode === 'standalone' && typeof window !== 'undefined' && typeof window.history?.pushState === 'function') {
+        window.history.pushState({ plannir: 'standalone' }, '', window.location?.href ?? '/');
+        window.addEventListener('popstate', () => {
+          show('backlog').catch(() => {});
+        });
+      }
 
       async function show(id) {
         actionBuffer.push(`nav:${id}`);

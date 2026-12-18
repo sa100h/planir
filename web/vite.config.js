@@ -25,6 +25,35 @@
 //    уходит на сторонний домен.
 
 import { defineConfig } from 'vite';
+import { writeFileSync } from 'node:fs';
+import path from 'node:path';
+import { buildSw, collectPrecacheAssets, buildVersionFromAssets } from './scripts/build-sw.mjs';
+
+/**
+ * Плагин PWA-оболочки (0.6.0-2): после сборки генерирует dist/sw.js.
+ *
+ * Precache-список (обложка + все ассеты сборки) собирается здесь, на этапе
+ * сборки; версия-хеш входит в имя кэша, поэтому публикация новой версии
+ * инвалидирует старый кэш. Сама схема sw.js — в scripts/build-sw.mjs.
+ */
+function pwaPlugin() {
+  let outDir = 'dist';
+  return {
+    name: 'planir-pwa-shell',
+    apply: 'build',
+    configResolved(config) {
+      outDir = typeof config.build?.outDir === 'string' ? config.build.outDir : 'dist';
+    },
+    closeBundle() {
+      const dist = path.resolve(outDir);
+      const assets = collectPrecacheAssets(dist);
+      const version = buildVersionFromAssets(assets, dist);
+      const out = path.join(dist, 'sw.js');
+      writeFileSync(out, buildSw({ version, assets }));
+      console.log(`[pwa] sw.js: ${assets.length} ассетов, версия ${version}`);
+    },
+  };
+}
 
 /** Адрес dev-API: сервер «Планир» слушает loopback на 8080 (`PORT` в `.env`). */
 const DEV_API = process.env.PLANNIR_DEV_API ?? 'http://127.0.0.1:8080';
@@ -70,6 +99,7 @@ const shared = {
 };
 
 export default defineConfig({
+  plugins: [pwaPlugin()],
   base: './',
   server: {
     // Только loopback: dev-сервер не должен светиться в локальную сеть.
