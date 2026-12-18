@@ -245,7 +245,8 @@ test('запуск без Telegram SDK: экран входа (standalone), а �
     assert.equal(app.querySelector('#app-status'), null, 'в разметке нет #app-status');
 
     const rendered = app.textContent;
-    assert.match(rendered, /Вход в «Планир»/, 'без initData и токена в standalone показывается экран входа');
+    assert.match(rendered, /Планир/, 'без initData и токена в standalone показывается экран входа');
+    assert.match(rendered, /Вход по коду из Telegram/, 'подзаголовок экрана входа');
     assert.match(rendered, /482 913/, 'код в формате «482 913»');
     assert.match(rendered, /Открыть бота в Telegram/);
     assert.equal(rendered.includes('профиль получен'), false, 'строки статуса нет');
