@@ -32,6 +32,11 @@ import { createMenuSheet } from './components/menu-sheet.js';
 import { attachAddGesture } from './components/add-gesture.js';
 import { createBacklogScreen, VIEW_IDS } from './screens/backlog/index.js';
 import { createCreateScreen } from './screens/create/index.js';
+import { createOutbox } from './offline/outbox.js';
+import { createSyncRunner } from './offline/sync.js';
+import { createSyncBadge } from './components/sync-badge.js';
+import { conflictAction } from './components/conflict.js';
+import { networkGuard, NETWORK_GUARD_SCREENS } from './components/network-guard.js';
 import { createVoiceScreen } from './screens/voice/index.js';
 import { createCalendarScreen } from './screens/calendar/index.js';
 import { createSettingsScreen } from './screens/settings/index.js';
@@ -484,6 +489,14 @@ export async function bootstrapPage({ fetchImpl = undefined } = {}) {
   // работают как раньше.
   const offlineStore = createOfflineStore();
   const dataLayer = createDataLayer({ api: client, store: offlineStore });
+
+  // Оффлайн-очередь действий (ТЗ §5.4): постановка операций create/update/status/
+  // delete при обрыве связи. Раннер создаётся и стартует в initApp вместе с бейджем.
+  let syncRunner = null;
+  const outbox = createOutbox({
+    store: offlineStore,
+    onChange: () => { void syncRunner?.process(); },
+  });
   try {
     const profile = await client.post('/auth/whoami');
     diag.consentAt = profile?.consentAt ?? null;
@@ -508,11 +521,12 @@ export async function bootstrapPage({ fetchImpl = undefined } = {}) {
           client,
           data: dataLayer,
           container: body,
+          outbox,
           view: isValidView(savedView) ? savedView : 'list',
         }),
         // После создания задачи показываем список: он и есть ответ на «что
         // получилось» (и обновление тянет свежие данные).
-        create: createCreateScreen({ client, container: body, onCreated: () => show('backlog') }),
+        create: createCreateScreen({ client, container: body, outbox, onCreated: () => show('backlog') }),
         voice: createVoiceScreen({ client, container: body, onApproved: () => show('backlog') }),
         calendar: createCalendarScreen({ client, data: dataLayer, container: body }),
         settings: createSettingsScreen({ client, data: dataLayer, container: body, onFeedback: () => show('feedback') }),
@@ -604,7 +618,45 @@ export async function bootstrapPage({ fetchImpl = undefined } = {}) {
         });
       }
 
-      const shell = el('div', { className: 'shell', children: [body, dock.root] });
+      // ── Оффлайн-бейдж и FIFO-синхронизация (ТЗ §5.4–5.5) ───────────────
+      const syncBadge = createSyncBadge();
+      syncRunner = createSyncRunner({
+        store: offlineStore,
+        api: client,
+        onBadge: (state) => syncBadge.set(state),
+        onConflict: async (conflict) => {
+          const choice = await conflictAction({
+            title: 'Задача изменилась на сервере',
+            text: `Локальное изменение не применено — сервер уже отдал «${conflict.title}». Как поступить?`,
+            serverUpdatedAt: conflict.serverUpdatedAt,
+          });
+          return choice; // 'keep-mine' | 'accept-server' | 'cancel'
+        },
+        onTaskSynced: async () => {
+          // Свежая копия из кэша — перечитать список, показывая новые данные.
+          try {
+            await screens.backlog?.reload();
+          } catch {
+            // перезагрузка списка — best effort
+          }
+        },
+      });
+      syncRunner.start({ poll: true });
+      void syncRunner.process();
+
+      // «Нужна сеть»: экраны, требующие сети, показывают заглушку, а не экран
+      // (ТЗ §5.4). При возврате сети — вернуться к нему.
+      let currentScreenId = null;
+      const onlineListener = () => {
+        if (currentScreenId && NETWORK_GUARD_SCREENS.has(currentScreenId)) {
+          show(currentScreenId).catch(() => {});
+        }
+      };
+      if (typeof globalThis.addEventListener === 'function') {
+        globalThis.addEventListener('online', onlineListener);
+      }
+
+      const shell = el('div', { className: 'shell', children: [syncBadge.root, body, dock.root] });
       mount(app, shell);
 
       // Standalone (PWA, §4.3): системный «Назад»/popstate — в «Список задач».
@@ -617,8 +669,16 @@ export async function bootstrapPage({ fetchImpl = undefined } = {}) {
       }
 
       async function show(id) {
+        currentScreenId = id;
         actionBuffer.push(`nav:${id}`);
         const active = screens[id] ?? screens.backlog;
+        if (NETWORK_GUARD_SCREENS.has(id) && typeof navigator !== 'undefined' && navigator.onLine === false) {
+          // Экраны, требующие сети (голос, вложения, обратная связь, календарь,
+          // профиль): «Нужна сеть» вместо экрана (ТЗ §5.4).
+          const guard = networkGuard({ onRetry: () => show(id) });
+          body.replaceChildren(guard.root);
+          return;
+        }
         await active.mount();
       }
 
