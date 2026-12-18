@@ -175,6 +175,10 @@ function installFakeEnv() {
     setItem(key, value) { this._data.set(key, String(value)); },
     removeItem(key) { this._data.delete(key); },
   };
+  // Экран входа планирует цикл опроса setTimeout'ом — в тесте он неуместен
+  // (постоянный цикл таймеров), поэтому нейтрализуем его.
+  globalThis.setTimeout = () => 0;
+  globalThis.clearTimeout = () => {};
 }
 
 // --- Сами испытания ──────────────────────────────────────────────────────────
@@ -232,11 +236,9 @@ test('запуск без Telegram SDK: экран входа (standalone), а �
       text: async () => JSON.stringify(body),
     };
   };
-  const originalSetTimeout = globalThis.setTimeout;
-  globalThis.setTimeout = () => 0;
-  try {
-    await bootstrapPage();
-    await new Promise((resolve) => originalSetTimeout(resolve, 30));
+  // bootstrapPage + дожидаемся одного прохода промиса старта входа.
+  await bootstrapPage();
+  await new Promise((resolve) => new Promise((r) => setImmediate(() => resolve())));
 
     const app = globalThis.document.querySelector('#app');
     assert.ok(app, 'каркас остался с узлом #app');
@@ -250,17 +252,14 @@ test('запуск без Telegram SDK: экран входа (standalone), а �
 
   const diag = globalThis.plannir?.diag;
   assert.ok(diag, 'plannir.diag должен существовать после запуска');
-    for (const field of ['inTelegram', 'mode', 'hasInitData', 'user', 'consentAt']) {
-      assert.ok(field in diag, `plannir.diag должен содержать поле ${field}`);
-    }
-    assert.equal(diag.inTelegram, false);
-    assert.equal(diag.mode, 'standalone');
-    assert.equal(diag.hasInitData, false);
-    assert.equal(diag.user, null);
-    assert.equal(diag.consentAt, null);
-  } finally {
-    globalThis.setTimeout = originalSetTimeout;
+  for (const field of ['inTelegram', 'mode', 'hasInitData', 'user', 'consentAt']) {
+    assert.ok(field in diag, `plannir.diag должен содержать поле ${field}`);
   }
+  assert.equal(diag.inTelegram, false);
+  assert.equal(diag.mode, 'standalone');
+  assert.equal(diag.hasInitData, false);
+  assert.equal(diag.user, null);
+  assert.equal(diag.consentAt, null);
 });
 
 test('запуск без initData: plannir.diag живёт после завершения bootstrapPage', async () => {
