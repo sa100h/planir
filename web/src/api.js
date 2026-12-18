@@ -75,8 +75,9 @@ export class ApiError extends Error {
    * @param {Record<string, string>|null} [init.fields] причины отказа по полям (422).
    * @param {string|null} [init.consentUrl] ссылка на политику (403).
    * @param {number|null} [init.retryAfter] секунды до повтора (429).
+   * @param {object|null} [init.task] задача из ответа 409 (ТЗ §5.3, §5.4).
    */
-  constructor({ status, code, message, fields = null, consentUrl = null, retryAfter = null }) {
+  constructor({ status, code, message, fields = null, consentUrl = null, retryAfter = null, task = null }) {
     super(message);
     this.name = 'ApiError';
     this.status = status;
@@ -84,6 +85,7 @@ export class ApiError extends Error {
     this.fields = fields;
     this.consentUrl = consentUrl;
     this.retryAfter = retryAfter;
+    this.task = task;
   }
 
   /** Нужна повторная авторизация (нет или протух `initData`). */
@@ -154,6 +156,7 @@ async function readError(response) {
     fields: error.fields && typeof error.fields === 'object' ? error.fields : null,
     consentUrl: typeof error.consentUrl === 'string' ? error.consentUrl : null,
     retryAfter: parseRetryAfter(response.headers.get('retry-after')),
+    task: error.task && typeof error.task === 'object' ? error.task : null,
   };
 }
 
