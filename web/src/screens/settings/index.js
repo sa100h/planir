@@ -169,23 +169,6 @@ export function createSettingsScreen({
     }
   }
 
-  function formatDeviceTime(iso) {
-    if (!iso) {
-      return '';
-    }
-    const date = new Date(iso);
-    if (Number.isNaN(date.getTime())) {
-      return '';
-    }
-    return new Intl.DateTimeFormat('ru-RU', {
-      day: 'numeric',
-      month: 'short',
-      hour: '2-digit',
-      minute: '2-digit',
-      hour12: false,
-    }).format(date);
-  }
-
   async function loadDevices() {
     if (!standalone) {
       state.devices = [];
