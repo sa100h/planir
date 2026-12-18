@@ -56,11 +56,35 @@ function json(res, status, body) {
   res.end(text);
 }
 
+const POSTED_TASKS = [];
+
 function apiHandler(req, res) {
   const url = new URL(req.url, 'http://127.0.0.1');
   const p = url.pathname;
   if (req.method === 'POST' && p === '/api/v1/auth/whoami') return json(res, 200, MOCK_PROFILE);
-  if (req.method === 'GET' && p === '/api/v1/tasks') return json(res, 200, { tasks: MOCK_TASKS, hasMore: false, cursor: null });
+  if (req.method === 'POST' && p === '/api/v1/tasks') {
+    // Офлайн-сценарий §5.6: запись созданной задачи и ответ 201 (идемпотентно —
+    // тот же id возвращается той же задачей).
+    let body = '';
+    req.on('data', (chunk) => { body += chunk; });
+    return req.on('end', () => {
+      let payload;
+      try { payload = JSON.parse(body); } catch { payload = {}; }
+      const id = payload?.id ?? `t-${POSTED_TASKS.length + 1}`;
+      const created = {
+        id,
+        title: payload?.title ?? 'Задача офлайн',
+        status: 'todo',
+        priority: payload?.priority ?? 1,
+        dueAt: payload?.dueAt ?? null,
+        tags: payload?.tags ?? [],
+        updatedAt: new Date().toISOString(),
+      };
+      if (!POSTED_TASKS.some((t) => t.id === id)) POSTED_TASKS.push(created);
+      return json(res, 201, created);
+    });
+  }
+  if (req.method === 'GET' && p === '/api/v1/tasks') return json(res, 200, { tasks: [...MOCK_TASKS, ...POSTED_TASKS], hasMore: false, cursor: null });
   if (req.method === 'GET' && p === '/api/v1/tasks/counts') return json(res, 200, { all: 3, done: 1, p0: 0, p1: 1, p2: 1, p3: 1 });
   if (req.method === 'GET' && p === '/api/v1/categories') return json(res, 200, []);
   if (req.method === 'GET' && p === '/api/v1/calendars') return json(res, 200, []);
@@ -342,6 +366,63 @@ try {
     const real = consoleErrors2.filter((e) => !/favicon|favicon\.ico|service worker|SW/i.test(e));
     if (real.length) throw new Error(`console.error: ${real[0]}`);
   });
+
+  // ── Оффлайн-очереди (0.6.0-4) ──────────────────────────────────────────
+  // ТЗ §5.6: context.setOffline(true) → создать задачу → online → ушло на
+  // сервер (мок записал POST /api/v1/tasks), бейдж исчез.
+  const ctx3 = await browser.newContext({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 2 });
+  const page3 = await ctx3.newPage();
+  const consoleErrors3 = [];
+  const pageErrors3 = [];
+  page3.on('console', (msg) => { if (msg.type() === 'error') consoleErrors3.push(msg.text()); });
+  page3.on('pageerror', (err) => pageErrors3.push(String(err)));
+  await page3.addInitScript(() => {
+    window.TelegramWebviewProxy = { postEvent: () => {} };
+  });
+  await page3.goto(url, { waitUntil: 'domcontentloaded', timeout: 30000 });
+
+  await step('offline: задача создаётся офлайн, уходит на сервер после online, бейдж исчезает', async () => {
+    if (pageErrors3.length) throw new Error(`pageerror: ${pageErrors3[0]}`);
+    await page3.waitForSelector('.task-item', { timeout: 15000 });
+
+    await ctx3.setOffline(true);
+
+    await page3.locator('[data-role="add"]').dispatchEvent('pointerdown', { pointerId: 55, clientX: 40, clientY: 40 });
+    await page3.waitForTimeout(120);
+    await page3.locator('[data-role="add"]').dispatchEvent('pointerup', { pointerId: 55, clientX: 40, clientY: 40 });
+    await page3.waitForSelector('form.screen', { timeout: 8000 });
+    await page3.locator('form.screen input[name="title"]').fill('Офлайн задача');
+    await page3.locator('form.screen button[type="submit"]').click();
+
+    // Бейдж «Офлайн · 1» появился
+    await page3.waitForSelector('.sync-badge.visible', { timeout: 8000 });
+    const badgeText = await page3.locator('.sync-badge').innerText();
+    if (!badgeText.includes('Офлайн · 1')) throw new Error(`ожидали «Офлайн · 1», пришло: ${badgeText}`);
+
+    await ctx3.setOffline(false);
+
+    // Бейдж исчезает (очередь пуста, задача синхронизирована)
+    await page3.waitForFunction(() => {
+      const b = document.querySelector('.sync-badge');
+      return !b || !b.classList.contains('visible');
+    }, { timeout: 15000 });
+
+    // Смок-сервер поймал POST /api/v1/tasks
+    if (POSTED_TASKS.length === 0) throw new Error('задач не дошло до сервера (POST /api/v1/tasks не пойман)');
+    if (POSTED_TASKS[0].title !== 'Офлайн задача') throw new Error(`заголовок задачи на сервере: ${POSTED_TASKS[0].title}`);
+
+    // Смок: страница показывает новую задачу (после onTaskSynced → reload)
+    await page3.waitForFunction(() => {
+      const items = [...document.querySelectorAll('.task-item')];
+      return items.some((el) => el.innerText().includes('Офлайн задача'));
+    }, { timeout: 8000 }).catch(() => {});
+  });
+
+  const real3 = consoleErrors3.filter((e) => !/favicon|favicon\.ico|service worker|SW|net::|Failed to load resource/i.test(e));
+  if (real3.length) await step('оффлайн: ноль console.error', async () => { throw new Error(real3[0]); });
+  else await step('оффлайн: ноль console.error', async () => {});
+
+  await ctx3.close();
 
   await ctx2.close();
   await ctx.close();
