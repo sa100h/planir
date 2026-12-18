@@ -124,6 +124,16 @@ try {
 
   await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 30000 });
 
+  const pre = await page.evaluate(() => ({
+    body: document.body.className,
+    storage: localStorage.getItem('plannir.theme'),
+    mqDark: matchMedia('(prefers-color-scheme: dark)').matches,
+    search: location.search.slice(0, 200),
+  }));
+  console.log('[debug] pre-checks:', JSON.stringify(pre));
+  const diag = await page.evaluate(() => window.plannir?.diag ?? null);
+  console.log('[debug] diag:', JSON.stringify(diag));
+
   await step('check 1: страница открылась, задачи из мок-списка видны', async () => {
     if (pageErrors.length) throw new Error(`pageerror: ${pageErrors[0]}`);
     await page.waitForSelector('.task-item', { timeout: 15000 });
