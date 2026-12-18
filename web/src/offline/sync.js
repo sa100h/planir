@@ -138,7 +138,6 @@ export function createSyncRunner({
       void process();
     }, final);
     pendingTimers.add(id);
-    lastAttemptAt.set(seq, now() + final);
   }
 
   /** Выполнить одну операцию — бросает ApiError/ошибку сети. */
@@ -205,7 +204,7 @@ export function createSyncRunner({
           payload: op.payload ?? null,
           localTask: await loadTask(op.taskId),
           serverTask: error?.task ?? null,
-          serverUpdatedAt: error?.task?.updated_at ?? null,
+          serverUpdatedAt: error?.task?.updatedAt ?? null,
           title: error?.task?.title ?? op.payload?.title ?? op.taskId ?? 'Задача',
         });
         return true;
