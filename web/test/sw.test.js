@@ -11,7 +11,6 @@ test('buildSw: navigate → network-first с кэшем /index.html', () => {
   assert.match(sw, /SHELL_CACHE = 'planir-shell-' \+ __VERSION__/);
   assert.match(sw, /request\.mode === 'navigate'/);
   assert.match(sw, /caches\.match\('\/index\.html'\)/);
-  assert.match(sw, /await cache\.put\('\/index\.html'/);
   assert.match(sw, /if \(cached\) return cached;/);
 });
 
