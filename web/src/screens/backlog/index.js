@@ -166,7 +166,7 @@ function focusSearchInput(container) {
  * @param {string} [options.view] начальная раскладка: 'list' (дефолт) или 'matrix'.
  * @returns {{mount: () => Promise<void>, reload: () => Promise<void>}}
  */
-export function createBacklogScreen({ client, container, view = 'list', now = () => new Date(), data = null } = {}) {
+export function createBacklogScreen({ client, container, view = 'list', now = () => new Date(), data = null, outbox = null } = {}) {
   const state = initialState();
   // Офлайн-слой данных: read-through кэш над API (ТЗ §5.3). Если не передан —
   // деградированный (без IndexedDB) слой над тем же клиентом.
@@ -184,6 +184,7 @@ export function createBacklogScreen({ client, container, view = 'list', now = ()
     client,
     data: dataLayer,
     state,
+    outbox,
     render: () => render(),
   };
 
