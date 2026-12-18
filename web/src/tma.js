@@ -130,13 +130,14 @@ export function devInitDataFromLocation() {
  *   `mode` — 'telegram' внутри Telegram, 'standalone' вне его (PWA, §4.3).
  */
 export async function initTelegram({ devInitData = null } = {}) {
-  // Standalone (PWA, §4.3): вне Telegram SDK не вызывается вообще. Все обращения
-  // к SDK (`init()`, `viewport`, `miniApp`) рушатся на `window is not defined`
-  // вне браузера или вне сессии Telegram — рапорт об этом сам покажет
-  // «Нужен вход», а не белый экран.
-  if (typeof window === 'undefined' || typeof window.Telegram?.WebApp === 'undefined') {
-    // Локальный dev-режим (?initData=) живёт в браузере — `window` есть, по этой
-    // ветке не пройдём.
+  // Standalone (PWA, §4.3): вне браузера SDK не вызывается — обращения к `window`
+  // от SDK бросают `window is not defined`, а запуск при этом должен просто
+  // показать экран состояния, а не упасть. В браузере (Telegram-сессия или нет)
+  // SDK вызываем всегда: вызовы `init()`/`viewport`/`miniApp` защищены
+  // isAvailable()/try-catch и не бросаются вне Telegram — поэтому «настоящая»
+  // сессия Telegram (где SDK детектируется по `window.TelegramWebviewProxy`,
+  // без `window.Telegram.WebApp`) проходит нормальную ветку.
+  if (typeof window === 'undefined') {
     return {
       cleanup: () => {},
       inTelegram: false,
