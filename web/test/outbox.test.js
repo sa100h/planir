@@ -13,7 +13,10 @@ import { createSyncRunner, badgeState } from '../src/offline/sync.js';
 
 function makeMemoryStore() {
   const data = new Map(); // storeName -> Map(key -> record)
-  const get = (name) => data.get(name) ?? new Map();
+  const get = (name) => {
+    if (!data.has(name)) data.set(name, new Map());
+    return data.get(name);
+  };
   const ensure = (name) => {
     if (!data.has(name)) data.set(name, new Map());
     return data.get(name);
@@ -94,6 +97,13 @@ function makeApi(handlers = {}) {
       return { ...(body ?? {}) };
     },
     delete: async (url, opts) => {
+      calls.push({ method: 'DELETE', url, opts });
+      const handler = handlers.DELETE?.[url];
+      if (typeof handler === 'function') return await handler(url, opts);
+      if (handler instanceof Error) throw handler;
+      return { ok: true };
+    },
+    del: async (url, opts) => {
       calls.push({ method: 'DELETE', url, opts });
       const handler = handlers.DELETE?.[url];
       if (typeof handler === 'function') return await handler(url, opts);
