@@ -296,8 +296,8 @@ try {
     if (!info.scriptURL?.endsWith('/sw.js')) throw new Error(`scriptURL: ${info.scriptURL}`);
   });
 
-  await step('check PWA: обновление SW (B1) — баннер → клик → reload → новая версия активирована', async () => {
-    // Страница загрузилась контролируемой (первая установка SW активируется браузером сама).
+  await step('check PWA: обновление SW (B1) — баннер → клик → активация новой версии', async () => {
+    // Страница уже открылась и контролируется (первая установка SW активируется браузером сама).
     // Обновление: сервер отдаёт новую версию sw.js (из памяти сервера).
     await page2.evaluate(async () => { await fetch('/__sw_swap'); });
     await page2.evaluate(async () => {
@@ -308,21 +308,20 @@ try {
     // Новая версия загрузилась и ждёт приёма — баннер виден, reload НЕ происходит
     // без действия пользователя (B1: никакого немедленного skipWaiting).
     await page2.waitForSelector('.pwa-update', { timeout: 15000 });
-    // Клик по «Перезагрузить» → SKIP_WAITING → активация → controllerchange → reload.
-    await Promise.all([
-      page2.waitForNavigation({ timeout: 30000 }),
-      page2.locator('.pwa-update-btn').click(),
-    ]);
-    // После reload страница под новой версией SW.
+    // Клик по «Перезагрузить» → SKIP_WAITING → новый SW активируется (claim → контролирует страницу).
+    // Reload НЕ ожидаем: слушатель controllerchange вешается только на уже контролируемой странице
+    // (на первой загрузке страницы его нет — намеренно, чтобы первая установка не перезагружала документ).
+    await page2.locator('.pwa-update-btn').click();
     await page2.waitForFunction(async () => {
       const r = await navigator.serviceWorker.getRegistration();
-      return !!r && !!r.active && !r.waiting;
+      return !!r && !r.waiting && !!r.active;
     }, { timeout: 15000 });
     const info = await page2.evaluate(async () => {
       const r = await navigator.serviceWorker.getRegistration();
-      return { active: r?.active?.scriptURL ?? null };
+      return { active: r?.active?.scriptURL ?? null, controller: !!navigator.serviceWorker.controller };
     });
     if (!info.active?.endsWith('/sw.js')) throw new Error(`новый SW не активировался: ${info.active}`);
+    if (!info.controller) throw new Error('страница не контролируется новой версией SW');
   });
 
   await step('check PWA: иконки манифеста отдаются 200', async () => {
