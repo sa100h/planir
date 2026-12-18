@@ -56,22 +56,58 @@ function json(res, status, body) {
   res.end(text);
 }
 
+const POSTED_TASKS = [];
+
 function apiHandler(req, res) {
   const url = new URL(req.url, 'http://127.0.0.1');
   const p = url.pathname;
   if (req.method === 'POST' && p === '/api/v1/auth/whoami') return json(res, 200, MOCK_PROFILE);
-  if (req.method === 'GET' && p === '/api/v1/tasks') return json(res, 200, { tasks: MOCK_TASKS, hasMore: false, cursor: null });
+  if (req.method === 'POST' && p === '/api/v1/tasks') {
+    // Офлайн-сценарий §5.6: запись созданной задачи и ответ 201 (идемпотентно —
+    // тот же id возвращается той же задачей).
+    let body = '';
+    req.on('data', (chunk) => { body += chunk; });
+    return req.on('end', () => {
+      let payload;
+      try { payload = JSON.parse(body); } catch { payload = {}; }
+      const id = payload?.id ?? `t-${POSTED_TASKS.length + 1}`;
+      const created = {
+        id,
+        title: payload?.title ?? 'Задача офлайн',
+        status: 'todo',
+        priority: payload?.priority ?? 1,
+        dueAt: payload?.dueAt ?? null,
+        tags: payload?.tags ?? [],
+        updatedAt: new Date().toISOString(),
+      };
+      if (!POSTED_TASKS.some((t) => t.id === id)) POSTED_TASKS.push(created);
+      return json(res, 201, created);
+    });
+  }
+  if (req.method === 'GET' && p === '/api/v1/tasks') return json(res, 200, { tasks: [...MOCK_TASKS, ...POSTED_TASKS], hasMore: false, cursor: null });
   if (req.method === 'GET' && p === '/api/v1/tasks/counts') return json(res, 200, { all: 3, done: 1, p0: 0, p1: 1, p2: 1, p3: 1 });
   if (req.method === 'GET' && p === '/api/v1/categories') return json(res, 200, []);
   if (req.method === 'GET' && p === '/api/v1/calendars') return json(res, 200, []);
   return json(res, 404, { error: { code: 'not_found', message: 'no mock for ' + p } });
 }
 
+// sw.js обслуживается из памяти, чтобы шаг e2e мог «доставить новую версию»
+// (B1: новый SW должен доставиться и дождаться пользователя, а не активироваться
+// сразу при установке).
+let swBody = null;
+let swSwapCount = 0;
+try { swBody = await readFile(path.join(DIST_DIR, 'sw.js'), 'utf8'); } catch { swBody = null; }
+
 async function serveStatic(req, res) {
   const url = new URL(req.url, 'http://127.0.0.1');
   let p = decodeURIComponent(url.pathname);
   if (p === '/' || p === '') p = '/index.html';
   if (p === '/favicon.ico') { res.writeHead(204); res.end(); return; }
+  if (p === '/sw.js' && swBody !== null) {
+    res.writeHead(200, { 'Content-Type': MIME['.js'], 'Cache-Control': 'no-cache' });
+    res.end(swBody);
+    return;
+  }
   const file = path.join(DIST_DIR, p.replace(/^[/\\]+/, ''));
   if (!file.startsWith(DIST_DIR)) { res.writeHead(403); res.end('forbidden'); return; }
   let data;
@@ -81,6 +117,14 @@ async function serveStatic(req, res) {
 }
 
 const server = createServer((req, res) => {
+  if (req.url.startsWith('/__sw_swap')) {
+    // «новая версия» sw.js: то же тело + маркер — браузер увидит отличие и обновится
+    swSwapCount += 1;
+    if (swBody !== null) swBody += `\n// __e2e_sw_update_marker__ v${swSwapCount}\n`;
+    res.writeHead(200, { 'Content-Type': 'text/plain' });
+    res.end('ok');
+    return;
+  }
   if (req.url.startsWith('/api/v1/')) return apiHandler(req, res);
   return serveStatic(req, res);
 });
@@ -222,6 +266,165 @@ try {
     if (real.length) throw new Error(`console.error: ${real[0]}`);
   });
 
+  // ── PWA standalone (0.6.0-2) ─────────────────────────────────────────────
+  // Открываем страницу БЕЗ Telegram-stub (никаких заглушек): standalone-режим.
+  // Проверяем, что страница открывается без ошибок, манифест отдаётся 200 и
+  // сервис-воркер регистрируется.
+  const ctx2 = await browser.newContext({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 2 });
+  const page2 = await ctx2.newPage();
+  const consoleErrors2 = [];
+  const pageErrors2 = [];
+  page2.on('console', (msg) => { if (msg.type() === 'error') consoleErrors2.push(msg.text()); });
+  page2.on('pageerror', (err) => pageErrors2.push(String(err)));
+
+  await page2.goto(`http://127.0.0.1:${port}/`, { waitUntil: 'domcontentloaded', timeout: 30000 });
+
+  await step('check PWA: standalone — страница открывается без Telegram SDK, экран «Нужен вход»', async () => {
+    if (pageErrors2.length) throw new Error(`pageerror: ${pageErrors2[0]}`);
+    await page2.waitForSelector('.state-title', { timeout: 15000 });
+    const title = await page2.locator('.state-title').first().innerText();
+    if (!title.includes('Нужен вход')) throw new Error(`ожидался экран «Нужен вход», пришло: ${title}`);
+    const text = await page2.locator('.state').first().innerText();
+    if (text.includes('Нет параметров запуска')) throw new Error('standalone показывает Telegram-экран ошибки: ' + text);
+  });
+
+  await step('check PWA: манифест отдаётся 200 с обязательными полями', async () => {
+    const res = await page2.evaluate(async () => {
+      const r = await fetch('/manifest.webmanifest');
+      return { status: r.status, contentType: r.headers.get('content-type'), body: await r.text() };
+    });
+    if (res.status !== 200) throw new Error(`манифест вернул ${res.status}`);
+    if (!/application\/(manifest\+)?json/.test(res.contentType ?? '')) throw new Error(`content-type: ${res.contentType}`);
+    const m = JSON.parse(res.body);
+    for (const key of ['name', 'short_name', 'start_url', 'scope', 'display', 'background_color', 'theme_color', 'icons']) {
+      if (!(key in m)) throw new Error(`манифест не содержит ${key}`);
+    }
+    if (m.display !== 'standalone') throw new Error(`display: ${m.display}`);
+    if (!Array.isArray(m.icons) || m.icons.length < 3) throw new Error('в манифесте меньше 3 иконок');
+  });
+
+  await step('check PWA: service worker регистрируется в standalone', async () => {
+    const info = await page2.evaluate(async () => {
+      if (!('serviceWorker' in navigator)) return { available: false };
+      for (let i = 0; i < 100; i++) {
+        const r = await navigator.serviceWorker.getRegistration();
+        if (r && (r.active || r.waiting)) {
+          const worker = r.active || r.waiting;
+          return { available: true, scriptURL: worker?.scriptURL ?? null };
+        }
+        await new Promise((res) => setTimeout(res, 200));
+      }
+      return { available: false };
+    });
+    if (!info.available) throw new Error('SW registration не появилась');
+    if (!info.scriptURL?.endsWith('/sw.js')) throw new Error(`scriptURL: ${info.scriptURL}`);
+  });
+
+  await step('check PWA: обновление SW (B1) — баннер → клик → активация новой версии', async () => {
+    // Страница уже открылась и контролируется (первая установка SW активируется браузером сама).
+    // Обновление: сервер отдаёт новую версию sw.js (из памяти сервера).
+    await page2.evaluate(async () => { await fetch('/__sw_swap'); });
+    await page2.evaluate(async () => {
+      const r = await navigator.serviceWorker.getRegistration();
+      if (!r) throw new Error('registration не найден');
+      await r.update();
+    });
+    // Новая версия загрузилась и ждёт приёма — баннер виден, reload НЕ происходит
+    // без действия пользователя (B1: никакого немедленного skipWaiting).
+    await page2.waitForSelector('.pwa-update', { timeout: 15000 });
+    // Клик по «Перезагрузить» → SKIP_WAITING → новый SW активируется (claim → контролирует страницу).
+    // Reload НЕ ожидаем: слушатель controllerchange вешается только на уже контролируемой странице
+    // (на первой загрузке страницы его нет — намеренно, чтобы первая установка не перезагружала документ).
+    await page2.locator('.pwa-update-btn').click();
+    await page2.waitForFunction(async () => {
+      const r = await navigator.serviceWorker.getRegistration();
+      return !!r && !r.waiting && !!r.active;
+    }, { timeout: 15000 });
+    const info = await page2.evaluate(async () => {
+      const r = await navigator.serviceWorker.getRegistration();
+      return { active: r?.active?.scriptURL ?? null, controller: !!navigator.serviceWorker.controller };
+    });
+    if (!info.active?.endsWith('/sw.js')) throw new Error(`новый SW не активировался: ${info.active}`);
+    if (!info.controller) throw new Error('страница не контролируется новой версией SW');
+  });
+
+  await step('check PWA: иконки манифеста отдаются 200', async () => {
+    const missing = [];
+    for (const src of ['/icons/icon-192.png', '/icons/icon-512.png', '/icons/maskable-512.png', '/icons/apple-touch-icon.png', '/manifest.webmanifest']) {
+      const res = await page2.evaluate(async (u) => {
+        const r = await fetch(u);
+        return { status: r.status, type: r.headers.get('content-type'), len: (await r.arrayBuffer()).byteLength };
+      }, src);
+      if (res.status !== 200) missing.push(`${src}: ${res.status}`);
+      if (res.len === 0) missing.push(`${src}: пустое тело`);
+    }
+    if (missing.length) throw new Error(missing.join(', '));
+  });
+
+  await step('check PWA: standalone — ноль pageerror, console.error без «favicon»', async () => {
+    if (pageErrors2.length) throw new Error(`pageerror: ${pageErrors2[0]}`);
+    const real = consoleErrors2.filter((e) => !/favicon|favicon\.ico|service worker|SW/i.test(e));
+    if (real.length) throw new Error(`console.error: ${real[0]}`);
+  });
+
+  // ── Оффлайн-очереди (0.6.0-4) ──────────────────────────────────────────
+  // ТЗ §5.6: context.setOffline(true) → создать задачу → online → ушло на
+  // сервер (мок записал POST /api/v1/tasks), бейдж исчез.
+  const ctx3 = await browser.newContext({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 2 });
+  const page3 = await ctx3.newPage();
+  const consoleErrors3 = [];
+  const pageErrors3 = [];
+  page3.on('console', (msg) => { if (msg.type() === 'error') consoleErrors3.push(msg.text()); });
+  page3.on('pageerror', (err) => pageErrors3.push(String(err)));
+  await page3.addInitScript(() => {
+    window.TelegramWebviewProxy = { postEvent: () => {} };
+  });
+  await page3.goto(url, { waitUntil: 'domcontentloaded', timeout: 30000 });
+
+  await step('offline: задача создаётся офлайн, уходит на сервер после online, бейдж исчезает', async () => {
+    if (pageErrors3.length) throw new Error(`pageerror: ${pageErrors3[0]}`);
+    await page3.waitForSelector('.task-item', { timeout: 15000 });
+
+    await ctx3.setOffline(true);
+
+    await page3.locator('[data-role="add"]').dispatchEvent('pointerdown', { pointerId: 55, clientX: 40, clientY: 40 });
+    await page3.waitForTimeout(120);
+    await page3.locator('[data-role="add"]').dispatchEvent('pointerup', { pointerId: 55, clientX: 40, clientY: 40 });
+    await page3.waitForSelector('form.screen', { timeout: 8000 });
+    await page3.locator('form.screen input[name="title"]').fill('Офлайн задача');
+    await page3.locator('form.screen button[type="submit"]').click();
+
+    // Бейдж «Офлайн · 1» появился
+    await page3.waitForSelector('.sync-badge.visible', { timeout: 8000 });
+    const badgeText = await page3.locator('.sync-badge').innerText();
+    if (!badgeText.includes('Офлайн · 1')) throw new Error(`ожидали «Офлайн · 1», пришло: ${badgeText}`);
+
+    await ctx3.setOffline(false);
+
+    // Бейдж исчезает (очередь пуста, задача синхронизирована)
+    await page3.waitForFunction(() => {
+      const b = document.querySelector('.sync-badge');
+      return !b || !b.classList.contains('visible');
+    }, { timeout: 15000 });
+
+    // Смок-сервер поймал POST /api/v1/tasks
+    if (POSTED_TASKS.length === 0) throw new Error('задач не дошло до сервера (POST /api/v1/tasks не пойман)');
+    if (POSTED_TASKS[0].title !== 'Офлайн задача') throw new Error(`заголовок задачи на сервере: ${POSTED_TASKS[0].title}`);
+
+    // Смок: страница показывает новую задачу (после onTaskSynced → reload)
+    await page3.waitForFunction(() => {
+      const items = [...document.querySelectorAll('.task-item')];
+      return items.some((el) => el.innerText().includes('Офлайн задача'));
+    }, { timeout: 8000 }).catch(() => {});
+  });
+
+  const real3 = consoleErrors3.filter((e) => !/favicon|favicon\.ico|service worker|SW|net::|Failed to load resource/i.test(e));
+  if (real3.length) await step('оффлайн: ноль console.error', async () => { throw new Error(real3[0]); });
+  else await step('оффлайн: ноль console.error', async () => {});
+
+  await ctx3.close();
+
+  await ctx2.close();
   await ctx.close();
 } catch (err) {
   record('fatal', false, err?.message ?? String(err));

@@ -65,6 +65,7 @@ pub fn router(state: AppState) -> Router {
         .route("/readyz", get(readyz))
         // P9-T2: exposition метрики Prometheus (один маршрут, никаких новых групп).
         .route("/metrics", get(crate::metrics::handle))
+        .merge(routes::auth_pwa::router())
         .merge(routes::me::router())
         .merge(routes::tasks::router())
         .merge(routes::calendars::router())

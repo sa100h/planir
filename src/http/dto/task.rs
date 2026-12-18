@@ -75,6 +75,10 @@ pub struct CreateTaskRequest {
     /// Начальный статус (по умолчанию `backlog`).
     #[serde(default = "default_status")]
     pub status: TaskStatus,
+    /// Необязательный id задачи (идемпотентность, ТЗ §5.2): повтор с этим id —
+    /// 200 без дубля. Невалидный UUID — 422 (слоёв разбора тела).
+    #[serde(default)]
+    pub id: Option<Uuid>,
 }
 
 impl CreateTaskRequest {
@@ -129,6 +133,11 @@ pub struct UpdateTaskRequest {
     /// Новый статус (проверяется машиной переходов).
     #[serde(default)]
     pub status: Option<TaskStatus>,
+    /// База "изменена после" (ТЗ §5.2): если `task.updatedAt > base_updated_at` —
+    /// 409. Приоритет над заголовком `If-Unmodified-Since` ниже обработчика (там
+    /// заголовок приоритетнее).
+    #[serde(default, rename = "base_updated_at")]
+    pub base_updated_at: Option<DateTime<Utc>>,
 }
 
 impl UpdateTaskRequest {
@@ -183,6 +192,9 @@ impl UpdateTaskRequest {
 pub struct StatusChangeRequest {
     /// Целевой статус.
     pub status: TaskStatus,
+    /// База "изменена после" (ТЗ §5.2) — то же, что у `UpdateTaskRequest`.
+    #[serde(default, rename = "base_updated_at")]
+    pub base_updated_at: Option<DateTime<Utc>>,
 }
 
 /// Параметры `GET /api/v1/tasks`.

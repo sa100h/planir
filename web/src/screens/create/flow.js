@@ -4,6 +4,7 @@
 // разбирает отказ. Конструктор в `index.js` только связывает её с состоянием.
 
 import { applyServerFields, checkForm } from './logic.js';
+import { isRetryableError } from '../../offline/outbox.js';
 
 /**
  * Отправить форму задачи.
@@ -13,11 +14,12 @@ import { applyServerFields, checkForm } from './logic.js';
  * @returns {Promise<void>}
  */
 export async function submitForm(ctx) {
-  const { client, state, render, now } = ctx;
+  const { client, state, render, now, outbox = null } = ctx;
   if (state.busy) {
     return;
   }
   state.serverError = null;
+  state.createdOffline = false;
 
   const checked = checkForm(state, now);
   state.errors = checked.errors;
@@ -30,13 +32,22 @@ export async function submitForm(ctx) {
   render();
   try {
     state.created = await client.post('/tasks', checked.payload);
+    state.createdOffline = false;
   } catch (error) {
     // 422 означает «сервер не согласен с полями» — причины раскладываем по
-    // полям. Всё остальное (сеть, 401, 500) показываем общим блоком.
+    // полям. Сетевые/5xx — задача создаётся локально и уходит на сервер
+    // офлайн-очередью (ТЗ §5.4). Всё остальное (сеть не в сети-синхронно,
+    // 401, 500) показываем общим блоком.
     if (error.status === 422 && error.fields) {
       const applied = applyServerFields(error.fields);
       state.errors = applied.errors;
       state.serverError = applied.serverError;
+    } else if (outbox && isRetryableError(error)) {
+      const id = generateTaskId();
+      const payload = { ...checked.payload, id };
+      const local = await outbox.enqueueCreate({ id, payload });
+      state.created = local;
+      state.createdOffline = true;
     } else {
       state.serverError = error;
     }
@@ -44,4 +55,12 @@ export async function submitForm(ctx) {
     state.busy = false;
     render();
   }
+}
+
+/** id задачи: crypto.randomUUID (нельзя генерировать вручную — ТЗ §5.4). */
+function generateTaskId() {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return crypto.randomUUID();
+  }
+  return `task-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
 }

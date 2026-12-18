@@ -64,12 +64,17 @@ export function prioritySelect(value, onChange) {
 }
 
 /** Блок успеха: что создано и куда дальше. */
-export function successBlock(created, { onAgain, onCreated }) {
+export function successBlock(created, { onAgain, onCreated, pending = false }) {
   return el('div', {
     className: 'state state-done',
     children: [
-      el('p', { className: 'state-title', text: 'Задача создана.' }),
-      el('p', { className: 'state-hint', text: created?.title ?? '' }),
+      el('p', { className: 'state-title', text: pending ? 'Задача сохранена офлайн.' : 'Задача создана.' }),
+      el('p', {
+        className: 'state-hint',
+        text: pending
+          ? 'Сохранится локально и уйдёт на сервер при подключении.'
+          : (created?.title ?? ''),
+      }),
       el('div', {
         className: 'actions',
         children: [

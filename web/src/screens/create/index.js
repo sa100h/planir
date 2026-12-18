@@ -22,9 +22,10 @@ import { formView, successBlock } from './views.js';
  * @param {HTMLElement} options.container узел для отрисовки.
  * @param {() => void} [options.onCreated] позвать после создания (перейти к списку).
  * @param {() => Date} [options.now] источник времени (испытания).
+ * @param {object} [options.outbox] постановщик офлайн-операций (0.6.0-4, ТЗ §5.4).
  * @returns {{mount: () => Promise<void>, reset: () => void}}
  */
-export function createCreateScreen({ client, container, onCreated = null, now = () => new Date() }) {
+export function createCreateScreen({ client, container, onCreated = null, now = () => new Date(), outbox = null }) {
   const state = initialState();
 
   /**
@@ -50,7 +51,7 @@ export function createCreateScreen({ client, container, onCreated = null, now = 
     if (state.created) {
       mount(
         container,
-        successBlock(state.created, { onAgain: reset, onCreated }),
+        successBlock(state.created, { onAgain: reset, onCreated, pending: Boolean(state.created?._pending) }),
       );
       return;
     }
@@ -69,7 +70,7 @@ export function createCreateScreen({ client, container, onCreated = null, now = 
 
   /** Отправить форму. */
   function submit() {
-    return submitForm({ client, state, render, now });
+    return submitForm({ client, state, render, now, outbox });
   }
 
   /** Очистить форму. */
