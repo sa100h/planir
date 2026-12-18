@@ -393,8 +393,11 @@ function debugStatus(diag) {
 /** Показать состояние запуска на странице каркаса (сквозной путь и диагностика). */
 export async function bootstrapPage({ fetchImpl = undefined } = {}) {
   const app = document.querySelector('#app');
-  const showScreenError = (error, title = 'Не удалось запустить каркас Mini App') => {
-    const block = errorBlock(error, { title, onRetry: () => bootstrapPage({ fetchImpl }) });
+  const showScreenError = (error, title = 'Не удалось запустить каркас Mini App', { onRetry = true } = {}) => {
+    const block = errorBlock(error, {
+      title,
+      onRetry: onRetry ? () => bootstrapPage({ fetchImpl }) : null,
+    });
     if (app) {
       mount(app, block);
     }
@@ -424,6 +427,7 @@ export async function bootstrapPage({ fetchImpl = undefined } = {}) {
         userMessage: 'Войдите в приложение: откройте его через бота в Telegram.',
       },
       'Нужен вход',
+      { onRetry: false },
     );
     return;
   }
