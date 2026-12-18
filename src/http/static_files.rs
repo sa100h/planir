@@ -51,7 +51,7 @@ const SPA_ENTRY: &str = "index.html";
 /// тогда Mini App открывается под CSP на каждом стенде, а не только
 /// там, где стоит Caddy, и сборка `deploy/staging/miniapp-smoke.py`
 /// проходит против локалки.
-const CSP_POLICY: &str = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'self' https://web.telegram.org https://*.telegram.org";
+const CSP_POLICY: &str = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'; worker-src 'self'; manifest-src 'self'; frame-ancestors 'self' https://web.telegram.org https://*.telegram.org";
 const PERMISSIONS_POLICY: &str = "microphone=(self), camera=(), geolocation=()";
 
 /// Заголовки безопасности на статических ответах.

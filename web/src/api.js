@@ -25,6 +25,29 @@
 /** Заголовок с сырым `initData` — контракт сервера (P1-T2). */
 export const INIT_DATA_HEADER = 'x-telegram-init-data';
 
+/** Заголовок Bearer-токена устройства (PWA-вход, §3.3). */
+export const DEVICE_TOKEN_HEADER = 'authorization';
+
+/**
+ * Выбор заголовка авторизации по наличию путей входа (PWA, §4.3).
+ * Явный `initData` (Mini App) побеждает Bearer-токен устройства; если ни то
+ * ни другое нет — возвращает `null` (сигнал «нужен вход», §4.3).
+ *
+ * @param {{initData?: string|null, deviceToken?: string|null}} auth
+ * @returns {{name: string, value: string} | null}
+ */
+export function pickAuthHeader({ initData = null, deviceToken = null } = {}) {
+  const init = typeof initData === 'string' ? initData.trim() : '';
+  if (init) {
+    return { name: INIT_DATA_HEADER, value: init };
+  }
+  const token = typeof deviceToken === 'string' ? deviceToken.trim() : '';
+  if (token) {
+    return { name: DEVICE_TOKEN_HEADER, value: `Bearer ${token}` };
+  }
+  return null;
+}
+
 /** Префикс Mini App API: маршруты объявлены полными путями (`/api/v1/...`). */
 export const DEFAULT_BASE_URL = '/api/v1';
 
@@ -52,8 +75,9 @@ export class ApiError extends Error {
    * @param {Record<string, string>|null} [init.fields] причины отказа по полям (422).
    * @param {string|null} [init.consentUrl] ссылка на политику (403).
    * @param {number|null} [init.retryAfter] секунды до повтора (429).
+   * @param {object|null} [init.task] задача из ответа 409 (ТЗ §5.3, §5.4).
    */
-  constructor({ status, code, message, fields = null, consentUrl = null, retryAfter = null }) {
+  constructor({ status, code, message, fields = null, consentUrl = null, retryAfter = null, task = null }) {
     super(message);
     this.name = 'ApiError';
     this.status = status;
@@ -61,6 +85,7 @@ export class ApiError extends Error {
     this.fields = fields;
     this.consentUrl = consentUrl;
     this.retryAfter = retryAfter;
+    this.task = task;
   }
 
   /** Нужна повторная авторизация (нет или протух `initData`). */
@@ -131,6 +156,7 @@ async function readError(response) {
     fields: error.fields && typeof error.fields === 'object' ? error.fields : null,
     consentUrl: typeof error.consentUrl === 'string' ? error.consentUrl : null,
     retryAfter: parseRetryAfter(response.headers.get('retry-after')),
+    task: error.task && typeof error.task === 'object' ? error.task : null,
   };
 }
 
@@ -155,6 +181,8 @@ function buildUrl(baseUrl, path, query) {
  * @param {string} [options.baseUrl] префикс API (`DEFAULT_BASE_URL`).
  * @param {() => (string|null)} [options.getInitData] откуда брать сырой `initData`
  *   (обычно `getInitData` из `./tma.js`).
+ * @param {() => (string|null)} [options.getDeviceToken] откуда брать Bearer-токен
+ *   устройства (PWA, §4.3; обычно читается из localStorage в standalone-режиме).
  * @param {(error: ApiError) => void|Promise<void>} [options.onUnauthorized] что
  *   делать при 401 (перечитать `initData`, перезагрузить Mini App). Зовётся один
  *   раз на ответ; сам запрос не повторяется.
@@ -170,6 +198,7 @@ function buildUrl(baseUrl, path, query) {
 export function createApiClient({
   baseUrl = DEFAULT_BASE_URL,
   getInitData = () => null,
+  getDeviceToken = () => null,
   onUnauthorized = null,
   fetchImpl = globalThis.fetch,
   timeoutMs = DEFAULT_TIMEOUT_MS,
@@ -213,10 +242,18 @@ export function createApiClient({
   async function request(method, path, { body, query, signal, form } = {}) {
     const url = buildUrl(baseUrl, path, query);
     const headers = { accept: 'application/json' };
-    const initData = getInitData?.();
-    if (initData) {
-      headers[INIT_DATA_HEADER] = initData;
+    const auth = pickAuthHeader({ initData: getInitData?.(), deviceToken: getDeviceToken?.() });
+    if (!auth) {
+      // Нет ни initData, ни токена устройства — экран входа выше (§4.3),
+      // а не бесконечный цикл 401.
+      recordRecentError(path, 401);
+      throw new ApiError({
+        status: 401,
+        code: 'sign_in_required',
+        message: 'Нужен вход в приложение.',
+      });
     }
+    headers[auth.name] = auth.value;
     const init = { method, headers, credentials: 'omit', redirect: 'error' };
     if (form !== undefined) {
       // Границу `multipart/form-data` ставит браузер: заданный руками
@@ -338,12 +375,12 @@ export function createApiClient({
           fd.append('file', form.file, form.file?.name ?? 'screenshot.jpg');
         }
       }
-      return request('POST', '/feedback', { ...options, form: fd });
+      return request('POST', '/feedback', { ...options, form: fd }).then((res) => res?.data ?? res);
     },
 
     /** 0.5.0-2. Свои заявки (§6.2) — {items, total}. */
     getMyFeedback: (query = {}, options) =>
-      request('GET', '/me/feedback', { ...options, query }),
+      request('GET', '/me/feedback', { ...options, query }).then((res) => res?.data ?? res),
 
     /** 0.5.0-2. URL скриншота заявки (§6.3) — только путь; нужен auth-заголовок, см. getMyFeedbackScreenshot. */
     feedbackScreenshotUrl: (id) => `/me/feedback/${encodeURIComponent(String(id ?? ''))}/screenshot`,
@@ -357,10 +394,16 @@ export function createApiClient({
       const path = `/me/feedback/${encodeURIComponent(String(id ?? ''))}/screenshot`;
       const url = buildUrl(baseUrl, path);
       const headers = { accept: 'image/*' };
-      const initData = getInitData?.();
-      if (initData) {
-        headers[INIT_DATA_HEADER] = initData;
+      const auth = pickAuthHeader({ initData: getInitData?.(), deviceToken: getDeviceToken?.() });
+      if (!auth) {
+        recordRecentError(path, 401);
+        throw new ApiError({
+          status: 401,
+          code: 'sign_in_required',
+          message: 'Нужен вход в приложение.',
+        });
       }
+      headers[auth.name] = auth.value;
       const init = { method: 'GET', headers, credentials: 'omit', redirect: 'error' };
       const controller = new AbortController();
       const timer = setTimeout(() => controller.abort(), options.timeoutMs ?? timeoutMs);
