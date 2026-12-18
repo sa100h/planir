@@ -2205,6 +2205,17 @@ body.theme-light .drag-overlay {
   font-weight: 700;
 }
 
+.login-subtitle {
+  margin: 0;
+  font-size: 13px;
+}
+
+.login-code-hint {
+  margin: 0;
+  font-size: 12px;
+  max-width: 28ch;
+}
+
 .login-notice {
   margin: 0;
   padding: 10px 12px;
