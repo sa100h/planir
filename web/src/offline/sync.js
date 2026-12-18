@@ -223,10 +223,12 @@ export function createSyncRunner({
           await store.put('tasks', { ...serverTask, _pending: false });
           fireCallback(onTaskSynced, { kind: 'synced', taskId: op.taskId, task: serverTask, op, conflict: true });
         } else if (choice === 'keep-mine') {
-          // Повтор с новой базой (сервер отдал её в ответе 409).
+          // Повтор с новой базой (сервер отдал её в ответе 409). Операция
+          // перепоставлена — следующий триггер (таймер/online) отправит её.
           const base = serverTask?.updatedAt ?? null;
           if (op.op === 'delete' || op.op === 'update' || op.op === 'status') {
             await store.enqueue({ op: op.op, taskId: op.taskId, payload: op.payload ?? null, baseUpdatedAt: base });
+            return false; // не обрабатываем её прямо сейчас — следующий тик отправит
           }
         }
         return true;
