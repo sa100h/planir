@@ -14,7 +14,8 @@ const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0
 function pngSize(file) {
   const buf = readFileSync(file);
   assert.ok(buf.subarray(0, 8).equals(PNG_SIGNATURE), `${file}: нет PNG-сигнатуры`);
-  assert.equal(buf.readUInt32BE(8 + 4), 13, `${file}: IHDR chunk не первый`);
+  assert.equal(buf.readUInt32BE(8), 13, `${file}: первая chunk length не равна IHDR (13)`);
+  assert.equal(buf.toString('ascii', 12, 16), 'IHDR', `${file}: первый chunk не IHDR`);
   const width = buf.readUInt32BE(16);
   const height = buf.readUInt32BE(20);
   return { width, height };
