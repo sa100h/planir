@@ -370,3 +370,32 @@ test('ApiError: геттеры по коду ответа и userMessage по ф
   assert.equal(mk(401).userMessage, 'Сессия Mini App недействительна: откройте приложение заново.');
   assert.equal(mk(0).userMessage, 'Сервер недоступен: проверьте соединение.');
 });
+
+test('getMyFeedback и postFeedback разворачивают { data: ... } конверт сервера (0.5.1)', async () => {
+  const jsonResp = (obj) => ({
+    ok: true,
+    status: 200,
+    statusText: 'OK',
+    headers: { get: () => 'application/json' },
+    async text() {
+      return JSON.stringify(obj);
+    },
+  });
+  const { fetchImpl } = mockFetch((url, init) => {
+    if (init.method === 'GET' && url.href.includes('/me/feedback')) {
+      return jsonResp({ data: { items: [{ id: 'f1', title: 'Баг' }], total: 1 } });
+    }
+    return jsonResp({ data: { id: 'f2', status: 'new' } });
+  });
+  const client = createApiClient({ fetchImpl });
+  const list = await client.getMyFeedback({ limit: 10, offset: 0 });
+  assert.equal(list.total, 1);
+  assert.equal(list.items[0].id, 'f1');
+
+  globalThis.FormData = class {
+    constructor() { this.fields = []; }
+    append(k, v) { this.fields.push([k, v]); }
+  };
+  const created = await client.postFeedback({ kind: 'bug', screen: 'backlog', title: 'Тест', body: 'Описание достаточной длины' });
+  assert.equal(created.id, 'f2');
+});

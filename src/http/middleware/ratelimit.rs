@@ -210,6 +210,13 @@ fn is_trusted(ip: &IpAddr, proxies: &[TrustedProxy]) -> bool {
         .any(|proxy| in_subnet(ip, proxy.addr, proxy.prefix_len))
 }
 
+/// Адрес клиента с учётом доверенных прокси — для маршрутов PWA (0.6.0-1),
+/// которым нужен `anon:{ip}` без middleware-стека.
+pub fn client_ip_for(request: &Request, config: &Config) -> Option<String> {
+    let proxies = parsed_proxies(config);
+    client_ip(request, &proxies)
+}
+
 /// Собрать крайний правый валидный хоп из `X-Forwarded-For`.
 ///
 /// Строится справа налево, пока встречается допустимый IPv4/IPv6 адрес
@@ -337,12 +344,14 @@ mod tests {
         };
         AuthUser {
             id: uid,
-            init_data: VerifiedInitData {
+            user: user.clone(),
+            init_data: Some(VerifiedInitData {
                 user: user.clone(),
                 auth_date: 1_800_000_000,
                 query_id: None,
-            },
-            user,
+            }),
+            source: crate::auth::AuthSource::InitData,
+            device_id: None,
         }
     }
 
