@@ -41,3 +41,14 @@ test('границы сдвига совпадают с валидацией API
   assert.equal(OFFSET_MIN, 0);
   assert.equal(OFFSET_MAX, 10080);
 });
+
+test('formatDeviceTime: валидная дата форматируется, невалидная → пустая строка', async () => {
+  const { formatDeviceTime } = await import('../src/screens/settings/index.js');
+  assert.equal(formatDeviceTime(''), '');
+  assert.equal(formatDeviceTime(null), '');
+  assert.equal(formatDeviceTime(undefined), '');
+  assert.equal(formatDeviceTime('not-a-date'), '');
+  const formatted = formatDeviceTime('2026-12-18T12:00:00Z');
+  assert.notEqual(formatted, '');
+  assert.match(formatted, /18/);
+});

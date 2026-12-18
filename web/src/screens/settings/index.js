@@ -50,6 +50,24 @@ export function parseReminderOffset(raw) {
   return { ok: true, value };
 }
 
+/** Форматирует дату устройства для секции «Устройства»; '' — невалидно/пусто. */
+export function formatDeviceTime(iso) {
+  if (!iso) {
+    return '';
+  }
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) {
+    return '';
+  }
+  return new Intl.DateTimeFormat('ru-RU', {
+    day: 'numeric',
+    month: 'short',
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false,
+  }).format(date);
+}
+
 /**
  * Создать экран настроек.
  *
