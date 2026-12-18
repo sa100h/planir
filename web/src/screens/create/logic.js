@@ -23,6 +23,7 @@ export function initialState() {
     errors: {},
     serverError: null,
     created: null,
+    createdOffline: false,
   };
 }
 
