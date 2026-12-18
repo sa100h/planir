@@ -209,26 +209,58 @@ test('каркас: размер diagLine не включает сырые да�
 
 test('запуск без Telegram SDK: экран входа (standalone), а не строка статуса', async () => {
   installFakeEnv();
-  await bootstrapPage();
+  // Старт входа отвечает 201 и pending; таймеры опроса выключаем, чтобы
+  // тест не нёс 2-секундный цикл опроса.
+  globalThis.fetch = async (url) => {
+    const path = String(url);
+    if (path.endsWith('/auth/pwa/start')) {
+      const body = { request_id: 'r1', code: '482913', deep_link: 'tg://bot', expires_in: 600, poll_interval: 2 };
+      return {
+        ok: true,
+        status: 201,
+        headers: new Headers({ 'content-type': 'application/json' }),
+        json: async () => body,
+        text: async () => JSON.stringify(body),
+      };
+    }
+    const body = { status: 'pending' };
+    return {
+      ok: true,
+      status: 200,
+      headers: new Headers({ 'content-type': 'application/json' }),
+      json: async () => body,
+      text: async () => JSON.stringify(body),
+    };
+  };
+  const originalSetTimeout = globalThis.setTimeout;
+  globalThis.setTimeout = () => 0;
+  try {
+    await bootstrapPage();
+    await new Promise((resolve) => originalSetTimeout(resolve, 30));
 
-  const app = globalThis.document.querySelector('#app');
-  assert.ok(app, 'каркас остался с узлом #app');
-  assert.equal(app.querySelector('#app-status'), null, 'в разметке нет #app-status');
+    const app = globalThis.document.querySelector('#app');
+    assert.ok(app, 'каркас остался с узлом #app');
+    assert.equal(app.querySelector('#app-status'), null, 'в разметке нет #app-status');
 
-  const rendered = app.textContent;
-  assert.match(rendered, /Нужен вход/, 'без initData и токена в standalone показывается экран входа');
-  assert.equal(rendered.includes('профиль получен'), false, 'строки статуса нет');
+    const rendered = app.textContent;
+    assert.match(rendered, /Вход в «Планир»/, 'без initData и токена в standalone показывается экран входа');
+    assert.match(rendered, /482 913/, 'код в формате «482 913»');
+    assert.match(rendered, /Открыть бота в Telegram/);
+    assert.equal(rendered.includes('профиль получен'), false, 'строки статуса нет');
 
   const diag = globalThis.plannir?.diag;
   assert.ok(diag, 'plannir.diag должен существовать после запуска');
-  for (const field of ['inTelegram', 'mode', 'hasInitData', 'user', 'consentAt']) {
-    assert.ok(field in diag, `plannir.diag должен содержать поле ${field}`);
+    for (const field of ['inTelegram', 'mode', 'hasInitData', 'user', 'consentAt']) {
+      assert.ok(field in diag, `plannir.diag должен содержать поле ${field}`);
+    }
+    assert.equal(diag.inTelegram, false);
+    assert.equal(diag.mode, 'standalone');
+    assert.equal(diag.hasInitData, false);
+    assert.equal(diag.user, null);
+    assert.equal(diag.consentAt, null);
+  } finally {
+    globalThis.setTimeout = originalSetTimeout;
   }
-  assert.equal(diag.inTelegram, false);
-  assert.equal(diag.mode, 'standalone');
-  assert.equal(diag.hasInitData, false);
-  assert.equal(diag.user, null);
-  assert.equal(diag.consentAt, null);
 });
 
 test('запуск без initData: plannir.diag живёт после завершения bootstrapPage', async () => {
