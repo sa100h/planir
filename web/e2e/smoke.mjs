@@ -86,6 +86,10 @@ function apiHandler(req, res) {
   }
   if (req.method === 'GET' && p === '/api/v1/tasks') return json(res, 200, { tasks: [...MOCK_TASKS, ...POSTED_TASKS], hasMore: false, cursor: null });
   if (req.method === 'GET' && p === '/api/v1/tasks/counts') return json(res, 200, { all: 3, done: 1, p0: 0, p1: 1, p2: 1, p3: 1 });
+  if (req.method === 'POST' && p === '/api/v1/auth/pwa/start') {
+    return json(res, 201, { request_id: 'e2e-req-1', code: '482913', deep_link: 'tg://bot', expires_in: 600, poll_interval: 2 });
+  }
+  if (req.method === 'GET' && p === '/api/v1/auth/pwa/status') return json(res, 200, { status: 'pending' });
   if (req.method === 'GET' && p === '/api/v1/categories') return json(res, 200, []);
   if (req.method === 'GET' && p === '/api/v1/calendars') return json(res, 200, []);
   return json(res, 404, { error: { code: 'not_found', message: 'no mock for ' + p } });
@@ -134,6 +138,8 @@ const url = `http://127.0.0.1:${port}/?tgWebAppPlatform=tdesktop&tgWebAppVersion
 
 const consoleErrors = [];
 const pageErrors = [];
+const loginPageErrors = [];
+const loginConsoleErrors = [];
 const results = [];
 
 function record(name, ok, detail = '') {
@@ -279,13 +285,23 @@ try {
 
   await page2.goto(`http://127.0.0.1:${port}/`, { waitUntil: 'domcontentloaded', timeout: 30000 });
 
-  await step('check PWA: standalone — страница открывается без Telegram SDK, экран «Нужен вход»', async () => {
+  await step('check PWA: standalone — страница открывается без Telegram SDK, показывается экран входа', async () => {
     if (pageErrors2.length) throw new Error(`pageerror: ${pageErrors2[0]}`);
-    await page2.waitForSelector('.state-title', { timeout: 15000 });
-    const title = await page2.locator('.state-title').first().innerText();
-    if (!title.includes('Нужен вход')) throw new Error(`ожидался экран «Нужен вход», пришло: ${title}`);
-    const text = await page2.locator('.state').first().innerText();
-    if (text.includes('Нет параметров запуска')) throw new Error('standalone показывает Telegram-экран ошибки: ' + text);
+    await page2.waitForSelector('.screen-login', { timeout: 15000 });
+    // Код 6-значный из мок-ответа старта входа, в формате «482 913»
+    await page2.waitForFunction(
+      () => (document.querySelector('.login-code')?.textContent ?? '').trim().length > 3,
+      { timeout: 15000 },
+    );
+    const code = await page2.locator('.login-code').innerText();
+    if (!code.includes('482 913')) throw new Error(`ожидали код «482 913», пришло: ${code}`);
+    const botLink = await page2.locator('.login-bot').getAttribute('href');
+    if (!botLink) throw new Error('кнопка «Открыть бота в Telegram» без href');
+    if (!(await page2.locator('.login-retry').isVisible())) throw new Error('кнопка «Получить новый код» не видна');
+    const status = await page2.locator('.login-status').innerText();
+    if (!status.trim()) throw new Error('статусная строка пуста');
+    const title = await page2.locator('.login-title').first().innerText();
+    if (!title.includes('Планир')) throw new Error(`ожидался заголовок «Планир», пришло: ${title}`);
   });
 
   await step('check PWA: манифест отдаётся 200 с обязательными полями', async () => {
@@ -423,6 +439,29 @@ try {
   else await step('оффлайн: ноль console.error', async () => {});
 
   await ctx3.close();
+
+  await step('PWA: с токеном в localStorage — список задач (вход по Bearer)', async () => {
+    const ctxAuthed = await browser.newContext({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 2 });
+    await ctxAuthed.addInitScript(() => {
+      window.localStorage.setItem('planir.device_token', 'e2e-token-123');
+    });
+    const pageAuthed = await ctxAuthed.newPage();
+    pageAuthed.on('pageerror', (err) => loginPageErrors.push(String(err)));
+    pageAuthed.on('console', (msg) => { if (msg.type() === 'error') loginConsoleErrors.push(msg.text()); });
+    await pageAuthed.goto(`http://127.0.0.1:${port}/`, { waitUntil: 'domcontentloaded', timeout: 30000 });
+    await pageAuthed.waitForSelector('.task-item', { timeout: 15000 });
+    const titles = await pageAuthed.locator('.task-item').allInnerTexts();
+    if (!titles.some((t) => t.includes('Подготовить презентацию'))) throw new Error(`ожидалась задача из мок-списка, пришло: ${titles.join(' | ')}`);
+    await ctxAuthed.close();
+  });
+
+  // Ноль pageerror/console.error для PWA-контексов
+  const realLogin = loginPageErrors.filter((e) => !/favicon|service worker|SW|Failed to load resource|net::/i.test(e));
+  if (realLogin.length) await step('PWA: ноль pageerror', async () => { throw new Error(realLogin[0]); });
+  else await step('PWA: ноль pageerror', async () => {});
+  const realLoginConsole = loginConsoleErrors.filter((e) => !/favicon|service worker|SW|net::|Failed to load resource/i.test(e));
+  if (realLoginConsole.length) await step('PWA: ноль console.error', async () => { throw new Error(realLoginConsole[0]); });
+  else await step('PWA: ноль console.error', async () => {});
 
   await ctx2.close();
   await ctx.close();
