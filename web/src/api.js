@@ -193,7 +193,9 @@ function buildUrl(baseUrl, path, query) {
  *   patch: Function, del: Function, upload: Function, baseUrl: string,
  *   getMe: Function, updateMe: Function, deleteMe: Function,
  *   listCalendars: Function, connectCalendar: Function,
- *   syncCalendar: Function, deleteCalendar: Function}}
+ *   syncCalendar: Function, deleteCalendar: Function,
+ *   startPwaLogin: Function, getPwaStatus: Function, logoutPwa: Function,
+ *   listDevices: Function, deleteDevice: Function}}
  */
 export function createApiClient({
   baseUrl = DEFAULT_BASE_URL,
@@ -236,24 +238,30 @@ export function createApiClient({
    * @param {object} [options.query] параметры строки запроса.
    * @param {FormData} [options.form] тело `multipart/form-data` (`file`, `duration`…).
    * @param {AbortSignal} [options.signal] внешняя отмена.
+   * @param {boolean} [options.skipAuth] явно не требовать авторизацию (публичные
+   *   роуты PWA, §3.2: `/auth/pwa/start` и `/auth/pwa/status`).
    * @returns {Promise<any>} разобранный JSON (или `null` при пустом теле).
    * @throws {ApiError} любой отказ: HTTP, сеть, таймаут, не-JSON ответ.
    */
-  async function request(method, path, { body, query, signal, form } = {}) {
+  async function request(method, path, { body, query, signal, form, skipAuth = false } = {}) {
     const url = buildUrl(baseUrl, path, query);
     const headers = { accept: 'application/json' };
     const auth = pickAuthHeader({ initData: getInitData?.(), deviceToken: getDeviceToken?.() });
     if (!auth) {
-      // Нет ни initData, ни токена устройства — экран входа выше (§4.3),
-      // а не бесконечный цикл 401.
-      recordRecentError(path, 401);
-      throw new ApiError({
-        status: 401,
-        code: 'sign_in_required',
-        message: 'Нужен вход в приложение.',
-      });
+      if (!skipAuth) {
+        // Нет ни initData, ни токена устройства — экран входа выше (§4.3),
+        // а не бесконечный цикл 401.
+        recordRecentError(path, 401);
+        throw new ApiError({
+          status: 401,
+          code: 'sign_in_required',
+          message: 'Нужен вход в приложение.',
+        });
+      }
+      // Публичные роуты PWA (§3.2): авторизация не требуется и не отправляется.
+    } else if (!skipAuth) {
+      headers[auth.name] = auth.value;
     }
-    headers[auth.name] = auth.value;
     const init = { method, headers, credentials: 'omit', redirect: 'error' };
     if (form !== undefined) {
       // Границу `multipart/form-data` ставит браузер: заданный руками
@@ -345,6 +353,21 @@ export function createApiClient({
     syncCalendar: (id, options) =>
       request('POST', `/calendars/${id}/sync`, options),
     deleteCalendar: (id, options) => request('DELETE', `/calendars/${id}`, options),
+    /**
+     * PWA-вход (§3.2–3.3). `startPwaLogin`/`getPwaStatus` — публичные роуты
+     * (без авторизации); остальное — обычные API с существующей авторизацией.
+     */
+    startPwaLogin: (deviceName, options = {}) =>
+      request('POST', '/auth/pwa/start', {
+        ...options,
+        body: deviceName ? { device_name: deviceName } : {},
+        skipAuth: true,
+      }),
+    getPwaStatus: (requestId, options = {}) =>
+      request('GET', '/auth/pwa/status', { ...options, query: { request_id: requestId }, skipAuth: true }),
+    logoutPwa: (options) => request('POST', '/auth/pwa/logout', options),
+    listDevices: (options) => request('GET', '/auth/pwa/devices', options),
+    deleteDevice: (id, options) => request('DELETE', `/auth/pwa/devices/${encodeURIComponent(id)}`, options),
     /** Справочник категорий пользователя (0.4.1). */
     listCategories: (options) => request('GET', '/categories', options),
 
