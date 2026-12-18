@@ -75,7 +75,7 @@ async function serveStatic(req, res) {
   const file = path.join(DIST_DIR, p.replace(/^[/\\]+/, ''));
   if (!file.startsWith(DIST_DIR)) { res.writeHead(403); res.end('forbidden'); return; }
   let data;
-  try { data = await readFile(file); } catch { res.writeHead(404); res.end('not found'); return; }
+  try { data = await readFile(file); } catch { console.error(`[debug] 404: ${req.url}`); res.writeHead(404); res.end('not found'); return; }
   res.writeHead(200, { 'Content-Type': MIME[path.extname(file)] ?? 'application/octet-stream' });
   res.end(data);
 }
@@ -119,7 +119,7 @@ try {
   await page.addInitScript(() => {
     window.TelegramWebviewProxy = { postEvent: () => {} };
   });
-  page.on('console', (msg) => { if (msg.type() === 'error') consoleErrors.push(msg.text()); });
+  page.on('console', (msg) => { if (msg.type() === 'error') { console.error(`[debug] console.error: ${msg.text()} @ ${msg.location()?.url}`); consoleErrors.push(msg.text()); } });
   page.on('pageerror', (err) => pageErrors.push(String(err)));
 
   await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 30000 });
