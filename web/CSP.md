@@ -17,6 +17,8 @@ connect-src 'self';
 object-src 'none';
 base-uri 'none';
 form-action 'none';
+worker-src 'self';
+manifest-src 'self';
 frame-ancestors 'self' https://web.telegram.org https://*.telegram.org
 ```
 
@@ -52,6 +54,10 @@ Permissions-Policy: microphone=(self), camera=(), geolocation=()
   использует плагины, не переопределяет `<base>` и не отправляет формы на другие
   адреса; запрет закрывает старые классы атак (подмена базы URL, эксфильтрация
   через форму).
+- **`worker-src 'self'` и `manifest-src 'self'`** — PWA-оболочка (0.6.0-2):
+  сервис-воркер и манифест живут на том же origin (`/sw.js` и
+  `/manifest.webmanifest` собираются Vite вместе со статикой). Внешних источников
+  для них нет вовсе.
 - **`Permissions-Policy: microphone=(self)`** — понадобится экрану голосового
   ввода (P7-T3: `MediaDevices.getUserMedia`); камера и геолокация не нужны
   приложению вовсе, поэтому запрещены сразу.
@@ -87,3 +93,6 @@ Vercel в роли площадки предпочтительнее; выбор
   `<script type="module" src="…">`, а dev-ветка с локальным `initData`
   вырезается из прод-сборки (`import.meta.env.DEV` подменяется на `false`), что
   видно грепом по `dist/`.
+- `worker-src 'self'` и `manifest-src 'self'` — проверяются в
+  `tests/static_headers.rs` (CSP на `/` и на `/assets/*`) и в `web/test/sw.test.js`
+  (содержимое сгенерированного `dist/sw.js`).

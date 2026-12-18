@@ -4,7 +4,14 @@
     <meta charset="utf-8" />
     <!-- Mini App открывается в webview клиента: ширину задаёт Telegram. -->
     <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, minimum-scale=1, user-scalable=no, viewport-fit=cover" />
-    <title>Планир — Mini App</title>
+    <link rel="manifest" href="/manifest.webmanifest" />
+    <link rel="apple-touch-icon" href="/icons/apple-touch-icon.png" />
+    <meta name="theme-color" content="#0f1720" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <meta name="apple-mobile-web-app-title" content="Планир" />
+    <title>Планир</title>
     <!--
       Инлайновых скриптов и стилей здесь нет намеренно: CSP (web/CSP.md) запрещает
       инлайн в `script-src`, а встраивать `<style>` в каркас незачем — экраны
