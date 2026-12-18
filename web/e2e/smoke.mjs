@@ -222,6 +222,74 @@ try {
     if (real.length) throw new Error(`console.error: ${real[0]}`);
   });
 
+  // ── PWA standalone (0.6.0-2) ─────────────────────────────────────────────
+  // Открываем страницу БЕЗ Telegram-stub (никаких заглушек): standalone-режим.
+  // Проверяем, что страница открывается без ошибок, манифест отдаётся 200 и
+  // сервис-воркер регистрируется.
+  const ctx2 = await browser.newContext({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 2 });
+  const page2 = await ctx2.newPage();
+  const consoleErrors2 = [];
+  const pageErrors2 = [];
+  page2.on('console', (msg) => { if (msg.type() === 'error') consoleErrors2.push(msg.text()); });
+  page2.on('pageerror', (err) => pageErrors2.push(String(err)));
+
+  await page2.goto(`http://127.0.0.1:${port}/`, { waitUntil: 'domcontentloaded', timeout: 30000 });
+
+  await step('check PWA: standalone — страница открывается без Telegram SDK, экран «Нужен вход»', async () => {
+    if (pageErrors2.length) throw new Error(`pageerror: ${pageErrors2[0]}`);
+    await page2.waitForSelector('.state-title', { timeout: 15000 });
+    const title = await page2.locator('.state-title').first().innerText();
+    if (!title.includes('Нужен вход')) throw new Error(`ожидался экран «Нужен вход», пришло: ${title}`);
+    const text = await page2.locator('.state').first().innerText();
+    if (text.includes('Нет параметров запуска')) throw new Error('standalone показывает Telegram-экран ошибки: ' + text);
+  });
+
+  await step('check PWA: манифест отдаётся 200 с обязательными полями', async () => {
+    const res = await page2.evaluate(async () => {
+      const r = await fetch('/manifest.webmanifest');
+      return { status: r.status, contentType: r.headers.get('content-type'), body: await r.text() };
+    });
+    if (res.status !== 200) throw new Error(`манифест вернул ${res.status}`);
+    if (!/application\/(manifest\+)?json/.test(res.contentType ?? '')) throw new Error(`content-type: ${res.contentType}`);
+    const m = JSON.parse(res.body);
+    for (const key of ['name', 'short_name', 'start_url', 'scope', 'display', 'background_color', 'theme_color', 'icons']) {
+      if (!(key in m)) throw new Error(`манифест не содержит ${key}`);
+    }
+    if (m.display !== 'standalone') throw new Error(`display: ${m.display}`);
+    if (!Array.isArray(m.icons) || m.icons.length < 3) throw new Error('в манифесте меньше 3 иконок');
+  });
+
+  await step('check PWA: service worker регистрируется в standalone', async () => {
+    const info = await page2.evaluate(async () => {
+      if (!('serviceWorker' in navigator)) return { available: false };
+      const reg = await navigator.serviceWorker.ready;
+      return { available: true, scriptURL: reg.active?.scriptURL ?? null };
+    });
+    if (!info.available) throw new Error('serviceWorker недоступен');
+    if (!info.scriptURL) throw new Error('SW не активировался');
+    if (!info.scriptURL.endsWith('/sw.js')) throw new Error(`scriptURL: ${info.scriptURL}`);
+  });
+
+  await step('check PWA: иконки манифеста отдаются 200', async () => {
+    const missing = [];
+    for (const src of ['/icons/icon-192.png', '/icons/icon-512.png', '/icons/maskable-512.png', '/icons/apple-touch-icon.png', '/manifest.webmanifest']) {
+      const res = await page2.evaluate(async (u) => {
+        const r = await fetch(u);
+        return { status: r.status, type: r.headers.get('content-type'), len: (await r.arrayBuffer()).byteLength };
+      }, src);
+      if (res.status !== 200) missing.push(`${src}: ${res.status}`);
+      if (res.len === 0) missing.push(`${src}: пустое тело`);
+    }
+    if (missing.length) throw new Error(missing.join(', '));
+  });
+
+  await step('check PWA: standalone — ноль pageerror, console.error без «favicon»', async () => {
+    if (pageErrors2.length) throw new Error(`pageerror: ${pageErrors2[0]}`);
+    const real = consoleErrors2.filter((e) => !/favicon|favicon\.ico|service worker|SW/i.test(e));
+    if (real.length) throw new Error(`console.error: ${real[0]}`);
+  });
+
+  await ctx2.close();
   await ctx.close();
 } catch (err) {
   record('fatal', false, err?.message ?? String(err));

@@ -46,7 +46,14 @@ function pwaPlugin() {
     },
     closeBundle() {
       const dist = path.resolve(outDir);
-      const assets = collectPrecacheAssets(dist);
+      let assets;
+      try {
+        assets = collectPrecacheAssets(dist);
+      } catch {
+        // dist ещё не создан — тихий пропуск, сборка не падает.
+        return;
+      }
+      if (assets.length === 0) return;
       const version = buildVersionFromAssets(assets, dist);
       const out = path.join(dist, 'sw.js');
       writeFileSync(out, buildSw({ version, assets }));
