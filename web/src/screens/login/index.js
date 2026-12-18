@@ -54,17 +54,17 @@ export function deriveDeviceName(nav) {
 export function classifyStatus(status) {
   switch (status) {
     case 'pending':
-      return { kind: 'pending', message: 'Ожидаем подтверждение в боте…' };
+      return { kind: 'pending', message: 'Ожидаем подтверждение…' };
     case 'approved':
       return { kind: 'approved', message: 'Вход подтверждён. Переходим…' };
     case 'rejected':
-      return { kind: 'rejected', message: 'Вход отменён. Получите новый код.' };
+      return { kind: 'rejected', message: 'Вход отменён. Попробовать снова' };
     case 'expired':
-      return { kind: 'expired', message: 'Код устарел. Получите новый.' };
+      return { kind: 'expired', message: 'Код устарел. Получить новый' };
     case 'consumed':
       // Токен уже был отдан второму запросу (гонка двух опросов). Показываем
       // как устаревший код — пользователь создаёт новый запрос.
-      return { kind: 'stale', message: 'Код устарел. Получите новый.' };
+      return { kind: 'stale', message: 'Код устарел. Получить новый' };
     default:
       return { kind: 'error', message: 'Неизвестный статус ответа. Спробуйте снова.' };
   }
@@ -188,7 +188,7 @@ export function createLoginController({
     const expiresMs = Number.isFinite(expiresIn) && expiresIn > 0 ? expiresIn * 1000 : maxElapsedMs;
     state.expiresAt = Math.min(state.startedAt + expiresMs, state.startedAt + maxElapsedMs);
     state.phase = 'pending';
-    state.message = 'Ожидаем подтверждение в боте…';
+    state.message = 'Ожидаем подтверждение…';
     notify();
     schedule(state.pollMs);
     return snapshot();
@@ -204,7 +204,7 @@ export function createLoginController({
     }
     if (now() >= state.expiresAt) {
       state.phase = 'expired';
-      state.message = 'Код устарел. Получите новый.';
+      state.message = 'Код устарел. Получить новый';
       notify();
       return;
     }
@@ -339,10 +339,12 @@ export function createLoginScreen({
   });
 
   // ── Статическая каркас-структура ──────────────────────────────────────
-  const titleEl = el('h1', { className: 'login-title', text: 'Вход в «Планир»' });
+  const titleEl = el('h1', { className: 'login-title', text: 'Планир' });
+  const subtitleEl = el('p', { className: 'login-subtitle state-hint', text: 'Вход по коду из Telegram' });
   const noticeEl = el('p', { className: 'login-notice', attrs: { role: 'status', 'aria-live': 'polite' } });
   noticeEl.hidden = true;
   const codeEl = el('div', { className: 'login-code', attrs: { 'aria-live': 'polite' }, text: '—— ——' });
+  const codeHintEl = el('p', { className: 'login-code-hint state-hint', text: 'Введите этот код боту или нажмите «Войти» в сообщении бота' });
   const statusEl = el('p', { className: 'login-status state-hint' });
   const botBtn = el('a', {
     className: 'login-bot button button-primary',
@@ -354,10 +356,10 @@ export function createLoginScreen({
     text: 'Получить новый код',
     attrs: { type: 'button' },
   });
-  const footnoteEl = el('p', { className: 'login-footnote state-hint', text: 'Сканируйте код в боте…' });
+  const footnoteEl = el('p', { className: 'login-footnote state-hint', text: 'Код действителен 10 минут. Попросите новый, если устарел.' });
   const card = el('div', {
     className: 'login-card',
-    children: [titleEl, noticeEl, codeEl, statusEl, botBtn, retryBtn, footnoteEl],
+    children: [titleEl, subtitleEl, noticeEl, codeEl, codeHintEl, statusEl, botBtn, retryBtn, footnoteEl],
   });
 
   const trackDeepLink = (link) => {
@@ -388,7 +390,9 @@ export function createLoginScreen({
       noticeEl.textContent = '';
     }
     statusEl.textContent = snap.message ?? '';
-    titleEl.textContent = 'Вход в «Планир»';
+    titleEl.textContent = 'Планир';
+    subtitleEl.textContent = 'Вход по коду из Telegram';
+    codeHintEl.hidden = !(snap.code && snap.phase !== 'starting' && snap.phase !== 'approved');
     footnoteEl.textContent = snap.phase === 'pending'
       ? 'Откройте бота, нажмите кнопку «Одобрить» — код впустит тебя в приложение.'
       : snap.phase === 'approved'
