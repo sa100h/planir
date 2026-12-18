@@ -321,7 +321,45 @@ test('раннер: 409 — конфликт показывается, опер�
   assert.equal(cached.status, 'in_progress', 'кэш перезаписан ответом сервера (accept-server)');
   assert.equal(cached._pending, false);
   assert.deepEqual(await store.outboxList(), [], 'операция не повторяется');
+  // конфликт записался в meta и был очищен решением пользователя
+  assert.deepEqual(await store.metaGet('conflicts'), {}, 'конфликт очищен после accept-server');
   void runner; // unused
+});
+
+test('раннер: 409 — конфликт остаётся в meta при cancel', async () => {
+  const store = makeMemoryStore();
+  const outbox = createOutbox({ store });
+  const task = { id: 't-cancel', title: 'Локальная', status: 'todo', updatedAt: '2026-12-18T10:00:00Z' };
+  await store.put('tasks', task);
+  await outbox.enqueueStatus(task, 'done');
+  const serverTask = { id: 't-cancel', title: 'С сервера', status: 'in_progress', updatedAt: '2026-12-18T20:00:00Z' };
+  const api = makeApi({
+    PATCH: {
+      [`/tasks/t-cancel/status`]: async () => {
+        const err = new Error('Base updated_at не совпадает');
+        err.status = 409;
+        err.task = serverTask;
+        throw err;
+      },
+    },
+  });
+  const runner = createSyncRunner({
+    api, store,
+    isOnline: () => true,
+    now: () => 1_000_000,
+    setTimeoutFn: () => 0,
+    setIntervalFn: () => 0,
+    clearIntervalFn: () => {},
+    clearTimeoutFn: () => {},
+    onConflict: async () => 'cancel',
+  });
+  await runner.process();
+  const conflicts = await store.metaGet('conflicts');
+  assert.ok(conflicts && Object.keys(conflicts).length === 1, 'конфликт записан в meta (TЗ §5.5)');
+  const stored = Object.values(conflicts)[0];
+  assert.equal(stored.taskId, 't-cancel');
+  assert.equal(stored.serverTask.id, 't-cancel');
+  assert.deepEqual(await store.outboxList(), [], 'операция не повторяется');
 });
 
 test('раннер: 409 keep-mine — операция ставится заново с новой базой', async () => {
