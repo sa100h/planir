@@ -274,10 +274,11 @@ function showUpdateBanner() {
     children: [el('span', { className: 'pwa-update-text', text: UPDATE_BANNER_TEXT }), btn],
   });
   btn.addEventListener('click', () => {
-    const reg = navigator.serviceWorker?.getRegistration?.() ?? null;
-    reg?.waiting?.postMessage?.({ type: 'SKIP_WAITING' });
-    // Подстраховка: если wait не пришло, убежим прямо — старый SW уже
-    // controlает страницу, новый controllerchange сам перезагрузит.
+    // getRegistration() возвращает Promise — ждём его, иначе postMessage
+    // умирает на Promise-обёртке и пользовательский поток обновления мёртв.
+    navigator.serviceWorker?.getRegistration?.()?.then?.((r) => {
+      r?.waiting?.postMessage?.({ type: 'SKIP_WAITING' });
+    })?.catch?.(() => {});
   });
   document.body.append(banner);
 }
