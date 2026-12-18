@@ -5,32 +5,51 @@
 
 import { confirmAction } from '../../components/confirm.js';
 import { checkEditDraft } from '../../components/task-edit.js';
+import { isRetryableError } from '../../offline/outbox.js';
 import { applyLoadError, applyPage, pageQuery } from './logic.js';
 
 /**
  * @typedef {object} BacklogContext
  * @property {object} client клиент API.
+ * @property {object} data слой данных (offline/data.js) — read-through кэш.
  * @property {object} state состояние экрана.
  * @property {() => void} render перерисовать.
  */
 
 /**
- * Загрузить страницу задач.
+ * Загрузить страницу задач через слой данных (ТЗ §5.3): сначала кэш, затем сеть;
+ * при ошибке сети — кэш + признак `offline` (для первой страницы).
  *
  * @param {BacklogContext} ctx
  * @param {{reset: boolean}} options `reset` — заменить список, иначе дописать.
  */
 export async function loadPage(ctx, { reset }) {
-  const { client, state, render } = ctx;
+  const { client, state, render, data } = ctx;
   state.loading = true;
   state.error = null;
   if (reset) {
     state.cursor = null;
+    state.offline = false; // свежий список — красный флаг «офлайн» снимается
   }
   render();
   try {
-    const page = await client.get('/tasks', { query: pageQuery(state.filters, state.cursor) });
+    const page = await data.loadTasks({
+      query: pageQuery(state.filters, state.cursor),
+      reset,
+      onCache: reset
+        ? (snapshot) => {
+            if (snapshot?.tasks?.length) {
+              state.tasks = snapshot.tasks;
+              render();
+            }
+          }
+        : null,
+    });
     Object.assign(state, applyPage(state, page, reset));
+    state.offline = Boolean(page?.offline);
+    if (page?.offline) {
+      state.error = null; // кэш достаточно — ошибка уже свернута слоем данных
+    }
   } catch (error) {
     Object.assign(state, applyLoadError(state, error, reset));
   } finally {
@@ -77,6 +96,18 @@ function optimisticUpdate(state, taskId, patch) {
   return rollback;
 }
 
+
+/** Пометить задачу как «ожидает синхронизации» (бейдж + чип в списке). */
+function markPending(state, taskId) {
+  const index = state.tasks.findIndex((item) => item.id === taskId);
+  if (index >= 0) {
+    state.tasks[index] = { ...state.tasks[index], _pending: true };
+  }
+  if (state.selected && state.selected.id === taskId) {
+    state.selected = { ...state.selected, _pending: true };
+  }
+}
+
 /** Сменить статус выбранной задачи: оптимистично, без перезагрузки. */
 export async function setSelectedStatus(ctx, status) {
   const { client, state, render } = ctx;
@@ -94,8 +125,15 @@ export async function setSelectedStatus(ctx, status) {
     Object.assign(state.tasks[state.tasks.findIndex((item) => item.id === task.id)], saved);
     state.selected = saved;
   } catch (error) {
-    rollback();
-    state.cardError = error?.userMessage ?? error?.message ?? String(error);
+    if (isRetryableError(error) && ctx.outbox) {
+      // Оффлайн (ТЗ §5.4): оптимистичная запись остаётся, операция — в outbox.
+      await ctx.outbox.enqueueStatus(task, status, { baseUpdatedAt: task.updatedAt });
+      markPending(state, task.id);
+      state.cardError = null;
+    } else {
+      rollback();
+      state.cardError = error?.userMessage ?? error?.message ?? String(error);
+    }
   } finally {
     state.busy = false;
     render();
@@ -142,8 +180,15 @@ export async function editSelectedTask(ctx, draft) {
     state.selected = null;
     state.editDraft = null;
   } catch (error) {
-    rollback();
-    state.cardError = error?.userMessage ?? error?.message ?? String(error);
+    if (isRetryableError(error) && ctx.outbox) {
+      // Оффлайн (ТЗ §5.4): оптимистичная правка остаётся, операция update — в outbox.
+      await ctx.outbox.enqueueUpdate(task, payload, { baseUpdatedAt: task.updatedAt });
+      markPending(state, task.id);
+      state.cardError = null;
+    } else {
+      rollback();
+      state.cardError = error?.userMessage ?? error?.message ?? String(error);
+    }
   } finally {
     state.busy = false;
     render();
@@ -179,10 +224,16 @@ export async function removeSelectedTask(ctx) {
     await client.del(`/tasks/${task.id}`);
     state.cardError = null;
   } catch (error) {
-    state.tasks.splice(index >= 0 ? index : 0, 0, original);
-    state.selected = originalSelected;
-    state.editDraft = null;
-    state.cardError = error?.userMessage ?? error?.message ?? String(error);
+    if (isRetryableError(error) && ctx.outbox) {
+      // Оффлайн (ТЗ §5.4): задача уже снята локально; операция delete — в outbox.
+      await ctx.outbox.enqueueDelete(task, { baseUpdatedAt: task.updatedAt });
+      state.cardError = null;
+    } else {
+      state.tasks.splice(index >= 0 ? index : 0, 0, original);
+      state.selected = originalSelected;
+      state.editDraft = null;
+      state.cardError = error?.userMessage ?? error?.message ?? String(error);
+    }
   } finally {
     state.busy = false;
     render();
@@ -221,8 +272,15 @@ export async function doneTask(ctx, task) {
     }
     state.cardError = null;
   } catch (error) {
-    rollback();
-    state.cardError = error?.userMessage ?? error?.message ?? String(error);
+    if (isRetryableError(error) && ctx.outbox) {
+      // Оффлайн (ТЗ §5.4): оптимистичная запись остаётся, операция status — в outbox.
+      await ctx.outbox.enqueueStatus(task, 'done', { baseUpdatedAt: task.updatedAt });
+      markPending(state, task.id);
+      state.cardError = null;
+    } else {
+      rollback();
+      state.cardError = error?.userMessage ?? error?.message ?? String(error);
+    }
   } finally {
     state.busy = false;
     render();
@@ -256,8 +314,15 @@ export async function setTaskPriority(ctx, task, priority) {
     }
     state.cardError = null;
   } catch (error) {
-    rollback();
-    state.cardError = error?.userMessage ?? error?.message ?? String(error);
+    if (isRetryableError(error) && ctx.outbox) {
+      // Оффлайн (ТЗ §5.4): оптимистичная запись остаётся, операция update — в outbox.
+      await ctx.outbox.enqueueUpdate(task, { priority: value }, { baseUpdatedAt: task.updatedAt });
+      markPending(state, task.id);
+      state.cardError = null;
+    } else {
+      rollback();
+      state.cardError = error?.userMessage ?? error?.message ?? String(error);
+    }
   } finally {
     state.busy = false;
     render();
@@ -293,8 +358,14 @@ export async function removeTask(ctx, task) {
     await client.del(`/tasks/${task.id}`);
     state.cardError = null;
   } catch (error) {
-    state.tasks.splice(index >= 0 ? index : 0, 0, original);
-    state.cardError = error?.userMessage ?? error?.message ?? String(error);
+    if (isRetryableError(error) && ctx.outbox) {
+      // Оффлайн (ТЗ §5.4): задача уже снята локально; операция delete — в outbox.
+      await ctx.outbox.enqueueDelete(task, { baseUpdatedAt: task.updatedAt });
+      state.cardError = null;
+    } else {
+      state.tasks.splice(index >= 0 ? index : 0, 0, original);
+      state.cardError = error?.userMessage ?? error?.message ?? String(error);
+    }
   } finally {
     state.busy = false;
     render();

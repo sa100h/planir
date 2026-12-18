@@ -325,6 +325,8 @@ test('bottom-sheet редактирует категорию существую�
     tagCheckboxes().some((node) => node.value === 'дом' && node.checked),
     'тег «дом» из задачи уже отмечен',
   );
+  // ожидаем, пока справочник категорий наконец загрузится и вогнётся в sheet
+  await waitFor(() => tagCheckboxes().some((node) => node.value === 'работа'));
   const workBox = tagCheckboxes().find((node) => node.value === 'работа');
   assert.ok(workBox, 'категория «работа» доступна в форме');
   workBox.checked = true;

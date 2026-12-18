@@ -73,7 +73,7 @@ function rejectFetch(status) {
 
 test('getMe — GET /me', async () => {
   const { calls, fetchImpl } = mockFetch(() => okResponse());
-  const client = createApiClient({ fetchImpl });
+  const client = createApiClient({ fetchImpl, getInitData: () => 'test-init-data' });
   await client.getMe();
   assert.equal(calls.length, 1);
   assert.equal(calls[0].init.method, 'GET');
@@ -82,7 +82,7 @@ test('getMe — GET /me', async () => {
 
 test('updateMe — PUT /me, тело уходит JSON', async () => {
   const { calls, fetchImpl } = mockFetch(() => okResponse());
-  const client = createApiClient({ fetchImpl });
+  const client = createApiClient({ fetchImpl, getInitData: () => 'test-init-data' });
   await client.updateMe({ reminderOffsetMin: 30, notifyEnabled: true });
   assert.equal(calls.length, 1);
   assert.equal(calls[0].init.method, 'PUT');
@@ -96,7 +96,7 @@ test('updateMe — PUT /me, тело уходит JSON', async () => {
 
 test('deleteMe — DELETE /me', async () => {
   const { calls, fetchImpl } = mockFetch(() => okResponse());
-  const client = createApiClient({ fetchImpl });
+  const client = createApiClient({ fetchImpl, getInitData: () => 'test-init-data' });
   await client.deleteMe();
   assert.equal(calls.length, 1);
   assert.equal(calls[0].init.method, 'DELETE');
@@ -106,7 +106,7 @@ test('deleteMe — DELETE /me', async () => {
 
 test('listCalendars — GET /calendars', async () => {
   const { calls, fetchImpl } = mockFetch(() => okResponse());
-  const client = createApiClient({ fetchImpl });
+  const client = createApiClient({ fetchImpl, getInitData: () => 'test-init-data' });
   await client.listCalendars();
   assert.equal(calls.length, 1);
   assert.equal(calls[0].init.method, 'GET');
@@ -115,7 +115,7 @@ test('listCalendars — GET /calendars', async () => {
 
 test('connectCalendar — POST /calendars с body caldav', async () => {
   const { calls, fetchImpl } = mockFetch(() => okResponse());
-  const client = createApiClient({ fetchImpl });
+  const client = createApiClient({ fetchImpl, getInitData: () => 'test-init-data' });
   await client.connectCalendar({
     provider: 'caldav',
     baseUrl: 'https://ical.example.com/caldav',
@@ -136,7 +136,7 @@ test('connectCalendar — POST /calendars с body caldav', async () => {
 
 test('syncCalendar — POST /calendars/{id}/sync', async () => {
   const { calls, fetchImpl } = mockFetch(() => okResponse());
-  const client = createApiClient({ fetchImpl });
+  const client = createApiClient({ fetchImpl, getInitData: () => 'test-init-data' });
   await client.syncCalendar('cal_42');
   assert.equal(calls.length, 1);
   assert.equal(calls[0].init.method, 'POST');
@@ -145,7 +145,7 @@ test('syncCalendar — POST /calendars/{id}/sync', async () => {
 
 test('deleteCalendar — DELETE /calendars/{id}', async () => {
   const { calls, fetchImpl } = mockFetch(() => okResponse());
-  const client = createApiClient({ fetchImpl });
+  const client = createApiClient({ fetchImpl, getInitData: () => 'test-init-data' });
   await client.deleteCalendar('cal_42');
   assert.equal(calls.length, 1);
   assert.equal(calls[0].init.method, 'DELETE');
@@ -156,7 +156,7 @@ test('deleteCalendar — DELETE /calendars/{id}', async () => {
 test('отказы 401/403/409/422 пробрасываются ApiError со своим status', async () => {
   for (const status of [401, 403, 409, 422]) {
     const { fetchImpl } = rejectFetch(status);
-    const client = createApiClient({ fetchImpl });
+    const client = createApiClient({ fetchImpl, getInitData: () => 'test-init-data' });
     await assert.rejects(
       () => client.listCalendars(),
       (err) => {
@@ -174,7 +174,7 @@ test('сетевой сбой: fetch бросает → ApiError status 0 code n
   const fetchImpl = async () => {
     throw new Error('ECONNRESET');
   };
-  const client = createApiClient({ fetchImpl });
+  const client = createApiClient({ fetchImpl, getInitData: () => 'test-init-data' });
   await assert.rejects(
     () => client.getMe(),
     (err) => {
@@ -193,7 +193,7 @@ test('сетевой сбой: AbortError → код timeout, не network_error
     err.name = 'AbortError';
     throw err;
   };
-  const client = createApiClient({ fetchImpl });
+  const client = createApiClient({ fetchImpl, getInitData: () => 'test-init-data' });
   await assert.rejects(
     () => client.getMe(),
     (err) => {
@@ -216,7 +216,7 @@ test('429: Retry-After в заголовке → isRateLimited и retryAfter и�
       return { error: { code: 'rate_limited' } };
     },
   });
-  const client = createApiClient({ fetchImpl });
+  const client = createApiClient({ fetchImpl, getInitData: () => 'test-init-data' });
   await assert.rejects(
     () => client.getMe(),
     (err) => {
@@ -241,7 +241,7 @@ test('403: consentUrl пробрасывается в needsConsent', async () =>
       return { error: { code: 'consent_required', message: 'Нужно согласие', consentUrl: '/privacy' } };
     },
   });
-  const client = createApiClient({ fetchImpl });
+  const client = createApiClient({ fetchImpl, getInitData: () => 'test-init-data' });
   await assert.rejects(
     () => client.getMe(),
     (err) => {
@@ -266,7 +266,7 @@ test('успех с не-JSON телом → ApiError invalid_json', async () =>
       throw new Error('parse');
     },
   });
-  const client = createApiClient({ fetchImpl });
+  const client = createApiClient({ fetchImpl, getInitData: () => 'test-init-data' });
   await assert.rejects(
     () => client.getMe(),
     (err) => {
@@ -289,7 +289,7 @@ test('204: пустое тело → null', async () => {
       return {};
     },
   });
-  const client = createApiClient({ fetchImpl });
+  const client = createApiClient({ fetchImpl, getInitData: () => 'test-init-data' });
   assert.equal(await client.deleteMe(), null);
 });
 
@@ -306,7 +306,7 @@ test('content-length: 0 → null', async () => {
       return {};
     },
   });
-  const client = createApiClient({ fetchImpl });
+  const client = createApiClient({ fetchImpl, getInitData: () => 'test-init-data' });
   assert.equal(await client.getMe(), null);
 });
 
@@ -333,7 +333,7 @@ test('401: onUnauthorized вызывается один раз, и запрос 
   const onUnauthorized = () => {
     calls += 1;
   };
-  const client = createApiClient({ fetchImpl, onUnauthorized });
+  const client = createApiClient({ fetchImpl, getInitData: () => 'test-init-data', onUnauthorized });
   await assert.rejects(() => client.getMe());
   assert.equal(calls, 1, 'onUnauthorized — ровно один раз');
   assert.equal(fetches, 1, 'повтора запроса нет: fetch вызван один раз');
@@ -341,7 +341,7 @@ test('401: onUnauthorized вызывается один раз, и запрос 
 
 test('upload: тело — FormData, без content-type вручную (boundary ставит браузер)', async () => {
   const { calls, fetchImpl } = mockFetch(() => okResponse());
-  const client = createApiClient({ fetchImpl });
+  const client = createApiClient({ fetchImpl, getInitData: () => 'test-init-data' });
   const fakeForm = { __isForm: true };
   await client.upload('/voice', fakeForm);
   assert.equal(calls.length, 1);
@@ -352,7 +352,7 @@ test('upload: тело — FormData, без content-type вручную (boundar
 
 test('patch: метод PATCH уходит как есть, тело — JSON', async () => {
   const { calls, fetchImpl } = mockFetch(() => okResponse());
-  const client = createApiClient({ fetchImpl });
+  const client = createApiClient({ fetchImpl, getInitData: () => 'test-init-data' });
   await client.patch('/me', { notifyEnabled: false });
   assert.equal(calls[0].init.method, 'PATCH');
   assert.deepEqual(JSON.parse(calls[0].init.body), { notifyEnabled: false });
@@ -369,4 +369,33 @@ test('ApiError: геттеры по коду ответа и userMessage по ф
   // userMessage: при пустом сообщении — разбор по коду/состоянию.
   assert.equal(mk(401).userMessage, 'Сессия Mini App недействительна: откройте приложение заново.');
   assert.equal(mk(0).userMessage, 'Сервер недоступен: проверьте соединение.');
+});
+
+test('getMyFeedback и postFeedback разворачивают { data: ... } конверт сервера (0.5.1)', async () => {
+  const jsonResp = (obj) => ({
+    ok: true,
+    status: 200,
+    statusText: 'OK',
+    headers: { get: () => 'application/json' },
+    async text() {
+      return JSON.stringify(obj);
+    },
+  });
+  const { fetchImpl } = mockFetch((url, init) => {
+    if (init.method === 'GET' && url.href.includes('/me/feedback')) {
+      return jsonResp({ data: { items: [{ id: 'f1', title: 'Баг' }], total: 1 } });
+    }
+    return jsonResp({ data: { id: 'f2', status: 'new' } });
+  });
+  const client = createApiClient({ fetchImpl, getInitData: () => 'test-init-data' });
+  const list = await client.getMyFeedback({ limit: 10, offset: 0 });
+  assert.equal(list.total, 1);
+  assert.equal(list.items[0].id, 'f1');
+
+  globalThis.FormData = class {
+    constructor() { this.fields = []; }
+    append(k, v) { this.fields.push([k, v]); }
+  };
+  const created = await client.postFeedback({ kind: 'bug', screen: 'backlog', title: 'Тест', body: 'Описание достаточной длины' });
+  assert.equal(created.id, 'f2');
 });

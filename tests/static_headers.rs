@@ -101,8 +101,10 @@ async fn app() -> Result<(), Box<dyn Error>> {
     assert!(
         csp.contains("default-src 'self'")
             && csp.contains("script-src 'self'")
+            && csp.contains("worker-src 'self'")
+            && csp.contains("manifest-src 'self'")
             && csp.contains("frame-ancestors 'self'"),
-        "CSP на `/` должен содержать default-src/script-src/frame-ancestors, получил: {csp:?}"
+        "CSP на `/` должен содержать default-src/script-src/worker-src/manifest-src/frame-ancestors, получил: {csp:?}"
     );
     let nosniff = headers
         .get("x-content-type-options")

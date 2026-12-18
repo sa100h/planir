@@ -2212,3 +2212,403 @@ async fn patch_null_clears_due_start_description() -> Result<(), Box<dyn Error>>
     );
     Ok(())
 }
+
+// ─── 0.6.0-3 · Идемпотентный create и base_updated_at ───────────────────────
+
+/// Повторный create с тем же id — 200, без дубля и без изменения created_at.
+#[tokio::test]
+async fn create_with_id_is_idempotent() -> Result<(), Box<dyn Error>> {
+    let Some(app) = live_app().await? else {
+        return Ok(());
+    };
+    let uid = unique_uid();
+    let user_id = app.consented_user(uid).await?;
+
+    let id = Uuid::new_v4();
+    let body = json!({ "title": "Идемпотентная задача", "id": id.to_string() });
+
+    let response = app
+        .call(Method::POST, "/api/v1/tasks", uid, Some(body.clone()))
+        .await?;
+    assert_eq!(
+        response.status(),
+        StatusCode::CREATED,
+        "первый create обязано возвращать 201: {}",
+        response.text().await?
+    );
+    let first: Value = response.json().await?;
+    let first_created = first["createdAt"].as_str().unwrap_or_default().to_owned();
+    assert_eq!(id_of(&first), id, "id задачи из тела — в ответ: {first}");
+
+    // Повтор с тем же id и другим заголовком — 200 без дубля и без изменения created_at.
+    let response = app
+        .call(
+            Method::POST,
+            "/api/v1/tasks",
+            uid,
+            Some(json!({ "title": "Другой заголовок", "id": id.to_string() })),
+        )
+        .await?;
+    assert_eq!(
+        response.status(),
+        StatusCode::OK,
+        "повтор create обязано возвращать 200: {}",
+        response.text().await?
+    );
+    let second: Value = response.json().await?;
+    assert_eq!(
+        second["createdAt"], first_created,
+        "created_at не изменился"
+    );
+    assert_eq!(
+        second["title"], first["title"],
+        "повтор не меняет заголовок задачи: {second}"
+    );
+    assert_eq!(
+        app.task_count(user_id).await?,
+        1,
+        "повтор create не создаёт второго дубля"
+    );
+    Ok(())
+}
+
+/// Чужой id — 409 (невалидный иначе create не может его отобрать).
+#[tokio::test]
+async fn create_with_foreign_id_returns_409() -> Result<(), Box<dyn Error>> {
+    let Some(app) = live_app().await? else {
+        return Ok(());
+    };
+    let uid = unique_uid();
+    let other_uid = unique_uid();
+    app.consented_user(uid).await?;
+    app.consented_user(other_uid).await?;
+
+    let task = app.create(uid, "Моя задача", json!({})).await?;
+    let foreign_id = id_of(&task);
+
+    let response = app
+        .call(
+            Method::POST,
+            "/api/v1/tasks",
+            other_uid,
+            Some(json!({ "title": "Подмена", "id": foreign_id.to_string() })),
+        )
+        .await?;
+    assert_eq!(
+        response.status(),
+        StatusCode::CONFLICT,
+        "чужой id обязано давать 409: {}",
+        response.text().await?
+    );
+    let body: Value = response.json().await?;
+    let (code, _) = error_of(&body);
+    assert_eq!(code, "conflict", "тело отказа: {body}");
+    Ok(())
+}
+
+/// Невалидный UUID в `id` — 422.
+#[tokio::test]
+async fn create_with_invalid_id_returns_422() -> Result<(), Box<dyn Error>> {
+    let Some(app) = live_app().await? else {
+        return Ok(());
+    };
+    let uid = unique_uid();
+    app.consented_user(uid).await?;
+
+    let response = app
+        .call(
+            Method::POST,
+            "/api/v1/tasks",
+            uid,
+            Some(json!({ "title": "Плохой id", "id": "not-a-uuid" })),
+        )
+        .await?;
+    assert_eq!(
+        response.status(),
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "невалидный UUID обязано давать 422: {}",
+        response.text().await?
+    );
+    Ok(())
+}
+
+/// PATCH с рассогласованным `base_updated_at` — 409 с телом задачи; без базы — прежнее поведение.
+#[tokio::test]
+async fn patch_with_stale_base_returns_409_and_task() -> Result<(), Box<dyn Error>> {
+    let Some(app) = live_app().await? else {
+        return Ok(());
+    };
+    let uid = unique_uid();
+    app.consented_user(uid).await?;
+
+    let task = app.create(uid, "Исходная задача", json!({})).await?;
+    let id = id_of(&task);
+    let path = format!("/api/v1/tasks/{id}");
+    let stale_base = task["updatedAt"].as_str().unwrap_or_default().to_owned();
+
+    // Изменяем задачу — updated_at двигается вперёд.
+    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    let response = app
+        .call(
+            Method::PATCH,
+            &path,
+            uid,
+            Some(json!({ "title": "Изменено" })),
+        )
+        .await?;
+    assert_eq!(response.status(), StatusCode::OK);
+
+    // PATCH с устаревшей базой — 409, тело содержит код и текущую задачу.
+    let response = app
+        .call(
+            Method::PATCH,
+            &path,
+            uid,
+            Some(json!({ "title": "Запоздалый патч", "base_updated_at": stale_base })),
+        )
+        .await?;
+    assert_eq!(
+        response.status(),
+        StatusCode::CONFLICT,
+        "устаревшая база обязано давать 409: {}",
+        response.text().await?
+    );
+    let body: Value = response.json().await?;
+    assert_eq!(body["error"]["code"], "conflict", "тело: {body}");
+    assert!(
+        body["error"]["message"]
+            .as_str()
+            .is_some_and(|m| m.contains("изменена")),
+        "сообщение обязано содержать «изменена»: {body}"
+    );
+    assert_eq!(
+        body["error"]["task"]["title"], "Изменено",
+        "тело содержит текущую задачу: {body}"
+    );
+
+    // PATCH без базы продолжает работать (старое поведение).
+    let response = app
+        .call(Method::PATCH, &path, uid, Some(json!({ "title": "Опять" })))
+        .await?;
+    assert_eq!(
+        response.status(),
+        StatusCode::OK,
+        "без базы поведение не меняется: {}",
+        response.text().await?
+    );
+    Ok(())
+}
+
+/// PATCH с свежей базой — 200.
+#[tokio::test]
+async fn patch_with_fresh_base_succeeds() -> Result<(), Box<dyn Error>> {
+    let Some(app) = live_app().await? else {
+        return Ok(());
+    };
+    let uid = unique_uid();
+    app.consented_user(uid).await?;
+
+    let task = app.create(uid, "Свежая база", json!({})).await?;
+    let id = id_of(&task);
+    let path = format!("/api/v1/tasks/{id}");
+    let base = task["updatedAt"].as_str().unwrap_or_default().to_owned();
+
+    let response = app
+        .call(
+            Method::PATCH,
+            &path,
+            uid,
+            Some(json!({ "title": "Новое название", "base_updated_at": base })),
+        )
+        .await?;
+    assert_eq!(
+        response.status(),
+        StatusCode::OK,
+        "свежая база обязано пропускать патч: {}",
+        response.text().await?
+    );
+    Ok(())
+}
+
+/// Заголовок `If-Unmodified-Since` работает вместо тела.
+#[tokio::test]
+async fn patch_with_if_unmodified_since_header_conflicts() -> Result<(), Box<dyn Error>> {
+    let Some(app) = live_app().await? else {
+        return Ok(());
+    };
+    let uid = unique_uid();
+    app.consented_user(uid).await?;
+
+    let task = app.create(uid, "Заголовок", json!({})).await?;
+    let id = id_of(&task);
+    let path = format!("/api/v1/tasks/{id}");
+    let stale_base = task["updatedAt"].as_str().unwrap_or_default().to_owned();
+
+    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    let response = app
+        .call(
+            Method::PATCH,
+            &path,
+            uid,
+            Some(json!({ "title": "Изменено" })),
+        )
+        .await?;
+    assert_eq!(response.status(), StatusCode::OK);
+
+    // Заголовок с устаревшей базой → 409.
+    let auth = app.init_data(uid)?;
+    let response = app
+        .client
+        .request(Method::PATCH, app.url(&path))
+        .header(INIT_DATA_HEADER, &auth)
+        .header("if-unmodified-since", &stale_base)
+        .header("content-type", "application/json")
+        .json(&json!({ "title": "Запоздалый" }))
+        .send()
+        .await?;
+    assert_eq!(
+        response.status(),
+        StatusCode::CONFLICT,
+        "устаревший заголовок обязано давать 409: {}",
+        response.text().await?
+    );
+
+    // Заголовок с свежей базой → 200.
+    let current = app.call(Method::GET, &path, uid, None).await?;
+    let current: Value = current.json().await?;
+    let fresh = current["updatedAt"].as_str().unwrap_or_default().to_owned();
+    let response = app
+        .client
+        .request(Method::PATCH, app.url(&path))
+        .header(INIT_DATA_HEADER, &auth)
+        .header("if-unmodified-since", &fresh)
+        .header("content-type", "application/json")
+        .json(&json!({ "title": "Свежий" }))
+        .send()
+        .await?;
+    assert_eq!(
+        response.status(),
+        StatusCode::OK,
+        "свежий заголовок обязано пропускать патч: {}",
+        response.text().await?
+    );
+    Ok(())
+}
+
+/// Смена статуса с устаревшей базой — 409.
+#[tokio::test]
+async fn status_patch_with_stale_base_returns_409() -> Result<(), Box<dyn Error>> {
+    let Some(app) = live_app().await? else {
+        return Ok(());
+    };
+    let uid = unique_uid();
+    app.consented_user(uid).await?;
+
+    let task = app.create(uid, "Статус", json!({})).await?;
+    let id = id_of(&task);
+    let path = format!("/api/v1/tasks/{id}/status");
+    let stale_base = task["updatedAt"].as_str().unwrap_or_default().to_owned();
+
+    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    let response = app
+        .call(Method::PATCH, &path, uid, Some(json!({ "status": "done" })))
+        .await?;
+    assert_eq!(response.status(), StatusCode::OK);
+
+    let response = app
+        .call(
+            Method::PATCH,
+            &path,
+            uid,
+            Some(json!({ "status": "done", "base_updated_at": stale_base })),
+        )
+        .await?;
+    assert_eq!(
+        response.status(),
+        StatusCode::CONFLICT,
+        "устаревшая база обязано давать 409: {}",
+        response.text().await?
+    );
+    let body: Value = response.json().await?;
+    assert_eq!(body["error"]["code"], "conflict", "тело: {body}");
+    Ok(())
+}
+
+/// DELETE с устаревшей базой — 409 и задача не удаляется; без базы — прежнее поведение.
+#[tokio::test]
+async fn delete_with_stale_base_returns_409_and_keeps_task() -> Result<(), Box<dyn Error>> {
+    let Some(app) = live_app().await? else {
+        return Ok(());
+    };
+    let uid = unique_uid();
+    app.consented_user(uid).await?;
+
+    let task = app.create(uid, "Удалить?", json!({})).await?;
+    let id = id_of(&task);
+    let path = format!("/api/v1/tasks/{id}");
+    let stale_base = task["updatedAt"].as_str().unwrap_or_default().to_owned();
+
+    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    let response = app
+        .call(
+            Method::PATCH,
+            &path,
+            uid,
+            Some(json!({ "title": "Изменено" })),
+        )
+        .await?;
+    assert_eq!(response.status(), StatusCode::OK);
+
+    // DELETE с устаревшей базой в заголовке → 409, задача жива.
+    let auth = app.init_data(uid)?;
+    let response = app
+        .client
+        .request(Method::DELETE, app.url(&path))
+        .header(INIT_DATA_HEADER, &auth)
+        .header("if-unmodified-since", &stale_base)
+        .send()
+        .await?;
+    assert_eq!(
+        response.status(),
+        StatusCode::CONFLICT,
+        "устаревший заголовок обязано давать 409: {}",
+        response.text().await?
+    );
+    let body: Value = response.json().await?;
+    assert_eq!(body["error"]["code"], "conflict", "тело: {body}");
+    let row = app.task_from_db(id).await?;
+    assert!(row.is_some(), "задача не удалена при 409: {row:?}");
+
+    // DELETE без базы → 204.
+    let response = app.call(Method::DELETE, &path, uid, None).await?;
+    assert_eq!(
+        response.status(),
+        StatusCode::NO_CONTENT,
+        "без базы удаление продолжает работать: {}",
+        response.text().await?
+    );
+    Ok(())
+}
+
+/// GET /api/v1/tasks отдаёт updated_at в каждом элементе.
+#[tokio::test]
+async fn list_includes_updated_at() -> Result<(), Box<dyn Error>> {
+    let Some(app) = live_app().await? else {
+        return Ok(());
+    };
+    let uid = unique_uid();
+    app.consented_user(uid).await?;
+    app.create(uid, "Первая", json!({})).await?;
+    app.create(uid, "Вторая", json!({})).await?;
+
+    let page = app.page(uid, "").await?;
+    let tasks = page["tasks"].as_array().cloned().unwrap_or_default();
+    assert!(!tasks.is_empty(), "список не пуст: {page}");
+    for task in &tasks {
+        assert!(
+            task["updatedAt"].as_str().is_some_and(|s| !s.is_empty()),
+            "updatedAt обязано присутствовать: {task}"
+        );
+    }
+    Ok(())
+}
