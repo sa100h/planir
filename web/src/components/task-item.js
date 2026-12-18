@@ -51,6 +51,10 @@ export function createTaskItem(task, { onOpen, onDone, onMenu, onDragAction, now
   const meta = el('div', {
     className: 'task-meta',
     children: [
+      ...(task._pending ? [el('span', {
+        className: 'chip chip-pending',
+        text: 'Ожидание синхронизации',
+      })] : []),
       el('span', {
         className: `chip chip-status chip-${task.status}`,
         text: STATUS_LABELS[task.status] ?? task.status,
