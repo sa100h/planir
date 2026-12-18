@@ -44,6 +44,7 @@ export function buildVersion(assets) {
 // компактности хэшируем содержимое файла: изменения в dist/ меняют версию.
 export function buildVersionFromAssets(assets, distDir) {
   const h = crypto.createHash('sha256');
+  h.update(SW_BODY); // схема SW — правки обработчиков (B1) обязаны менять версию
   for (const a of assets) {
     const abs = path.join(distDir, a.replace(/^\//, ''));
     try {

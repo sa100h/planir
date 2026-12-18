@@ -67,11 +67,23 @@ function apiHandler(req, res) {
   return json(res, 404, { error: { code: 'not_found', message: 'no mock for ' + p } });
 }
 
+// sw.js обслуживается из памяти, чтобы шаг e2e мог «доставить новую версию»
+// (B1: новый SW должен доставиться и дождаться пользователя, а не активироваться
+// сразу при установке).
+let swBody = null;
+let swSwapCount = 0;
+try { swBody = await readFile(path.join(DIST_DIR, 'sw.js'), 'utf8'); } catch { swBody = null; }
+
 async function serveStatic(req, res) {
   const url = new URL(req.url, 'http://127.0.0.1');
   let p = decodeURIComponent(url.pathname);
   if (p === '/' || p === '') p = '/index.html';
   if (p === '/favicon.ico') { res.writeHead(204); res.end(); return; }
+  if (p === '/sw.js' && swBody !== null) {
+    res.writeHead(200, { 'Content-Type': MIME['.js'], 'Cache-Control': 'no-cache' });
+    res.end(swBody);
+    return;
+  }
   const file = path.join(DIST_DIR, p.replace(/^[/\\]+/, ''));
   if (!file.startsWith(DIST_DIR)) { res.writeHead(403); res.end('forbidden'); return; }
   let data;
@@ -81,6 +93,14 @@ async function serveStatic(req, res) {
 }
 
 const server = createServer((req, res) => {
+  if (req.url.startsWith('/__sw_swap')) {
+    // «новая версия» sw.js: то же тело + маркер — браузер увидит отличие и обновится
+    swSwapCount += 1;
+    if (swBody !== null) swBody += `\n// __e2e_sw_update_marker__ v${swSwapCount}\n`;
+    res.writeHead(200, { 'Content-Type': 'text/plain' });
+    res.end('ok');
+    return;
+  }
   if (req.url.startsWith('/api/v1/')) return apiHandler(req, res);
   return serveStatic(req, res);
 });
@@ -262,12 +282,47 @@ try {
   await step('check PWA: service worker регистрируется в standalone', async () => {
     const info = await page2.evaluate(async () => {
       if (!('serviceWorker' in navigator)) return { available: false };
-      const reg = await navigator.serviceWorker.ready;
-      return { available: true, scriptURL: reg.active?.scriptURL ?? null };
+      for (let i = 0; i < 100; i++) {
+        const r = await navigator.serviceWorker.getRegistration();
+        if (r && (r.active || r.waiting)) {
+          const worker = r.active || r.waiting;
+          return { available: true, scriptURL: worker?.scriptURL ?? null };
+        }
+        await new Promise((res) => setTimeout(res, 200));
+      }
+      return { available: false };
     });
-    if (!info.available) throw new Error('serviceWorker недоступен');
-    if (!info.scriptURL) throw new Error('SW не активировался');
-    if (!info.scriptURL.endsWith('/sw.js')) throw new Error(`scriptURL: ${info.scriptURL}`);
+    if (!info.available) throw new Error('SW registration не появилась');
+    if (!info.scriptURL?.endsWith('/sw.js')) throw new Error(`scriptURL: ${info.scriptURL}`);
+  });
+
+  await step('check PWA: обновление SW (B1) — баннер → клик → reload → новая версия активирована', async () => {
+    // Страница загрузилась контролируемой (первая установка SW активируется браузером сама).
+    // Обновление: сервер отдаёт новую версию sw.js (из памяти сервера).
+    await page2.evaluate(async () => { await fetch('/__sw_swap'); });
+    await page2.evaluate(async () => {
+      const r = await navigator.serviceWorker.getRegistration();
+      if (!r) throw new Error('registration не найден');
+      await r.update();
+    });
+    // Новая версия загрузилась и ждёт приёма — баннер виден, reload НЕ происходит
+    // без действия пользователя (B1: никакого немедленного skipWaiting).
+    await page2.waitForSelector('.pwa-update', { timeout: 15000 });
+    // Клик по «Перезагрузить» → SKIP_WAITING → активация → controllerchange → reload.
+    await Promise.all([
+      page2.waitForNavigation({ timeout: 30000 }),
+      page2.locator('.pwa-update-btn').click(),
+    ]);
+    // После reload страница под новой версией SW.
+    await page2.waitForFunction(async () => {
+      const r = await navigator.serviceWorker.getRegistration();
+      return !!r && !!r.active && !r.waiting;
+    }, { timeout: 15000 });
+    const info = await page2.evaluate(async () => {
+      const r = await navigator.serviceWorker.getRegistration();
+      return { active: r?.active?.scriptURL ?? null };
+    });
+    if (!info.active?.endsWith('/sw.js')) throw new Error(`новый SW не активировался: ${info.active}`);
   });
 
   await step('check PWA: иконки манифеста отдаются 200', async () => {
