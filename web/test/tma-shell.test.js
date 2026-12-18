@@ -207,7 +207,7 @@ test('каркас: размер diagLine не включает сырые да�
   assert.equal(line.includes('пользователь'), false);
 });
 
-test('запуск без initData: экран состояния, а не строка статуса', async () => {
+test('запуск без Telegram SDK: экран входа (standalone), а не строка статуса', async () => {
   installFakeEnv();
   await bootstrapPage();
 
@@ -216,15 +216,16 @@ test('запуск без initData: экран состояния, а не ст�
   assert.equal(app.querySelector('#app-status'), null, 'в разметке нет #app-status');
 
   const rendered = app.textContent;
-  assert.match(rendered, /Нет параметров запуска/, 'без initData показывается экран состояния');
+  assert.match(rendered, /Нужен вход/, 'без initData и токена в standalone показывается экран входа');
   assert.equal(rendered.includes('профиль получен'), false, 'строки статуса нет');
 
   const diag = globalThis.plannir?.diag;
   assert.ok(diag, 'plannir.diag должен существовать после запуска');
-  for (const field of ['inTelegram', 'hasInitData', 'user', 'consentAt']) {
+  for (const field of ['inTelegram', 'mode', 'hasInitData', 'user', 'consentAt']) {
     assert.ok(field in diag, `plannir.diag должен содержать поле ${field}`);
   }
   assert.equal(diag.inTelegram, false);
+  assert.equal(diag.mode, 'standalone');
   assert.equal(diag.hasInitData, false);
   assert.equal(diag.user, null);
   assert.equal(diag.consentAt, null);
@@ -235,5 +236,5 @@ test('запуск без initData: plannir.diag живёт после заве�
   await bootstrapPage();
   const diag = globalThis.plannir?.diag;
   assert.ok(diag);
-  assert.deepEqual(Object.keys(diag).sort(), ['consentAt', 'hasInitData', 'inTelegram', 'user']);
+  assert.deepEqual(Object.keys(diag).sort(), ['consentAt', 'hasInitData', 'inTelegram', 'mode', 'user']);
 });
