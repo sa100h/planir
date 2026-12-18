@@ -24,6 +24,8 @@ import {
   viewport,
 } from '@tma.js/sdk';
 import { createApiClient, DEFAULT_BASE_URL } from './api.js';
+import { createOfflineStore } from './offline/store.js';
+import { createDataLayer } from './offline/data.js';
 import { el, mount } from './components/dom.js';
 import { createDock } from './components/nav.js';
 import { createMenuSheet } from './components/menu-sheet.js';
@@ -476,6 +478,12 @@ export async function bootstrapPage({ fetchImpl = undefined } = {}) {
   // и **не** требует согласия (в отличие от `/api/v1/me`, который до согласия
   // отдаёт 403 со ссылкой на политику — это отдельная ветка интерфейса, P8-T1).
   const client = createClient(fetchImpl ? { fetchImpl } : {});
+
+  // Офлайн-хранилище IndexedDB + read-through слой данных (0.6.0-3, ТЗ §5.1–5.3).
+  // Без IndexedDB (private mode) деградуирует в чистый сетевой слой — экраны
+  // работают как раньше.
+  const offlineStore = createOfflineStore();
+  const dataLayer = createDataLayer({ api: client, store: offlineStore });
   try {
     const profile = await client.post('/auth/whoami');
     diag.consentAt = profile?.consentAt ?? null;
@@ -498,6 +506,7 @@ export async function bootstrapPage({ fetchImpl = undefined } = {}) {
       const screens = {
         backlog: createBacklogScreen({
           client,
+          data: dataLayer,
           container: body,
           view: isValidView(savedView) ? savedView : 'list',
         }),
@@ -505,8 +514,8 @@ export async function bootstrapPage({ fetchImpl = undefined } = {}) {
         // получилось» (и обновление тянет свежие данные).
         create: createCreateScreen({ client, container: body, onCreated: () => show('backlog') }),
         voice: createVoiceScreen({ client, container: body, onApproved: () => show('backlog') }),
-        calendar: createCalendarScreen({ client, container: body }),
-        settings: createSettingsScreen({ client, container: body, onFeedback: () => show('feedback') }),
+        calendar: createCalendarScreen({ client, data: dataLayer, container: body }),
+        settings: createSettingsScreen({ client, data: dataLayer, container: body, onFeedback: () => show('feedback') }),
         feedback: createFeedbackScreen({
           client,
           mountNode: body,

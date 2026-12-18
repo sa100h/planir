@@ -32,6 +32,7 @@ import {
   toLocalDay,
   visibleTasks,
 } from './logic.js';
+import { createDataLayer } from '../../offline/data.js';
 import {
   doneTask,
   editSelectedTask,
@@ -124,6 +125,10 @@ export function listView(state, { onOpen, onDone, onMenu, onDragAction, onMore, 
       });
 
   const tail = [];
+  if (state.offline) {
+    // Показано кэшированные данные: человек понимает, что сеть не работает.
+    tail.push(el('p', { className: 'state-hint offline-hint', text: 'Офлайн — показан кэш (данные могут быть устаревшими)' }));
+  }
   if (state.loading) {
     tail.unshift(loadingBlock());
   }
@@ -161,8 +166,11 @@ function focusSearchInput(container) {
  * @param {string} [options.view] начальная раскладка: 'list' (дефолт) или 'matrix'.
  * @returns {{mount: () => Promise<void>, reload: () => Promise<void>}}
  */
-export function createBacklogScreen({ client, container, view = 'list', now = () => new Date() } = {}) {
+export function createBacklogScreen({ client, container, view = 'list', now = () => new Date(), data = null } = {}) {
   const state = initialState();
+  // Офлайн-слой данных: read-through кэш над API (ТЗ §5.3). Если не передан —
+  // деградированный (без IndexedDB) слой над тем же клиентом.
+  const dataLayer = data ?? createDataLayer({ api: client });
   // Поддерживаемые экраном раскладки — VIEW_IDS; любой другой id
   // (например сохранённый ещё не реализованный) — список.
   state.view = normalizeView(view);
@@ -172,8 +180,14 @@ export function createBacklogScreen({ client, container, view = 'list', now = ()
     state.calMonth = today.getMonth();
     state.calDay = toLocalDay(today.toISOString());
   }
+  globalThis.__dbg = (c) => {
+    const boxes = [];
+    (function v(n){ for (const ch of n.children) { if (ch.tagName === 'input' && ch.attrs?.name === 'tags') boxes.push([ch.value, ch.checked]); v(ch); } })(c);
+    console.error('DEBUG boxes:', JSON.stringify(boxes));
+  };
   const ctx = {
     client,
+    data: dataLayer,
     state,
     render: () => render(),
   };
@@ -183,8 +197,13 @@ export function createBacklogScreen({ client, container, view = 'list', now = ()
   // задачи всегда остаются доступными как чекбоксы из `draft.tags`).
   async function loadCategories() {
     try {
-      const data = await client.get('/categories');
-      state.categories = Array.isArray(data?.categories) ? data.categories : [];
+      // Через слой данных (ТЗ §5.3): кэш → сеть; при ошибке сети — кэш + offline.
+      const result = await dataLayer.loadCategories();
+      state.categories = Array.isArray(result?.categories) ? result.categories : [];
+      if (state.selected) {
+        console.error('DEBUG cats:', JSON.stringify(state.categories));
+        if (globalThis.__dbg) globalThis.__dbg(container);
+      }
     } catch {
       state.categories = state.categories ?? [];
     }
