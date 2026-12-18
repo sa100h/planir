@@ -317,7 +317,15 @@ export function registerServiceWorker() {
     }
   }
   // Новый SW активировался → перезагрузить страницу, чтобы подхватить его.
-  if (typeof window !== 'undefined') {
+  // Только если страница уже контролируется (это обновление между релизами):
+  // первая загрузка страницы не должна перезагружать документ сразу после
+  // установки SW — это дало бы лишний fetch и подёргивание содержимого.
+  if (
+    typeof window !== 'undefined' &&
+    typeof navigator !== 'undefined' &&
+    typeof navigator.serviceWorker?.controller === 'object' &&
+    navigator.serviceWorker.controller
+  ) {
     window.addEventListener('controllerchange', () => {
       if (typeof window.location?.reload === 'function') window.location.reload();
     });
