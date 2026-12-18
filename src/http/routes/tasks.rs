@@ -40,8 +40,8 @@
 
 use axum::Json;
 use axum::Router;
-use axum::extract::{Path, Query, State};
 use axum::body::Bytes;
+use axum::extract::{Path, Query, State};
 use axum::http::header::IF_UNMODIFIED_SINCE;
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
@@ -86,7 +86,10 @@ pub fn router() -> Router<AppState> {
 ///
 /// # Ошибки
 /// `AppError::Validation` — заголовок есть, но значение не parse ISO-8601 (422).
-fn base_updated_at(headers: &HeaderMap, body_value: Option<DateTime<Utc>>) -> Result<Option<DateTime<Utc>>, AppError> {
+fn base_updated_at(
+    headers: &HeaderMap,
+    body_value: Option<DateTime<Utc>>,
+) -> Result<Option<DateTime<Utc>>, AppError> {
     let Some(raw) = headers.get(IF_UNMODIFIED_SINCE) else {
         return Ok(body_value);
     };
@@ -117,10 +120,10 @@ fn conflict_response(task: &Task) -> Response {
 
 /// Проверка `base_updated_at`: если задача изменена после базы — 409.
 /// `Ok(())` — разрешено продолжать.
-fn ensure_fresh(task: &Task, base: Option<DateTime<Utc>>) -> Result<(), Response> {
+fn ensure_fresh(task: &Task, base: Option<DateTime<Utc>>) -> Option<Response> {
     match base {
-        Some(base) if task.updated_at > base => Err(conflict_response(task)),
-        _ => Ok(()),
+        Some(base) if task.updated_at > base => Some(conflict_response(task)),
+        _ => None,
     }
 }
 
@@ -180,16 +183,15 @@ async fn create_task(
     // задачи с таким id у пользователя. Повтор → 200 без дубля и без
     // изменения created_at; чужий id → 409 (неотличимость от 404 намеренно
     // не соблюдается для id, заданный клиентом: 409 явно сообщает о коллизии).
-    if let Some(id) = id {
-        if let Some(existing) = repo::get_any_user(state.pool(), id)
+    if let Some(id) = id
+        && let Some(existing) = repo::get_any_user(state.pool(), id)
             .await
             .map_err(task_error)?
-        {
-            if existing.user_id == profile.id {
-                return Ok((StatusCode::OK, Json(existing)).into_response());
-            }
-            return Err(AppError::Conflict("id задачи занят".to_owned()));
+    {
+        if existing.user_id == profile.id {
+            return Ok((StatusCode::OK, Json(existing)).into_response());
         }
+        return Err(AppError::Conflict("id задачи занят".to_owned()));
     }
 
     let task = repo::insert_with_id(
@@ -266,7 +268,7 @@ async fn update_task(
         .map_err(task_error)?
         .ok_or(AppError::NotFound)?;
 
-    if let Err(resp) = ensure_fresh(&current, base) {
+    if let Some(resp) = ensure_fresh(&current, base) {
         return Ok(resp);
     }
 
@@ -322,7 +324,7 @@ async fn change_status(
         .await
         .map_err(task_error)?
         .ok_or(AppError::NotFound)?;
-    if let Err(resp) = ensure_fresh(&current, base) {
+    if let Some(resp) = ensure_fresh(&current, base) {
         return Ok(resp);
     }
     let task = repo::set_status(state.pool(), profile.id, task_id, body.status)
@@ -389,7 +391,7 @@ async fn delete_task(
         .await
         .map_err(task_error)?
         .ok_or(AppError::NotFound)?;
-    if let Err(resp) = ensure_fresh(&task, base) {
+    if let Some(resp) = ensure_fresh(&task, base) {
         return Ok(resp);
     }
     let deleted = repo::delete(state.pool(), profile.id, task_id)
