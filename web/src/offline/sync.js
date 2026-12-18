@@ -76,6 +76,7 @@ export function createSyncRunner({
   let running = false;
   let stopped = false;
   let pollInterval = null;
+  let onlineListener = null;
   let lastAttemptAt = new Map(); // seq -> ms
   let backoffAttempts = new Map(); // seq -> count
   let pendingTimers = new Set(); // id таймеров повтора — для dispose
@@ -322,6 +323,10 @@ export function createSyncRunner({
         void process();
       }, POLL_INTERVAL_MS);
     }
+    if (!onlineListener && typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
+      onlineListener = () => { void process(); };
+      document.addEventListener('online', onlineListener);
+    }
   }
 
   function stop() {
@@ -338,6 +343,10 @@ export function createSyncRunner({
       } catch {}
     }
     pendingTimers.clear();
+    if (onlineListener && typeof document !== 'undefined' && typeof document.removeEventListener === 'function') {
+      try { document.removeEventListener('online', onlineListener); } catch { /* best effort */ }
+    }
+    onlineListener = null;
   }
 
   function dispose() {
