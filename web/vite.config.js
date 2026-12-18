@@ -75,6 +75,8 @@ export const CSP = [
   "object-src 'none'",
   "base-uri 'none'",
   "form-action 'none'",
+  "worker-src 'self'",
+  "manifest-src 'self'",
   "frame-ancestors 'self' https://web.telegram.org https://*.telegram.org",
 ].join('; ');
 
