@@ -36,6 +36,7 @@ export function createOfflineStore({ name = DB_NAME, version = DB_VERSION, warn 
     metaGet: () => Promise.resolve(undefined),
     metaSet: () => Promise.resolve(),
     isReady: () => false,
+    clear: () => Promise.resolve(),
     close: () => {},
   };
 
@@ -211,6 +212,33 @@ export function createOfflineStore({ name = DB_NAME, version = DB_VERSION, warn 
         await tx(db, 'meta', 'readwrite', (store) => store.put({ key, value }));
         return undefined;
       }, undefined, `metaSet(${key})`),
+    clear: async () => {
+      const db = await open();
+      if (!db) {
+        return;
+      }
+      try {
+        await new Promise((resolve, reject) => {
+          let transaction;
+          try {
+            transaction = db.transaction(STORE_NAMES, 'readwrite');
+          } catch (error) {
+            reject(error);
+            return;
+          }
+          for (const storeName of STORE_NAMES) {
+            transaction.objectStore(storeName).clear();
+          }
+          transaction.oncomplete = () => resolve();
+          transaction.onerror = () => reject(transaction.error);
+          transaction.onabort = () => reject(transaction.error);
+        });
+      } catch (error) {
+        warnOnce(`clear — ${error?.message ?? error}`);
+      } finally {
+        close();
+      }
+    },
   };
 
   return Object.assign(disabled, real);

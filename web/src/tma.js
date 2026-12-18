@@ -438,7 +438,12 @@ export async function bootstrapPage({ fetchImpl = undefined } = {}) {
     }
     // Локальный клиент: экран входа сам вызывает публичные роуты (§3.2),
     // а успешная аутентификация сохраняет токен и перезагружает экран.
-    const loginClient = createClient(fetchImpl ? { fetchImpl } : {});
+    // onUnauthorized no-op: экран входа сам обрабатывает свои ошибки, а 401
+    // на публичных роутах (старт/статус) не должен перезагружать страницу.
+    const loginClient = createClient({
+      ...(fetchImpl ? { fetchImpl } : {}),
+      onUnauthorized: () => {},
+    });
     createLoginScreen({
       client: loginClient,
       container: app,
