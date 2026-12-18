@@ -623,6 +623,7 @@ export async function bootstrapPage({ fetchImpl = undefined } = {}) {
       syncRunner = createSyncRunner({
         store: offlineStore,
         api: client,
+        isOnline: () => (typeof navigator === 'undefined' || navigator.onLine !== false),
         onBadge: (state) => syncBadge.set(state),
         onConflict: async (conflict) => {
           const choice = await conflictAction({
