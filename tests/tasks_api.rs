@@ -2256,7 +2256,10 @@ async fn create_with_id_is_idempotent() -> Result<(), Box<dyn Error>> {
         response.text().await?
     );
     let second: Value = response.json().await?;
-    assert_eq!(second["createdAt"], first_created, "created_at не изменился");
+    assert_eq!(
+        second["createdAt"], first_created,
+        "created_at не изменился"
+    );
     assert_eq!(
         second["title"], first["title"],
         "повтор не меняет заголовок задачи: {second}"
@@ -2346,7 +2349,12 @@ async fn patch_with_stale_base_returns_409_and_task() -> Result<(), Box<dyn Erro
     // Изменяем задачу — updated_at двигается вперёд.
     tokio::time::sleep(std::time::Duration::from_millis(20)).await;
     let response = app
-        .call(Method::PATCH, &path, uid, Some(json!({ "title": "Изменено" })))
+        .call(
+            Method::PATCH,
+            &path,
+            uid,
+            Some(json!({ "title": "Изменено" })),
+        )
         .await?;
     assert_eq!(response.status(), StatusCode::OK);
 
@@ -2368,10 +2376,15 @@ async fn patch_with_stale_base_returns_409_and_task() -> Result<(), Box<dyn Erro
     let body: Value = response.json().await?;
     assert_eq!(body["error"]["code"], "conflict", "тело: {body}");
     assert!(
-        body["error"]["message"].as_str().is_some_and(|m| m.contains("изменена")),
+        body["error"]["message"]
+            .as_str()
+            .is_some_and(|m| m.contains("изменена")),
         "сообщение обязано содержать «изменена»: {body}"
     );
-    assert_eq!(body["error"]["task"]["title"], "Изменено", "тело содержит текущую задачу: {body}");
+    assert_eq!(
+        body["error"]["task"]["title"], "Изменено",
+        "тело содержит текущую задачу: {body}"
+    );
 
     // PATCH без базы продолжает работать (старое поведение).
     let response = app
@@ -2537,7 +2550,12 @@ async fn delete_with_stale_base_returns_409_and_keeps_task() -> Result<(), Box<d
 
     tokio::time::sleep(std::time::Duration::from_millis(20)).await;
     let response = app
-        .call(Method::PATCH, &path, uid, Some(json!({ "title": "Изменено" })))
+        .call(
+            Method::PATCH,
+            &path,
+            uid,
+            Some(json!({ "title": "Изменено" })),
+        )
         .await?;
     assert_eq!(response.status(), StatusCode::OK);
 
