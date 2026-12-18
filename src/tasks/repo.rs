@@ -55,30 +55,88 @@ pub async fn insert(
     task: &NewTask,
     remind_offset_min: i32,
 ) -> Result<Task, TaskRepoError> {
+    insert_with_id(pool, user_id, task, remind_offset_min, None).await
+}
+
+/// Создать задачу с явным id (идемпотентный повтор, 0.6.0-3).
+///
+/// `id = None` — выберет id в БД (дефолт); `Some(id)` — вставит с заданным id.
+/// Запрос идемпотентный только на стороне приложения: при конфликте PK (id
+/// существует у другого пользователя) репозиторий вернёт `Database` — маршруты
+/// ловят это отдельно через `get_any_user`.
+///
+/// # Ошибки
+/// `TaskRepoError::Database` — сбой БД, в том числе нарушение PK/CHECK-ов схемы.
+pub async fn insert_with_id(
+    pool: &PgPool,
+    user_id: Uuid,
+    task: &NewTask,
+    remind_offset_min: i32,
+    id: Option<Uuid>,
+) -> Result<Task, TaskRepoError> {
     let remind_at = task
         .remind_at
         .or_else(|| default_remind_at(task.due_at, remind_offset_min));
 
-    let row = sqlx::query(
-        "INSERT INTO tasks (user_id, title, description, due_at, due_has_time, start_at, remind_at, status, priority, tags) \
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) \
-         RETURNING id, user_id, title, description, due_at, due_has_time, start_at, remind_at, status, priority, tags, \
-         created_at, updated_at",
-    )
-    .bind(user_id)
-    .bind(&task.title)
-    .bind(task.description.as_deref())
-    .bind(task.due_at.map(to_db))
-    .bind(task.due_has_time)
-    .bind(task.start_at.map(to_db))
-    .bind(remind_at.map(to_db))
-    .bind(task.status.as_str())
-    .bind(task.priority)
-    .bind(task.tags.clone())
-    .fetch_one(pool)
-    .await?;
+    let row = if let Some(id) = id {
+        sqlx::query(
+            "INSERT INTO tasks (id, user_id, title, description, due_at, due_has_time, start_at, remind_at, status, priority, tags) \
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11) \
+             RETURNING id, user_id, title, description, due_at, due_has_time, start_at, remind_at, status, priority, tags, \
+             created_at, updated_at",
+        )
+        .bind(id)
+        .bind(user_id)
+            .bind(&task.title)
+            .bind(task.description.as_deref())
+            .bind(task.due_at.map(to_db))
+            .bind(task.due_has_time)
+            .bind(task.start_at.map(to_db))
+            .bind(remind_at.map(to_db))
+            .bind(task.status.as_str())
+            .bind(task.priority)
+            .bind(task.tags.clone())
+            .fetch_one(pool)
+            .await?
+    } else {
+        sqlx::query(
+            "INSERT INTO tasks (user_id, title, description, due_at, due_has_time, start_at, remind_at, status, priority, tags) \
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) \
+             RETURNING id, user_id, title, description, due_at, due_has_time, start_at, remind_at, status, priority, tags, \
+             created_at, updated_at",
+        )
+        .bind(user_id)
+        .bind(&task.title)
+        .bind(task.description.as_deref())
+        .bind(task.due_at.map(to_db))
+        .bind(task.due_has_time)
+        .bind(task.start_at.map(to_db))
+        .bind(remind_at.map(to_db))
+        .bind(task.status.as_str())
+        .bind(task.priority)
+        .bind(task.tags.clone())
+        .fetch_one(pool)
+        .await?
+    };
 
     task_from_row(&row)
+}
+
+/// Найти задачу по id независимо от пользователя (для проверки «чужой id»).
+///
+/// # Ошибки
+/// `TaskRepoError::Database` — сбой БД; несуществующий id — `Ok(None)`.
+pub async fn get_any_user(pool: &PgPool, task_id: Uuid) -> Result<Option<Task>, TaskRepoError> {
+    let row = sqlx::query(
+        "SELECT id, user_id, title, description, due_at, due_has_time, start_at, remind_at, status, priority, tags, \
+         created_at, updated_at \
+         FROM tasks WHERE id = $1",
+    )
+    .bind(task_id)
+    .fetch_optional(pool)
+    .await?;
+
+    row.as_ref().map(task_from_row).transpose()
 }
 
 /// Найти задачу пользователя по id.

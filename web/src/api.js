@@ -25,6 +25,29 @@
 /** Заголовок с сырым `initData` — контракт сервера (P1-T2). */
 export const INIT_DATA_HEADER = 'x-telegram-init-data';
 
+/** Заголовок Bearer-токена устройства (PWA-вход, §3.3). */
+export const DEVICE_TOKEN_HEADER = 'authorization';
+
+/**
+ * Выбор заголовка авторизации по наличию путей входа (PWA, §4.3).
+ * Явный `initData` (Mini App) побеждает Bearer-токен устройства; если ни то
+ * ни другое нет — возвращает `null` (сигнал «нужен вход», §4.3).
+ *
+ * @param {{initData?: string|null, deviceToken?: string|null}} auth
+ * @returns {{name: string, value: string} | null}
+ */
+export function pickAuthHeader({ initData = null, deviceToken = null } = {}) {
+  const init = typeof initData === 'string' ? initData.trim() : '';
+  if (init) {
+    return { name: INIT_DATA_HEADER, value: init };
+  }
+  const token = typeof deviceToken === 'string' ? deviceToken.trim() : '';
+  if (token) {
+    return { name: DEVICE_TOKEN_HEADER, value: `Bearer ${token}` };
+  }
+  return null;
+}
+
 /** Префикс Mini App API: маршруты объявлены полными путями (`/api/v1/...`). */
 export const DEFAULT_BASE_URL = '/api/v1';
 
@@ -155,6 +178,8 @@ function buildUrl(baseUrl, path, query) {
  * @param {string} [options.baseUrl] префикс API (`DEFAULT_BASE_URL`).
  * @param {() => (string|null)} [options.getInitData] откуда брать сырой `initData`
  *   (обычно `getInitData` из `./tma.js`).
+ * @param {() => (string|null)} [options.getDeviceToken] откуда брать Bearer-токен
+ *   устройства (PWA, §4.3; обычно читается из localStorage в standalone-режиме).
  * @param {(error: ApiError) => void|Promise<void>} [options.onUnauthorized] что
  *   делать при 401 (перечитать `initData`, перезагрузить Mini App). Зовётся один
  *   раз на ответ; сам запрос не повторяется.
@@ -170,6 +195,7 @@ function buildUrl(baseUrl, path, query) {
 export function createApiClient({
   baseUrl = DEFAULT_BASE_URL,
   getInitData = () => null,
+  getDeviceToken = () => null,
   onUnauthorized = null,
   fetchImpl = globalThis.fetch,
   timeoutMs = DEFAULT_TIMEOUT_MS,
@@ -213,10 +239,18 @@ export function createApiClient({
   async function request(method, path, { body, query, signal, form } = {}) {
     const url = buildUrl(baseUrl, path, query);
     const headers = { accept: 'application/json' };
-    const initData = getInitData?.();
-    if (initData) {
-      headers[INIT_DATA_HEADER] = initData;
+    const auth = pickAuthHeader({ initData: getInitData?.(), deviceToken: getDeviceToken?.() });
+    if (!auth) {
+      // Нет ни initData, ни токена устройства — экран входа выше (§4.3),
+      // а не бесконечный цикл 401.
+      recordRecentError(path, 401);
+      throw new ApiError({
+        status: 401,
+        code: 'sign_in_required',
+        message: 'Нужен вход в приложение.',
+      });
     }
+    headers[auth.name] = auth.value;
     const init = { method, headers, credentials: 'omit', redirect: 'error' };
     if (form !== undefined) {
       // Границу `multipart/form-data` ставит браузер: заданный руками
@@ -357,10 +391,16 @@ export function createApiClient({
       const path = `/me/feedback/${encodeURIComponent(String(id ?? ''))}/screenshot`;
       const url = buildUrl(baseUrl, path);
       const headers = { accept: 'image/*' };
-      const initData = getInitData?.();
-      if (initData) {
-        headers[INIT_DATA_HEADER] = initData;
+      const auth = pickAuthHeader({ initData: getInitData?.(), deviceToken: getDeviceToken?.() });
+      if (!auth) {
+        recordRecentError(path, 401);
+        throw new ApiError({
+          status: 401,
+          code: 'sign_in_required',
+          message: 'Нужен вход в приложение.',
+        });
       }
+      headers[auth.name] = auth.value;
       const init = { method: 'GET', headers, credentials: 'omit', redirect: 'error' };
       const controller = new AbortController();
       const timer = setTimeout(() => controller.abort(), options.timeoutMs ?? timeoutMs);
