@@ -180,11 +180,6 @@ export function createBacklogScreen({ client, container, view = 'list', now = ()
     state.calMonth = today.getMonth();
     state.calDay = toLocalDay(today.toISOString());
   }
-  globalThis.__dbg = (c) => {
-    const boxes = [];
-    (function v(n){ for (const ch of n.children) { if (ch.tagName === 'input' && ch.attrs?.name === 'tags') boxes.push([ch.value, ch.checked]); v(ch); } })(c);
-    console.error('DEBUG boxes:', JSON.stringify(boxes));
-  };
   const ctx = {
     client,
     data: dataLayer,
@@ -200,10 +195,6 @@ export function createBacklogScreen({ client, container, view = 'list', now = ()
       // Через слой данных (ТЗ §5.3): кэш → сеть; при ошибке сети — кэш + offline.
       const result = await dataLayer.loadCategories();
       state.categories = Array.isArray(result?.categories) ? result.categories : [];
-      if (state.selected) {
-        console.error('DEBUG cats:', JSON.stringify(state.categories));
-        if (globalThis.__dbg) globalThis.__dbg(container);
-      }
     } catch {
       state.categories = state.categories ?? [];
     }
