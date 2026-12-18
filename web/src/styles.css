@@ -2170,3 +2170,126 @@ body.theme-light .drag-overlay {
   margin: 0;
   max-width: 32ch;
 }
+
+/* ── Секции каркаса (0.6.0-5) ──────────────────────────────────────────── */
+.section {
+  padding: 12px 0;
+  border-bottom: 1px solid var(--border);
+}
+
+.section:last-child {
+  border-bottom: 0;
+}
+
+/* ── Экран входа (0.6.0-5, ТЗ §6.1) ──────────────────────────────────────── */
+.screen-login {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 100vh;
+  padding: 16px 0;
+}
+
+.login-card {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 16px;
+  max-width: 360px;
+  width: 100%;
+  text-align: center;
+}
+
+.login-title {
+  font-size: 20px;
+  font-weight: 700;
+}
+
+.login-notice {
+  margin: 0;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  background: var(--bg-secondary);
+  border-radius: var(--radius);
+  font-size: 13px;
+  color: var(--text);
+}
+
+.login-code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 40px;
+  font-weight: 700;
+  letter-spacing: 0.12em;
+  line-height: 1;
+  padding: 20px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--bg-secondary);
+  color: var(--text);
+  user-select: text;
+}
+
+.login-status {
+  margin: 0;
+  font-size: 14px;
+}
+
+.login-bot,
+.login-retry {
+  width: 100%;
+  padding: 14px 16px;
+  font-size: 16px;
+}
+
+.login-footnote {
+  margin: 0;
+  font-size: 12px;
+}
+
+/* ── Секция «Устройства» в настройках (0.6.0-5, ТЗ §6.3) ─────────────────── */
+.device-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 0;
+  border-bottom: 1px solid var(--border);
+}
+
+.device-row:last-child {
+  border-bottom: 0;
+}
+
+.device-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.device-name {
+  margin: 0;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.device-seen {
+  margin: 0;
+  font-size: 12px;
+}
+
+.device-current-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.device-badge {
+  display: inline-block;
+  padding: 4px 8px;
+  border-radius: var(--radius);
+  font-size: 12px;
+  background: var(--bg-secondary);
+  border: 1px solid var(--border);
+}

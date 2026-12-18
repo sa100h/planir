@@ -57,9 +57,19 @@ export function parseReminderOffset(raw) {
  * @param {{getMe: Function, updateMe: Function, deleteMe: Function}} options.client клиент API.
  * @param {HTMLElement} options.container узел, куда рисуется экран.
  * @param {() => void} [options.onFeedback] вызов для «Обратная связь» (0.5.0-2).
+ * @param {boolean} [options.standalone] standalone (PWA) — показывать «Устройства».
+ * @param {() => void|Promise<void>} [options.onLogout] вызывается после «Выйти»:
+ *   очистить токен + кэш и перейти на экран входа.
  * @returns {{mount: () => Promise<void>, reload: () => Promise<void>}}
  */
-export function createSettingsScreen({ client, container, onFeedback, data = null }) {
+export function createSettingsScreen({
+  client,
+  container,
+  onFeedback,
+  data = null,
+  standalone = false,
+  onLogout = null,
+}) {
   // Офлайн-слой данных (ТЗ §5.3): кэш профиля → сеть; при ошибке сети — кэш.
   const dataLayer = data ?? createDataLayer({ api: client });
   const state = {
@@ -72,6 +82,10 @@ export function createSettingsScreen({ client, container, onFeedback, data = nul
     deleting: false,
     deleted: false,
     notice: null,
+    devicesLoading: false,
+    devicesError: null,
+    devices: [],
+    devicesNotice: null,
   };
 
   function message(error) {
@@ -82,6 +96,7 @@ export function createSettingsScreen({ client, container, onFeedback, data = nul
     state.loading = true;
     state.error = null;
     render();
+    const devicesPromise = loadDevices();
     try {
       const { profile, offline, error } = await dataLayer.loadProfile();
       state.offline = Boolean(offline);
@@ -97,6 +112,7 @@ export function createSettingsScreen({ client, container, onFeedback, data = nul
       state.error = error;
     } finally {
       state.loading = false;
+      await devicesPromise.catch(() => {});
       render();
     }
   }
@@ -151,6 +167,178 @@ export function createSettingsScreen({ client, container, onFeedback, data = nul
       state.deleting = false;
       render();
     }
+  }
+
+  function formatDeviceTime(iso) {
+    if (!iso) {
+      return '';
+    }
+    const date = new Date(iso);
+    if (Number.isNaN(date.getTime())) {
+      return '';
+    }
+    return new Intl.DateTimeFormat('ru-RU', {
+      day: 'numeric',
+      month: 'short',
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: false,
+    }).format(date);
+  }
+
+  async function loadDevices() {
+    if (!standalone) {
+      state.devices = [];
+      return;
+    }
+    state.devicesLoading = true;
+    state.devicesError = null;
+    render();
+    try {
+      const data = await client.listDevices();
+      state.devices = Array.isArray(data?.devices) ? data.devices : [];
+    } catch (error) {
+      state.devicesError = error;
+      state.devices = [];
+    } finally {
+      state.devicesLoading = false;
+    }
+  }
+
+  async function logoutCurrent() {
+    if (state.devicesNotice?.kind === 'info') return;
+    const confirmed = await confirmAction({
+      title: 'Выйти из приложения?',
+      text: 'Токен устройства будет отозван: придётся войти снова.',
+      confirmLabel: 'Выйти',
+    });
+    if (!confirmed) return;
+    state.devicesNotice = { kind: 'info', text: 'Выходим…' };
+    render();
+    try {
+      await client.logoutPwa();
+    } catch {
+      // Даже при сбое сервера токен убираем локально — иначе пользователь
+      // застрянет на экране входа.
+    }
+    try {
+      await onLogout?.();
+    } catch {
+      // Очистка/перезагрузка — best effort.
+    }
+  }
+
+  async function revokeDevice(id) {
+    const confirmed = await confirmAction({
+      title: 'Отозвать устройство?',
+      text: 'Устройство потеряет доступ к данным. Оно вернётся после нового входа.',
+      confirmLabel: 'Отозвать',
+    });
+    if (!confirmed) return;
+    try {
+      await client.deleteDevice(id);
+      state.devicesNotice = { kind: 'ok', text: 'Устройство отозвано.' };
+    } catch (error) {
+      state.devicesNotice = { kind: 'error', text: message(error) };
+    }
+    await loadDevices();
+    render();
+  }
+
+  function devicesSection() {
+    if (!standalone) {
+      return el('section', {
+        className: 'section',
+        children: [
+          el('h3', { text: 'Устройства' }),
+          el('p', {
+            className: 'state-hint',
+            text: 'Устройства появляются после входа из приложения.',
+          }),
+        ],
+      });
+    }
+    if (state.devicesLoading) {
+      return el('section', {
+        className: 'section',
+        children: [
+          el('h3', { text: 'Устройства' }),
+          el('p', { className: 'state-hint', text: 'Загружаем устройства…' }),
+        ],
+      });
+    }
+    if (state.devicesError) {
+      return el('section', {
+        className: 'section',
+        children: [
+          el('h3', { text: 'Устройства' }),
+          el('p', { className: 'state-hint', text: message(state.devicesError) }),
+        ],
+      });
+    }
+    if (state.devices.length === 0) {
+      return el('section', {
+        className: 'section',
+        children: [
+          el('h3', { text: 'Устройства' }),
+          el('p', { className: 'state-hint', text: 'Нет активных устройств.' }),
+        ],
+      });
+    }
+    const rows = state.devices.map((device) => {
+      const isCurrent = Boolean(device?.current);
+      return el('div', {
+        className: 'device-row',
+        attrs: { 'data-role': 'device', 'data-id': String(device?.id ?? '') },
+        children: [
+          el('div', {
+            className: 'device-meta',
+            children: [
+              el('p', { className: 'device-name', text: String(device?.device_name ?? '(без имени)') }),
+              el('p', {
+                className: 'device-seen state-hint',
+                text: `Последний вход: ${formatDeviceTime(device?.last_seen_at) || formatDeviceTime(device?.created_at) || '—'}`,
+              }),
+            ],
+          }),
+          isCurrent
+            ? el('div', {
+                className: 'device-current-row',
+                children: [
+                  el('span', { className: 'device-badge', text: 'Это устройство' }),
+                  el('button', {
+                    className: 'button button-ghost',
+                    text: 'Выйти',
+                    attrs: { type: 'button', 'data-role': 'logout' },
+                    on: { click: () => logoutCurrent() },
+                  }),
+                ],
+              })
+            : el('button', {
+                className: 'button button-ghost',
+                text: 'Отозвать',
+                attrs: { type: 'button', 'data-role': 'revoke', 'data-id': String(device?.id ?? '') },
+                on: { click: () => revokeDevice(device?.id) },
+              }),
+        ],
+      });
+    });
+    return el('section', {
+      className: 'section',
+      children: [
+        el('h3', { text: 'Устройства' }),
+        ...(state.devicesNotice
+          ? [
+              el('p', {
+                className: state.devicesNotice.kind === 'error' ? 'state state-error' : 'state state-loading',
+                text: state.devicesNotice.text,
+                attrs: { role: state.devicesNotice.kind === 'error' ? 'alert' : 'status' },
+              }),
+            ]
+          : []),
+        ...rows,
+      ],
+    });
   }
 
   function noticeBlock() {
@@ -291,6 +479,7 @@ export function createSettingsScreen({ client, container, onFeedback, data = nul
             : null,
           remindersSection(),
           noticeBlock(),
+          devicesSection(),
           feedbackSection(),
           privacySection(),
           dangerSection(),

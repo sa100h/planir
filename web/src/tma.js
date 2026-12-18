@@ -40,6 +40,7 @@ import { networkGuard, NETWORK_GUARD_SCREENS } from './components/network-guard.
 import { createVoiceScreen } from './screens/voice/index.js';
 import { createCalendarScreen } from './screens/calendar/index.js';
 import { createSettingsScreen } from './screens/settings/index.js';
+import { createLoginScreen } from './screens/login/index.js';
 import { createFeedbackScreen } from './screens/feedback/index.js';
 import { createFeedbackListScreen } from './screens/feedback/list.js';
 import { createActionBuffer } from './screens/feedback/logic.js';
@@ -48,22 +49,15 @@ import { errorBlock } from './components/states.js';
 /** Имя параметра строки запроса для локального `initData` (только dev). */
 export const DEV_INIT_DATA_PARAM = 'initData';
 
-/**
- * Ключ localStorage, где устройство хранит Bearer-токен PWA (§6.1 ТЗ, 0.6.0-5).
- * Пока хранитель токена не реализован, функция всё равно умеет его читать —
- * это нужно для выборки заголовка в api.js (§4.3).
- */
-export const DEVICE_TOKEN_KEY = 'planir.device_token';
+// Единый хранитель Bearer-токена PWA (§6.1 ТЗ, 0.6.0-5).
+import {
+  DEVICE_TOKEN_KEY,
+  getDeviceToken,
+  setDeviceToken,
+  clearDeviceToken,
+} from './lib/device-token.js';
 
-/** Прочитать Bearer-токен устройства из localStorage (или `null`). */
-export function getDeviceToken() {
-  try {
-    const token = globalThis.localStorage?.getItem(DEVICE_TOKEN_KEY);
-    return token || null;
-  } catch {
-    return null;
-  }
-}
+export { DEVICE_TOKEN_KEY, getDeviceToken, setDeviceToken, clearDeviceToken };
 
 /** Прочитать сохранённую тему (или `null`, если пользователь ничего не выбрал). */
 function loadSavedTheme() {
@@ -436,6 +430,36 @@ export async function bootstrapPage({ fetchImpl = undefined } = {}) {
     }
   };
 
+  let sessionExpiredHandled = false;
+
+  const showLoginScreen = ({ notice = null } = {}) => {
+    if (!app) {
+      return;
+    }
+    // Локальный клиент: экран входа сам вызывает публичные роуты (§3.2),
+    // а успешная аутентификация сохраняет токен и перезагружает экран.
+    const loginClient = createClient(fetchImpl ? { fetchImpl } : {});
+    createLoginScreen({
+      client: loginClient,
+      container: app,
+      notice,
+      openDeepLink: (link) => {
+        if (typeof window !== 'undefined' && typeof window.open === 'function') {
+          window.open(link, '_blank', 'noopener');
+        }
+      },
+      onAuthenticated: () => {
+        // Токен сохранён в localStorage — перезагружаем, чтобы оболочка
+        // перечитала его и заработала как обычное приложение.
+        try {
+          globalThis.location?.reload();
+        } catch {
+          // Перезагрузка недоступна — экран входа покажет «Вход подтверждён».
+        }
+      },
+    });
+  };
+
   const state = await initTelegram();
   registerServiceWorker();
   const user = displayUser();
@@ -450,18 +474,9 @@ export async function bootstrapPage({ fetchImpl = undefined } = {}) {
   globalThis.plannir = { diag };
   debugStatus(diag);
 
-  // Standalone (PWA, §4.3): нет initData и нет device-токена → экран входа.
-  // Полный экран входа с кодом из бота — в 0.6.0-5; здесь — честный сигнал.
+  // Standalone (PWA, §4.3): нет initData и нет device-токена → экран входа (§6.1).
   if (state.mode === 'standalone' && !state.hasInitData && !state.deviceToken) {
-    showScreenError(
-      {
-        code: 'sign_in_required',
-        message: 'Войдите в приложение: откройте его через бота в Telegram (код из сообщения бота).',
-        userMessage: 'Войдите в приложение: откройте его через бота в Telegram.',
-      },
-      'Нужен вход',
-      { onRetry: false },
-    );
+    showLoginScreen({ notice: null });
     return;
   }
 
@@ -479,15 +494,36 @@ export async function bootstrapPage({ fetchImpl = undefined } = {}) {
     return;
   }
 
-  // Проверка сквозного пути: `POST /api/v1/auth/whoami` отвечает по `initData`
-  // и **не** требует согласия (в отличие от `/api/v1/me`, который до согласия
-  // отдаёт 403 со ссылкой на политику — это отдельная ветка интерфейса, P8-T1).
-  const client = createClient(fetchImpl ? { fetchImpl } : {});
-
   // Офлайн-хранилище IndexedDB + read-through слой данных (0.6.0-3, ТЗ §5.1–5.3).
   // Без IndexedDB (private mode) деградуирует в чистый сетевой слой — экраны
   // работают как раньше.
   const offlineStore = createOfflineStore();
+  const isStandalone = state.mode === 'standalone' && !state.hasInitData;
+  const client = createClient({
+    ...(fetchImpl ? { fetchImpl } : {}),
+    onUnauthorized: () => {
+      if (isStandalone) {
+        // Протух Bearer-токен устройства — чистим токен и кэш и уходим
+        // на экран входа (§6.4), а не перезагружаем приложение в бесконечный
+        // цикл 401.
+        sessionExpiredHandled = true;
+        clearDeviceToken();
+        try {
+          void offlineStore?.clear?.();
+        } catch {
+          // Очистка кэша — best effort.
+        }
+        showLoginScreen({ notice: 'Сессия завершена, войдите снова' });
+        return;
+      }
+      // Mini App: просроченный initData лечится только новым запуском.
+      globalThis.location?.reload();
+    },
+  });
+
+  // Проверка сквозного пути: `POST /api/v1/auth/whoami` отвечает по `initData`
+  // и **не** требует согласия (в отличие от `/api/v1/me`, который до согласия
+  // отдаёт 403 со ссылкой на политику — это отдельная ветка интерфейса, P8-T1).
   const dataLayer = createDataLayer({ api: client, store: offlineStore });
 
   // Оффлайн-очередь действий (ТЗ §5.4): постановка операций create/update/status/
@@ -529,7 +565,24 @@ export async function bootstrapPage({ fetchImpl = undefined } = {}) {
         create: createCreateScreen({ client, container: body, outbox, onCreated: () => show('backlog') }),
         voice: createVoiceScreen({ client, container: body, onApproved: () => show('backlog') }),
         calendar: createCalendarScreen({ client, data: dataLayer, container: body }),
-        settings: createSettingsScreen({ client, data: dataLayer, container: body, onFeedback: () => show('feedback') }),
+        settings: createSettingsScreen({
+          client,
+          data: dataLayer,
+          container: body,
+          onFeedback: () => show('feedback'),
+          standalone: isStandalone,
+          onLogout: async () => {
+            clearDeviceToken();
+            try {
+              void offlineStore?.clear?.();
+            } catch {
+              // Очистка кэша — best effort.
+            }
+            if (typeof window !== 'undefined' && typeof window.location?.reload === 'function') {
+              window.location.reload();
+            }
+          },
+        }),
         feedback: createFeedbackScreen({
           client,
           mountNode: body,
