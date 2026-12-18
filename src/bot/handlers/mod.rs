@@ -872,7 +872,7 @@ impl Dispatcher {
         if let Some(payload) = text
             .strip_prefix("/start")
             .map(str::trim)
-            .and_then(|arg| arg.strip_prefix("pwa_"))
+            .filter(|arg| arg.starts_with("pwa_"))
         {
             let payload = payload.split_whitespace().next().unwrap_or("");
             return self.cmd_start_pwa(chat_id, tg_user_id, payload).await;

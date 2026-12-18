@@ -84,7 +84,6 @@ struct DevicesResponse {
 }
 
 #[derive(Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
 struct DeviceEntry {
     id: Uuid,
     device_name: String,
