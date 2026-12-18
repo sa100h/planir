@@ -12,7 +12,7 @@ test('initTelegram без Telegram SDK: mode=standalone, не падает', asy
   assert.equal(state.hasInitData, false);
   assert.equal(state.mode, 'standalone');
   assert.equal(typeof state.cleanup, 'function');
-  assert.equal(typeof state.deviceToken, 'string'); // null до первого сохранения токена
+  assert.equal(state.deviceToken, null); // без localStorage — нет токена
 });
 
 test('getDeviceToken: без localStorage — null, не бросает', () => {

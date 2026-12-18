@@ -130,6 +130,22 @@ export function devInitDataFromLocation() {
  *   `mode` — 'telegram' внутри Telegram, 'standalone' вне его (PWA, §4.3).
  */
 export async function initTelegram({ devInitData = null } = {}) {
+  // Standalone (PWA, §4.3): вне Telegram SDK не вызывается вообще. Все обращения
+  // к SDK (`init()`, `viewport`, `miniApp`) рушатся на `window is not defined`
+  // вне браузера или вне сессии Telegram — рапорт об этом сам покажет
+  // «Нужен вход», а не белый экран.
+  if (typeof window === 'undefined' || typeof window.Telegram?.WebApp === 'undefined') {
+    // Локальный dev-режим (?initData=) живёт в браузере — `window` есть, по этой
+    // ветке не пройдём.
+    return {
+      cleanup: () => {},
+      inTelegram: false,
+      hasInitData: getInitData() !== null,
+      mode: 'standalone',
+      deviceToken: getDeviceToken(),
+    };
+  }
+
   // Локальная отладка: `devInitData` (или `?initData=`) отдаётся напрямую через
   // `getInitData()`, без mock-окружения SDK — почему так, сказано в `getInitData()`.
   // Аргумент `devInitData` перекрывает параметр строки запроса.
@@ -460,7 +476,7 @@ export async function bootstrapPage({ fetchImpl = undefined } = {}) {
       const { view: savedView } = loadPrefs();
       const savedTheme = loadSavedTheme();
       const prefersDark = globalThis.matchMedia?.('(prefers-color-scheme: dark)')?.matches;
-      const currentTheme = savedTheme ?? (state.mode === 'standalone' ? (prefersDark === false ? 'light' : 'dark') : 'dark');
+      let currentTheme = savedTheme ?? (state.mode === 'standalone' ? (prefersDark === false ? 'light' : 'dark') : 'dark');
       applyTheme(currentTheme);
       let view = isValidView(savedView) ? savedView : 'list';
 
