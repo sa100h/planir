@@ -194,19 +194,40 @@ export function createSyncRunner({
     } catch (error) {
       const status = error?.status ?? 0;
       if (status === 409) {
+        // Конфликт: не повторяем операцию. Решение принимает пользователь —
+        // «Оставить моё» (повторить с новой базой) или «Принять серверное»
+        // (переписать кэш ответом сервера).
         backoffAttempts.delete(seq);
         lastAttemptAt.delete(seq);
         await store.outboxRemove(seq);
-        fireCallback(onConflict, {
-          seq,
-          op: op.op,
-          taskId: op.taskId,
-          payload: op.payload ?? null,
-          localTask: await loadTask(op.taskId),
-          serverTask: error?.task ?? null,
-          serverUpdatedAt: error?.task?.updatedAt ?? null,
-          title: error?.task?.title ?? op.payload?.title ?? op.taskId ?? 'Задача',
-        });
+        const serverTask = error?.task ?? null;
+        let choice = 'cancel';
+        if (typeof onConflict === 'function') {
+          try {
+            choice = await onConflict({
+              seq,
+              op: op.op,
+              taskId: op.taskId,
+              payload: op.payload ?? null,
+              localTask: await loadTask(op.taskId),
+              serverTask,
+              serverUpdatedAt: serverTask?.updatedAt ?? null,
+              title: serverTask?.title ?? op.payload?.title ?? op.taskId ?? 'Задача',
+            });
+          } catch {
+            choice = 'cancel';
+          }
+        }
+        if (choice === 'accept-server' && serverTask) {
+          await store.put('tasks', { ...serverTask, _pending: false });
+          fireCallback(onTaskSynced, { kind: 'synced', taskId: op.taskId, task: serverTask, op, conflict: true });
+        } else if (choice === 'keep-mine') {
+          // Повтор с новой базой (сервер отдал её в ответе 409).
+          const base = serverTask?.updatedAt ?? null;
+          if (op.op === 'delete' || op.op === 'update' || op.op === 'status') {
+            await store.enqueue({ op: op.op, taskId: op.taskId, payload: op.payload ?? null, baseUpdatedAt: base });
+          }
+        }
         return true;
       }
       if (status === 404) {
