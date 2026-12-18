@@ -96,6 +96,18 @@ function optimisticUpdate(state, taskId, patch) {
   return rollback;
 }
 
+
+/** Пометить задачу как «ожидает синхронизации» (бейдж + чип в списке). */
+function markPending(state, taskId) {
+  const index = state.tasks.findIndex((item) => item.id === taskId);
+  if (index >= 0) {
+    state.tasks[index] = { ...state.tasks[index], _pending: true };
+  }
+  if (state.selected && state.selected.id === taskId) {
+    state.selected = { ...state.selected, _pending: true };
+  }
+}
+
 /** Сменить статус выбранной задачи: оптимистично, без перезагрузки. */
 export async function setSelectedStatus(ctx, status) {
   const { client, state, render } = ctx;
@@ -116,7 +128,7 @@ export async function setSelectedStatus(ctx, status) {
     if (isRetryableError(error) && ctx.outbox) {
       // Оффлайн (ТЗ §5.4): оптимистичная запись остаётся, операция — в outbox.
       await ctx.outbox.enqueueStatus(task, status, { baseUpdatedAt: task.updatedAt });
-      state.selected = { ...state.selected, _pending: true };
+      markPending(state, task.id);
       state.cardError = null;
     } else {
       rollback();
@@ -171,7 +183,7 @@ export async function editSelectedTask(ctx, draft) {
     if (isRetryableError(error) && ctx.outbox) {
       // Оффлайн (ТЗ §5.4): оптимистичная правка остаётся, операция update — в outbox.
       await ctx.outbox.enqueueUpdate(task, payload, { baseUpdatedAt: task.updatedAt });
-      state.selected = { ...state.selected, _pending: true };
+      markPending(state, task.id);
       state.cardError = null;
     } else {
       rollback();
@@ -263,6 +275,7 @@ export async function doneTask(ctx, task) {
     if (isRetryableError(error) && ctx.outbox) {
       // Оффлайн (ТЗ §5.4): оптимистичная запись остаётся, операция status — в outbox.
       await ctx.outbox.enqueueStatus(task, 'done', { baseUpdatedAt: task.updatedAt });
+      markPending(state, task.id);
       state.cardError = null;
     } else {
       rollback();
@@ -304,6 +317,7 @@ export async function setTaskPriority(ctx, task, priority) {
     if (isRetryableError(error) && ctx.outbox) {
       // Оффлайн (ТЗ §5.4): оптимистичная запись остаётся, операция update — в outbox.
       await ctx.outbox.enqueueUpdate(task, { priority: value }, { baseUpdatedAt: task.updatedAt });
+      markPending(state, task.id);
       state.cardError = null;
     } else {
       rollback();
