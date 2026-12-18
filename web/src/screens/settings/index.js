@@ -17,6 +17,7 @@
 import { el, mount } from '../../components/dom.js';
 import { confirmAction } from '../../components/confirm.js';
 import { emptyBlock, errorBlock, loadingBlock } from '../../components/states.js';
+import { createDataLayer } from '../../offline/data.js';
 
 /** Границы сдвига напоминания: 0 минут … неделя (те же, что проверяет API). */
 export const OFFSET_MIN = 0;
@@ -58,10 +59,13 @@ export function parseReminderOffset(raw) {
  * @param {() => void} [options.onFeedback] вызов для «Обратная связь» (0.5.0-2).
  * @returns {{mount: () => Promise<void>, reload: () => Promise<void>}}
  */
-export function createSettingsScreen({ client, container, onFeedback }) {
+export function createSettingsScreen({ client, container, onFeedback, data = null }) {
+  // Офлайн-слой данных (ТЗ §5.3): кэш профиля → сеть; при ошибке сети — кэш.
+  const dataLayer = data ?? createDataLayer({ api: client });
   const state = {
     loading: false,
     error: null,
+    offline: false,
     offset: String(OFFSET_MIN),
     notify: true,
     saving: false,
@@ -79,10 +83,16 @@ export function createSettingsScreen({ client, container, onFeedback }) {
     state.error = null;
     render();
     try {
-      const me = await client.getMe();
-      state.offset = String(me?.reminderOffsetMin ?? OFFSET_MIN);
-      state.notify = me?.notifyEnabled !== false;
-      state.deleted = false;
+      const { profile, offline, error } = await dataLayer.loadProfile();
+      state.offline = Boolean(offline);
+      const me = profile;
+      if (me) {
+        state.offset = String(me?.reminderOffsetMin ?? OFFSET_MIN);
+        state.notify = me?.notifyEnabled !== false;
+        state.deleted = false;
+      } else if (error) {
+        state.error = error;
+      }
     } catch (error) {
       state.error = error;
     } finally {
@@ -276,6 +286,9 @@ export function createSettingsScreen({ client, container, onFeedback }) {
         className: 'screen screen-settings',
         children: [
           el('h2', { text: 'Настройки' }),
+          state.offline
+            ? el('p', { className: 'state-hint offline-hint', text: 'Офлайн — показан кэш настроек' })
+            : null,
           remindersSection(),
           noticeBlock(),
           feedbackSection(),

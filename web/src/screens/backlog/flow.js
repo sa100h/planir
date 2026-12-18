@@ -10,27 +10,45 @@ import { applyLoadError, applyPage, pageQuery } from './logic.js';
 /**
  * @typedef {object} BacklogContext
  * @property {object} client клиент API.
+ * @property {object} data слой данных (offline/data.js) — read-through кэш.
  * @property {object} state состояние экрана.
  * @property {() => void} render перерисовать.
  */
 
 /**
- * Загрузить страницу задач.
+ * Загрузить страницу задач через слой данных (ТЗ §5.3): сначала кэш, затем сеть;
+ * при ошибке сети — кэш + признак `offline` (для первой страницы).
  *
  * @param {BacklogContext} ctx
  * @param {{reset: boolean}} options `reset` — заменить список, иначе дописать.
  */
 export async function loadPage(ctx, { reset }) {
-  const { client, state, render } = ctx;
+  const { client, state, render, data } = ctx;
   state.loading = true;
   state.error = null;
+  state.offline = false;
   if (reset) {
     state.cursor = null;
   }
   render();
   try {
-    const page = await client.get('/tasks', { query: pageQuery(state.filters, state.cursor) });
+    const page = await data.loadTasks({
+      query: pageQuery(state.filters, state.cursor),
+      reset,
+      onCache: reset
+        ? (snapshot) => {
+            if (snapshot?.tasks?.length) {
+              state.tasks = snapshot.tasks;
+              render();
+            }
+          }
+        : null,
+    });
     Object.assign(state, applyPage(state, page, reset));
+    state.offline = Boolean(page?.offline);
+    if (page?.offline) {
+      state.error = null; // кэш достаточно — ошибка уже свернута слоем данных
+    }
   } catch (error) {
     Object.assign(state, applyLoadError(state, error, reset));
   } finally {

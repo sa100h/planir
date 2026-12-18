@@ -16,6 +16,7 @@
 import { el, formatFull, mount } from '../../components/dom.js';
 import { emptyBlock, errorBlock, loadingBlock } from '../../components/states.js';
 import { confirmAction } from '../../components/confirm.js';
+import { createDataLayer } from '../../offline/data.js';
 
 /** Текстовая подсказка над формой подключения. */
 const CONNECTION_HINT =
@@ -36,10 +37,14 @@ export function connectMessage(error) {
  *
  * @param {object} options
  * @param {{ listCalendars: Function, connectCalendar: Function }} options.client клиент API (api.js).
+ * @param {object} [options.data] слой данных (offline/data.js); дефолт — над клиентом.
  * @param {HTMLElement} options.container узел, где рисуется экран.
  * @returns {{ mount: () => Promise<void>, reload: () => Promise<void>}}
  */
-export function createCalendarScreen({ client, container }) {
+export function createCalendarScreen({ client, container, data = null }) {
+  // Через слой данных (ТЗ §5.3): календари — сетевые сущности, но всё же
+  // читаются через слой (а не напрямую из fetch).
+  const dataLayer = data ?? createDataLayer({ api: client });
   const state = {
     calendars: [],
     loading: false,
@@ -64,14 +69,14 @@ export function createCalendarScreen({ client, container }) {
     syncedId: null,
   };
 
-  /** Загрузить список календарей через `client.listCalendars()`. */
+  /** Загрузить список календарей через слой данных (offline/data.js). */
   async function load() {
     state.loading = true;
     state.error = null;
     render();
     try {
-      const res = await client.listCalendars();
-      state.calendars = res?.calendars ?? [];
+      const { calendars } = await dataLayer.loadCalendars();
+      state.calendars = calendars ?? [];
     } catch (error) {
       state.error = error;
     } finally {
