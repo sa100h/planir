@@ -2058,3 +2058,57 @@ body.theme-light .drag-overlay {
 .fb-list-thumb-loading { width: 100%; height: 96px; border-radius: var(--radius-sm, 8px); background: var(--chip-bg); animation: fb-shimmer 1.2s ease-in-out infinite; }
 .fb-list-thumb-failed { margin: 0; font-size: 12px; color: var(--danger); }
 .fb-list-hint { margin: var(--space-2) 0 0; font-size: 12px; color: var(--muted); text-align: center; }
+
+/* ── PWA standalone (0.6.0-2) ──────────────────────────────────────────────
+   В standalone-режиме (display-mode: standalone / Add to Home Screen) баннер
+   обновления сервис-воркера и безопасные отступы вокруг системных панелей.
+   Тема в Telegram задаётся классом body; в standalone — prefers-color-scheme
+   и сохранённый выбор (см. tma.js). Ничего из Telegram не ломается. */
+@media (display-mode: standalone) {
+  html,
+  body {
+    background: var(--bg);
+  }
+}
+
+/* Баннер «Доступно обновление» поверх экранов (не блокирует тап-области). */
+.pwa-update {
+  position: fixed;
+  left: 50%;
+  bottom: calc(16px + env(safe-area-inset-bottom, 0px));
+  transform: translateX(-50%);
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  max-width: min(92vw, 420px);
+  padding: 10px 14px;
+  border-radius: 14px;
+  background: var(--bg-secondary);
+  color: var(--text);
+  border: 1px solid rgba(127, 127, 127, 0.35);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
+  z-index: 120;
+  font-size: 13px;
+  line-height: 1.35;
+}
+
+.pwa-update .pwa-update-text {
+  flex: 1;
+  min-width: 0;
+}
+
+.pwa-update .pwa-update-btn {
+  border: 0;
+  border-radius: 9px;
+  padding: 8px 12px;
+  font: inherit;
+  font-weight: 600;
+  color: #0f1720;
+  background: #6ee7b7;
+  cursor: pointer;
+  touch-action: manipulation;
+}
+
+.pwa-update .pwa-update-btn:active {
+  transform: scale(0.97);
+}

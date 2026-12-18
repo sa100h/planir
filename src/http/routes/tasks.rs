@@ -40,15 +40,21 @@
 
 use axum::Json;
 use axum::Router;
+use axum::body::Bytes;
 use axum::extract::{Path, Query, State};
-use axum::http::StatusCode;
+use axum::http::header::IF_UNMODIFIED_SINCE;
+use axum::http::{HeaderMap, StatusCode};
+use axum::response::{IntoResponse, Response};
 use axum::routing::{get, patch};
-use chrono::Utc;
+use chrono::{DateTime, Utc};
+use serde_json::json;
 use uuid::Uuid;
 
 use crate::auth::AuthUser;
 use crate::calendar::sync;
 use crate::error::AppError;
+use serde::Deserialize;
+
 use crate::http::dto::task::{
     CreateTaskRequest, StatusChangeRequest, TaskCountsResponse, TaskListQuery, TaskListResponse,
     UpdateTaskRequest,
@@ -73,6 +79,52 @@ pub fn router() -> Router<AppState> {
                 .delete(delete_task),
         )
         .route("/api/v1/tasks/{id}/status", patch(change_status))
+}
+
+/// Извлечь `base_updated_at` из заголовка `If-Unmodified-Since` (приоритет)
+/// или из тела запроса (`base_updated_at`).
+///
+/// # Ошибки
+/// `AppError::Validation` — заголовок есть, но значение не parse ISO-8601 (422).
+fn base_updated_at(
+    headers: &HeaderMap,
+    body_value: Option<DateTime<Utc>>,
+) -> Result<Option<DateTime<Utc>>, AppError> {
+    let Some(raw) = headers.get(IF_UNMODIFIED_SINCE) else {
+        return Ok(body_value);
+    };
+    let raw = raw.to_str().unwrap_or("");
+    if raw.is_empty() {
+        return Ok(body_value);
+    }
+    let parsed = DateTime::parse_from_rfc3339(raw).map_err(|_| AppError::Validation {
+        fields: std::collections::BTreeMap::from([(
+            "if-unmodified-since".to_owned(),
+            format!("ожидается ISO-8601, получено {raw:?}"),
+        )]),
+    })?;
+    Ok(Some(parsed.with_timezone(&Utc)))
+}
+
+/// 409 «задача изменена» с текущей задачей в теле (ТЗ §5.3).
+fn conflict_response(task: &Task) -> Response {
+    let body = json!({
+        "error": {
+            "code": "conflict",
+            "message": "задача изменена",
+            "task": task,
+        }
+    });
+    (StatusCode::CONFLICT, Json(body)).into_response()
+}
+
+/// Проверка `base_updated_at`: если задача изменена после базы — 409.
+/// `Ok(())` — разрешено продолжать.
+fn ensure_fresh(task: &Task, base: Option<DateTime<Utc>>) -> Option<Response> {
+    match base {
+        Some(base) if task.updated_at > base => Some(conflict_response(task)),
+        _ => None,
+    }
 }
 
 /// `GET /api/v1/tasks` — страница задач с фильтрами и курсором.
@@ -121,16 +173,33 @@ async fn create_task(
     State(state): State<AppState>,
     user: AuthUser,
     JsonBody(body): JsonBody<CreateTaskRequest>,
-) -> Result<(StatusCode, Json<Task>), AppError> {
+) -> Result<Response, AppError> {
     let profile = consented_profile(&state, &user).await?;
+    let id = body.id;
     let new_task = body.into_new_task();
     new_task.validate_at(Utc::now()).map_err(domain_error)?;
 
-    let task = repo::insert(
+    // Идемпотентность (ТЗ §5.2): если клиент передал id — проверяем, нет ли
+    // задачи с таким id у пользователя. Повтор → 200 без дубля и без
+    // изменения created_at; чужий id → 409 (неотличимость от 404 намеренно
+    // не соблюдается для id, заданный клиентом: 409 явно сообщает о коллизии).
+    if let Some(id) = id
+        && let Some(existing) = repo::get_any_user(state.pool(), id)
+            .await
+            .map_err(task_error)?
+    {
+        if existing.user_id == profile.id {
+            return Ok((StatusCode::OK, Json(existing)).into_response());
+        }
+        return Err(AppError::Conflict("id задачи занят".to_owned()));
+    }
+
+    let task = repo::insert_with_id(
         state.pool(),
         profile.id,
         &new_task,
         profile.reminder_offset_min,
+        id,
     )
     .await
     .map_err(task_error)?;
@@ -150,7 +219,7 @@ async fn create_task(
     // больше нет. Дебаунс и отсутствие подключения отработаны внутри
     // `enqueue_sync`, отказ очереди виден в логе.
     sync::enqueue_sync_logged(state.pool(), profile.id, Some(task.id)).await;
-    Ok((StatusCode::CREATED, Json(task)))
+    Ok((StatusCode::CREATED, Json(task)).into_response())
 }
 
 /// `GET /api/v1/tasks/{id}` — задача пользователя.
@@ -184,20 +253,27 @@ async fn get_task(
 async fn update_task(
     State(state): State<AppState>,
     user: AuthUser,
+    headers: HeaderMap,
     Path(id): Path<String>,
     JsonBody(body): JsonBody<UpdateTaskRequest>,
-) -> Result<Json<Task>, AppError> {
+) -> Result<Response, AppError> {
     let profile = consented_profile(&state, &user).await?;
     let task_id = parse_task_id(&id)?;
+    let base = base_updated_at(&headers, body.base_updated_at)?;
     let (patch, clear) = body.into_change();
     patch.validate_at(Utc::now()).map_err(domain_error)?;
 
+    let current = repo::get(state.pool(), profile.id, task_id)
+        .await
+        .map_err(task_error)?
+        .ok_or(AppError::NotFound)?;
+
+    if let Some(resp) = ensure_fresh(&current, base) {
+        return Ok(resp);
+    }
+
     if patch.is_empty() && clear.is_empty() {
-        let task = repo::get(state.pool(), profile.id, task_id)
-            .await
-            .map_err(task_error)?
-            .ok_or(AppError::NotFound)?;
-        return Ok(Json(task));
+        return Ok(Json(current).into_response());
     }
 
     let task = repo::update_with_clear(
@@ -225,7 +301,7 @@ async fn update_task(
     // без срока события не держит. Дебаунс и отсутствие подключения — внутри
     // `enqueue_sync`.
     sync::enqueue_sync_logged(state.pool(), profile.id, Some(task.id)).await;
-    Ok(Json(task))
+    Ok(Json(task).into_response())
 }
 
 /// `PATCH /api/v1/tasks/{id}/status` — смена статуса.
@@ -237,11 +313,20 @@ async fn update_task(
 async fn change_status(
     State(state): State<AppState>,
     user: AuthUser,
+    headers: HeaderMap,
     Path(id): Path<String>,
     JsonBody(body): JsonBody<StatusChangeRequest>,
-) -> Result<Json<Task>, AppError> {
+) -> Result<Response, AppError> {
     let profile = consented_profile(&state, &user).await?;
     let task_id = parse_task_id(&id)?;
+    let base = base_updated_at(&headers, body.base_updated_at)?;
+    let current = repo::get(state.pool(), profile.id, task_id)
+        .await
+        .map_err(task_error)?
+        .ok_or(AppError::NotFound)?;
+    if let Some(resp) = ensure_fresh(&current, base) {
+        return Ok(resp);
+    }
     let task = repo::set_status(state.pool(), profile.id, task_id, body.status)
         .await
         .map_err(task_error)?
@@ -259,7 +344,7 @@ async fn change_status(
     // статуса ставит синхронизацию — тот же триггер, что у голосового
     // подтверждения. Дебаунс и отсутствие подключения — внутри `enqueue_sync`.
     sync::enqueue_sync_logged(state.pool(), profile.id, Some(task.id)).await;
-    Ok(Json(task))
+    Ok(Json(task).into_response())
 }
 
 /// `DELETE /api/v1/tasks/{id}` — удалить задачу.
@@ -267,13 +352,38 @@ async fn change_status(
 /// # Ошибки
 /// `AppError::Forbidden` — нет согласия (403); `AppError::Validation` — id не
 /// UUID (422); `AppError::NotFound` — задачи нет или она чужая (404).
+/// Разобрать тело DELETE (пустое — нет базы). Невалидный JSON / неверный тип — 400
+/// (`malformed_body`), что видно клиентскому слою как отказ чтения тела.
+fn parse_delete_body(body: &Bytes) -> Result<Option<DateTime<Utc>>, AppError> {
+    if body.is_empty() {
+        return Ok(None);
+    }
+    let parsed: DeleteTaskRequest = serde_json::from_slice(body).map_err(|_| {
+        AppError::Malformed("ожидалось тело JSON с полем base_updated_at".to_owned())
+    })?;
+    Ok(parsed.base_updated_at)
+}
+
+/// Тело DELETE (необязательное, ТЗ §5.2): только `base_updated_at`.
+/// Пустое тело — нет базы.
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct DeleteTaskRequest {
+    #[serde(default, rename = "base_updated_at")]
+    base_updated_at: Option<DateTime<Utc>>,
+}
+
 async fn delete_task(
     State(state): State<AppState>,
     user: AuthUser,
+    headers: HeaderMap,
     Path(id): Path<String>,
-) -> Result<StatusCode, AppError> {
+    body: Bytes,
+) -> Result<Response, AppError> {
     let profile = consented_profile(&state, &user).await?;
     let task_id = parse_task_id(&id)?;
+    let body_value = parse_delete_body(&body)?;
+    let base = base_updated_at(&headers, body_value)?;
     // Считываем задачу до удаления, чтобы понять, была ли у неё привязка к
     // календарю (срок → событие). `repo::delete` возвращает только флаг, а
     // синхронизировать без события нечего.
@@ -281,6 +391,9 @@ async fn delete_task(
         .await
         .map_err(task_error)?
         .ok_or(AppError::NotFound)?;
+    if let Some(resp) = ensure_fresh(&task, base) {
+        return Ok(resp);
+    }
     let deleted = repo::delete(state.pool(), profile.id, task_id)
         .await
         .map_err(task_error)?;
@@ -294,7 +407,7 @@ async fn delete_task(
     // с маркером находим в листинге и удаляем. Триггер — тот же, что у
     // голосового подтверждения.
     sync::enqueue_sync_logged(state.pool(), profile.id, Some(task.id)).await;
-    Ok(StatusCode::NO_CONTENT)
+    Ok(StatusCode::NO_CONTENT.into_response())
 }
 
 /// Профиль пользователя с проверкой согласия (bootstrap + 403 без согласия).
