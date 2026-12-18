@@ -152,9 +152,11 @@ try {
     await page.locator('.sq-menu').click();
     await page.waitForSelector('.sheet-mask.open', { timeout: 8000 });
     const themeBefore = await page.evaluate(() => document.body.className);
+    console.log('[debug] themeBefore:', JSON.stringify(themeBefore));
     await page.locator('.seg-3-btn[data-theme="light"]').click();
     await page.waitForFunction(() => document.body.classList.contains('theme-light'), { timeout: 5000 });
     const themeAfter = await page.evaluate(() => document.body.className);
+    console.log('[debug] themeAfter:', JSON.stringify(themeAfter));
     if (themeBefore === themeAfter) throw new Error('тема не изменилась');
     if (!themeAfter.includes('theme-')) throw new Error(`класс тела после переключения: ${themeAfter}`);
     // закрыть по фону (клик по краю маски, не по шторке)
@@ -175,6 +177,14 @@ try {
     await page.waitForFunction(() => !document.querySelector('.edit-screen'), { timeout: 8000 });
   });
 
+  await step('debug post-5 mask state', async () => {
+    const s = await page.evaluate(() => ({
+      mask: document.querySelector('.sheet-mask')?.className ?? null,
+      edit: !!document.querySelector('.edit-screen'),
+      addVisible: !!document.querySelector('[data-role="add"]'),
+    }));
+    console.log('[debug] mask state:', JSON.stringify(s));
+  });
   await step('check 6 (регресс 0.4.3/0.4.4): режим записи + «Отмена» в доке — экран создания НЕ открывается, док возвращается', async () => {
     await page.locator('[data-role="add"]').dispatchEvent('pointerdown', { pointerId: 99, clientX: 40, clientY: 40 });
     await page.waitForTimeout(900); // удержание > 500мс — включается режим записи
