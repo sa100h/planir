@@ -75,7 +75,7 @@ async function serveStatic(req, res) {
   const file = path.join(DIST_DIR, p.replace(/^[/\\]+/, ''));
   if (!file.startsWith(DIST_DIR)) { res.writeHead(403); res.end('forbidden'); return; }
   let data;
-  try { data = await readFile(file); } catch { console.error(`[debug] 404: ${req.url}`); res.writeHead(404); res.end('not found'); return; }
+  try { data = await readFile(file); } catch { res.writeHead(404); res.end('not found'); return; }
   res.writeHead(200, { 'Content-Type': MIME[path.extname(file)] ?? 'application/octet-stream' });
   res.end(data);
 }
@@ -119,20 +119,10 @@ try {
   await page.addInitScript(() => {
     window.TelegramWebviewProxy = { postEvent: () => {} };
   });
-  page.on('console', (msg) => { if (msg.type() === 'error') { console.error(`[debug] console.error: ${msg.text()} @ ${msg.location()?.url}`); consoleErrors.push(msg.text()); } });
+  page.on('console', (msg) => { if (msg.type() === 'error') consoleErrors.push(msg.text()); });
   page.on('pageerror', (err) => pageErrors.push(String(err)));
 
   await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 30000 });
-
-  const pre = await page.evaluate(() => ({
-    body: document.body.className,
-    storage: localStorage.getItem('plannir.theme'),
-    mqDark: matchMedia('(prefers-color-scheme: dark)').matches,
-    search: location.search.slice(0, 200),
-  }));
-  console.log('[debug] pre-checks:', JSON.stringify(pre));
-  const diag = await page.evaluate(() => window.plannir?.diag ?? null);
-  console.log('[debug] diag:', JSON.stringify(diag));
 
   await step('check 1: страница открылась, задачи из мок-списка видны', async () => {
     if (pageErrors.length) throw new Error(`pageerror: ${pageErrors[0]}`);
@@ -162,11 +152,9 @@ try {
     await page.locator('.sq-menu').click();
     await page.waitForSelector('.sheet-mask.open', { timeout: 8000 });
     const themeBefore = await page.evaluate(() => document.body.className);
-    console.log('[debug] themeBefore:', JSON.stringify(themeBefore));
     await page.locator('.seg-3-btn[data-theme="light"]').click();
     await page.waitForFunction(() => document.body.classList.contains('theme-light'), { timeout: 5000 });
     const themeAfter = await page.evaluate(() => document.body.className);
-    console.log('[debug] themeAfter:', JSON.stringify(themeAfter));
     if (themeBefore === themeAfter) throw new Error('тема не изменилась');
     if (!themeAfter.includes('theme-')) throw new Error(`класс тела после переключения: ${themeAfter}`);
     // закрыть по фону (клик по краю маски, не по шторке)
@@ -187,14 +175,6 @@ try {
     await page.waitForFunction(() => !document.querySelector('.edit-screen'), { timeout: 8000 });
   });
 
-  await step('debug post-5 mask state', async () => {
-    const s = await page.evaluate(() => ({
-      mask: document.querySelector('.sheet-mask')?.className ?? null,
-      edit: !!document.querySelector('.edit-screen'),
-      addVisible: !!document.querySelector('[data-role="add"]'),
-    }));
-    console.log('[debug] mask state:', JSON.stringify(s));
-  });
   await step('check 6 (регресс 0.4.3/0.4.4): режим записи + «Отмена» в доке — экран создания НЕ открывается, док возвращается', async () => {
     await page.locator('[data-role="add"]').dispatchEvent('pointerdown', { pointerId: 99, clientX: 40, clientY: 40 });
     await page.waitForTimeout(900); // удержание > 500мс — включается режим записи
