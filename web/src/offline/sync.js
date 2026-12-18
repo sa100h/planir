@@ -174,6 +174,37 @@ export function createSyncRunner({
     }
   }
 
+  /** Записать конфликт 409 в meta (ТЗ §5.5): op не повторяется до решения пользователя. */
+  async function recordConflict(record) {
+    try {
+      const conflicts = (await store.metaGet('conflicts')) ?? {};
+      conflicts[record.seq] = {
+        seq: record.seq,
+        op: record.op,
+        taskId: record.taskId,
+        localTask: record.localTask ?? null,
+        serverTask: record.serverTask ?? null,
+        at: Date.now(),
+      };
+      await store.metaSet('conflicts', conflicts);
+    } catch {
+      // meta — best effort, не блокирует синхронизацию
+    }
+  }
+
+  /** Удалить запись конфликта из meta (по решению пользователя). */
+  async function clearConflict(seq) {
+    try {
+      const conflicts = (await store.metaGet('conflicts')) ?? {};
+      if (conflicts[seq]) {
+        delete conflicts[seq];
+        await store.metaSet('conflicts', conflicts);
+      }
+    } catch {
+      // best effort
+    }
+  }
+
   /**
    * Обработать одну операцию. Возвращает true, если очередь сокращается
    * (успех/конфликт/404/422/прочие 4xx) или false, если операция остаётся
@@ -202,6 +233,7 @@ export function createSyncRunner({
         lastAttemptAt.delete(seq);
         await store.outboxRemove(seq);
         const serverTask = error?.task ?? null;
+        await recordConflict({ seq, op: op.op, taskId: op.taskId, serverTask, localTask: await loadTask(op.taskId) });
         let choice = 'cancel';
         if (typeof onConflict === 'function') {
           try {
@@ -221,8 +253,10 @@ export function createSyncRunner({
         }
         if (choice === 'accept-server' && serverTask) {
           await store.put('tasks', { ...serverTask, _pending: false });
+          await clearConflict(seq);
           fireCallback(onTaskSynced, { kind: 'synced', taskId: op.taskId, task: serverTask, op, conflict: true });
         } else if (choice === 'keep-mine') {
+          await clearConflict(seq);
           // Повтор с новой базой (сервер отдал её в ответе 409). Операция
           // перепоставлена — следующий триггер (таймер/online) отправит её.
           const base = serverTask?.updatedAt ?? null;
