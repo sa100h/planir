@@ -840,3 +840,59 @@ async fn help_and_voice_work_without_consent() {
     assert_eq!(help.calls(), 1, "/help отправлен без согласия");
     assert_eq!(voice.calls(), 1, "/voice отправлен без согласия");
 }
+
+/// `/start pwa_<request_id>` (0.6.0-1, ТЗ §3.5): валидный deep-link доходит до
+/// `cmd_start_pwa` — бот присылает код и кнопки «Войти»/«Отмена», а не
+/// «Некорректная ссылка» (регресс двойного `strip_prefix("pwa_")`).
+#[tokio::test]
+async fn start_pwa_deep_link_shows_code() {
+    let Some(stand) = Stand::start(910_100_090).await else {
+        return;
+    };
+    let request_id = Uuid::new_v4();
+    let code = format!("{:06}", 100_000 + (request_id.as_u128() % 900_000));
+    sqlx::query(
+        "INSERT INTO pwa_login_requests (id, code, status, expires_at, device_name) \
+         VALUES ($1, $2, 'pending', now() + interval '10 minutes', 'iPhone · Safari')",
+    )
+    .bind(request_id)
+    .bind(&code)
+    .execute(&stand.pool)
+    .await
+    .expect("вставка pwa_login_requests");
+
+    let show = stand.server.mock(|when, then| {
+        when.method(POST)
+            .path(path("sendMessage"))
+            .body_includes(&code)
+            .body_includes("pwa:ok:")
+            .body_includes("pwa:no:");
+        then.status(200).json_body(ok_body());
+    });
+    let bad = stand.server.mock(|when, then| {
+        when.method(POST)
+            .path(path("sendMessage"))
+            .body_includes("Некорректная ссылка");
+        then.status(200).json_body(ok_body());
+    });
+
+    stand
+        .feed(message_update(
+            1,
+            910_100_090,
+            &format!("/start pwa_{request_id}"),
+        ))
+        .await;
+
+    assert_eq!(show.calls(), 1, "сообщение с кодом отправлено");
+    assert_eq!(
+        bad.calls(),
+        0,
+        "валидный deep-link не должен считаться некорректным"
+    );
+
+    let _ = sqlx::query("DELETE FROM pwa_login_requests WHERE id = $1")
+        .bind(request_id)
+        .execute(&stand.pool)
+        .await;
+}

@@ -309,6 +309,10 @@ async fn full_cycle_start_approve_token_me_logout_401() {
     assert_eq!(body["devices"].as_array().unwrap().len(), 1);
     let device_id = body["devices"][0]["id"].as_str().unwrap().to_owned();
     assert_eq!(body["devices"][0]["current"], true);
+    assert_eq!(body["devices"][0]["device_name"], device_name);
+    assert!(body["devices"][0]["created_at"].is_string());
+    assert!(body["devices"][0]["last_seen_at"].is_string());
+    assert!(body["devices"][0].get("deviceName").is_none());
 
     // согласие → /api/v1/me
     sqlx::query("UPDATE users SET consent_at = now() WHERE tg_user_id = $1")
