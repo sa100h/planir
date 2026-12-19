@@ -26,6 +26,28 @@ export const OFFSET_MAX = 10080;
 /** Ссылка на политику: публичный URL статики, а не текст внутри экрана. */
 const PRIVACY_URL = './privacy.html';
 
+/** iOS: iPhone/iPad/iPod — нативной кнопки установки нет, нужен Share → Add to Home Screen. */
+export function isIOSUserAgent(ua) {
+  return /iP(hone|ad|od)/i.test(String(ua ?? ''));
+}
+
+/** Секция установки видна только вне standalone — уже в режиме PWA не нужна. */
+export function shouldShowInstall({ standalone = false } = {}) {
+  return !standalone;
+}
+
+/** Подпись/aria-label кнопки установки. */
+export function installActionLabel(isIOS) {
+  return isIOS ? 'Добавить на экран «Домой»' : 'Установить приложение';
+}
+
+/** Пошаговая инструкция после нажатия — не пытаемся заставить iOS открыть нативный диалог. */
+export function installInstruction(isIOS) {
+  return isIOS
+    ? 'В Safari нажмите «Поделиться» (□↑), затем «Добавить на экран «Домой»».'
+    : 'Меню браузера → «Установить приложение» / «Добавить на экран «Домой»».';
+}
+
 /**
  * Разобрать введённый сдвиг напоминания.
  *
@@ -78,6 +100,8 @@ export function formatDeviceTime(iso) {
  * @param {boolean} [options.standalone] standalone (PWA) — показывать «Устройства».
  * @param {() => void|Promise<void>} [options.onLogout] вызывается после «Выйти»:
  *   очистить токен + кэш и перейти на экран входа.
+ * @param {() => object|null} [options.getDeferredPrompt] отдать задержанное
+ *   событие `beforeinstallprompt` (Chromium/Android) или null.
  * @returns {{mount: () => Promise<void>, reload: () => Promise<void>}}
  */
 export function createSettingsScreen({
@@ -87,6 +111,7 @@ export function createSettingsScreen({
   data = null,
   standalone = false,
   onLogout = null,
+  getDeferredPrompt = null,
 }) {
   // Офлайн-слой данных (ТЗ §5.3): кэш профиля → сеть; при ошибке сети — кэш.
   const dataLayer = data ?? createDataLayer({ api: client });
@@ -104,6 +129,7 @@ export function createSettingsScreen({
     devicesError: null,
     devices: [],
     devicesNotice: null,
+    installOpen: false,
   };
 
   function message(error) {
@@ -244,6 +270,74 @@ export function createSettingsScreen({
     }
     await loadDevices();
     render();
+  }
+
+  function isIOS() {
+    return isIOSUserAgent(typeof navigator === 'undefined' ? '' : navigator.userAgent);
+  }
+
+  async function handleInstall() {
+    const ios = isIOS();
+    const deferred = getDeferredPrompt?.() ?? null;
+    if (deferred && typeof deferred.prompt === 'function') {
+      // Chromium/Android: нативный диалог установки.
+      try {
+        deferred.prompt();
+        await deferred.userChoice?.catch?.(() => {});
+      } catch {
+        // best effort — ниже покажем инструкцию
+      }
+    } else if (typeof navigator !== 'undefined' && typeof navigator.share === 'function') {
+      // iOS / Safari: share sheet best effort, затем инструкция (не блокируем).
+      try {
+        await navigator.share({
+          title: 'Планир',
+          text: 'Установите «Планир» на экран «Домой»',
+          url: typeof window !== 'undefined' ? window.location.href : undefined,
+        });
+      } catch {
+        // best effort — показываем инструкцию независимо
+      }
+    }
+    state.installOpen = true;
+    render();
+  }
+
+  function installSection() {
+    if (!shouldShowInstall({ standalone })) {
+      return null;
+    }
+    const ios = isIOS();
+    const label = installActionLabel(ios);
+    const children = [
+      el('h3', { text: 'Установка' }),
+      el('p', {
+        className: 'state-hint',
+        text: 'Добавьте «Планир» на экран «Домой» — приложение откроется без адресной строки.',
+      }),
+      el('button', {
+        className: 'button',
+        text: label,
+        attrs: {
+          type: 'button',
+          'data-role': 'install',
+          'aria-label': label,
+          'aria-expanded': state.installOpen ? 'true' : 'false',
+          'aria-controls': 'install-instruction',
+        },
+        on: { click: () => handleInstall() },
+      }),
+    ];
+    if (state.installOpen) {
+      children.push(
+        el('p', {
+          className: 'state-hint install-instruction',
+          text: installInstruction(ios),
+          attrs: { id: 'install-instruction', role: 'status' },
+        }),
+      );
+    }
+    return el('section', { className: 'section', children });
   }
 
   function devicesSection() {
@@ -480,6 +574,7 @@ export function createSettingsScreen({
             : null,
           remindersSection(),
           noticeBlock(),
+          installSection(),
           devicesSection(),
           feedbackSection(),
           privacySection(),

@@ -56,7 +56,6 @@ import {
   setDeviceToken,
   clearDeviceToken,
 } from './lib/device-token.js';
-import { clearPendingLogin } from './lib/pending-login.js';
 
 export { DEVICE_TOKEN_KEY, getDeviceToken, setDeviceToken, clearDeviceToken };
 
@@ -449,7 +448,11 @@ export async function bootstrapPage({ fetchImpl = undefined } = {}) {
       client: loginClient,
       container: app,
       notice,
-      isStandalone: state.mode === 'standalone' && !state.hasInitData,
+      openDeepLink: (link) => {
+        if (typeof window !== 'undefined' && typeof window.open === 'function') {
+          window.open(link, '_blank', 'noopener');
+        }
+      },
       onAuthenticated: () => {
         // Токен сохранён в localStorage — перезагружаем, чтобы оболочка
         // перечитала его и заработала как обычное приложение.
@@ -553,6 +556,23 @@ export async function bootstrapPage({ fetchImpl = undefined } = {}) {
       // и оболочки; оболочка пишет переходы, сам экран — свои действия.
       const actionBuffer = createActionBuffer(5);
 
+      // Кнопка установки PWA (card t_5fcec58f): Chromium/Android генерирует
+      // beforeinstallprompt, который оболочка перехватывает, а экран настроек
+      // вызывает prompt() по кнопке. iOS событие не отдаёт — там подсказка
+      // Share → Add to Home Screen (см. settings/index.js).
+      let deferredInstallPrompt = null;
+      if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+        window.addEventListener('beforeinstallprompt', (event) => {
+          if (event && typeof event.preventDefault === 'function') {
+            event.preventDefault();
+          }
+          deferredInstallPrompt = event;
+        });
+        window.addEventListener('appinstalled', () => {
+          deferredInstallPrompt = null;
+        });
+      }
+
       const body = el('div', { className: 'shell-body' });
       const screens = {
         backlog: createBacklogScreen({
@@ -573,10 +593,9 @@ export async function bootstrapPage({ fetchImpl = undefined } = {}) {
           container: body,
           onFeedback: () => show('feedback'),
           standalone: isStandalone,
+          getDeferredPrompt: () => deferredInstallPrompt,
           onLogout: async () => {
             clearDeviceToken();
-            // 0.6.1-4: выход — заявка на вход тоже не нужна.
-            clearPendingLogin();
             try {
               void offlineStore?.clear?.();
             } catch {

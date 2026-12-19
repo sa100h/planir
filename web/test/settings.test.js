@@ -52,3 +52,30 @@ test('formatDeviceTime: валидная дата форматируется, н
   assert.notEqual(formatted, '');
   assert.match(formatted, /18/);
 });
+
+test('isIOSUserAgent детектирует iPhone/iPad/iPod, не iOS-не-устройства', async () => {
+  const { isIOSUserAgent, installActionLabel, installInstruction, shouldShowInstall } =
+    await import('../src/screens/settings/index.js');
+  assert.equal(isIOSUserAgent('Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X)'), true);
+  assert.equal(isIOSUserAgent('Mozilla/5.0 (iPad; CPU OS 17_0 like Mac OS X)'), true);
+  assert.equal(isIOSUserAgent('Mozilla/5.0 (iPod touch; CPU iPhone OS 17_0 like Mac OS X)'), true);
+  assert.equal(isIOSUserAgent('Mozilla/5.0 (Macintosh; Intel Mac OS X)'), false);
+  assert.equal(isIOSUserAgent('Mozilla/5.0 (Windows NT 10.0; Win64; x64)'), false);
+  assert.equal(isIOSUserAgent(''), false);
+});
+
+test('install labels и instruction зависят от iOS', async () => {
+  const { isIOSUserAgent, installActionLabel, installInstruction, shouldShowInstall } =
+    await import('../src/screens/settings/index.js');
+  assert.match(installActionLabel(true), /Домой/);
+  assert.match(installActionLabel(false), /Установить/);
+  assert.match(installInstruction(true), /Поделиться/);
+  assert.match(installInstruction(false), /Установить приложение/);
+});
+
+test('shouldShowInstall: видна только вне standalone', async () => {
+  const { shouldShowInstall } = await import('../src/screens/settings/index.js');
+  assert.equal(shouldShowInstall({ standalone: false }), true);
+  assert.equal(shouldShowInstall({ standalone: true }), false);
+  assert.equal(shouldShowInstall({}), true);
+});
