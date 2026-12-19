@@ -57,6 +57,7 @@ function json(res, status, body) {
 }
 
 const POSTED_TASKS = [];
+const PATCHED_TASKS = [];
 
 function apiHandler(req, res) {
   const url = new URL(req.url, 'http://127.0.0.1');
@@ -85,6 +86,20 @@ function apiHandler(req, res) {
     });
   }
   if (req.method === 'GET' && p === '/api/v1/tasks') return json(res, 200, { tasks: [...MOCK_TASKS, ...POSTED_TASKS], hasMore: false, cursor: null });
+  if (req.method === 'PATCH' && p.startsWith('/api/v1/tasks/')) {
+    const id = p.slice('/api/v1/tasks/'.length);
+    let body = '';
+    req.on('data', (chunk) => { body += chunk; });
+    return req.on('end', () => {
+      let payload;
+      try { payload = JSON.parse(body); } catch { payload = {}; }
+      let task = [...MOCK_TASKS, ...POSTED_TASKS].find((t) => t.id === id);
+      if (!task) task = { id, title: 'Задача', status: 'todo', priority: 1, dueAt: null, tags: [] };
+      Object.assign(task, payload, { id, updatedAt: new Date().toISOString() });
+      PATCHED_TASKS.push({ id, priority: task.priority, title: task.title });
+      return json(res, 200, task);
+    });
+  }
   if (req.method === 'GET' && p === '/api/v1/tasks/counts') return json(res, 200, { all: 3, done: 1, p0: 0, p1: 1, p2: 1, p3: 1 });
   if (req.method === 'POST' && p === '/api/v1/auth/pwa/start') {
     return json(res, 201, { request_id: 'e2e-req-1', code: '482913', deep_link: 'tg://bot', expires_in: 600, poll_interval: 2 });
@@ -239,6 +254,53 @@ try {
     if (await page.locator('form.screen').isVisible().catch(() => false)) throw new Error('открылся экран создания после «Отмены» — регресс!');
     await page.locator('.view-seg .v-btn[data-view="matrix"]').click();
     await page.waitForSelector('.matrix', { timeout: 8000 });
+  });
+
+  await step('check 6b (0.6.1-2): Матрица — long-press drag карточки: оверлей без скролла, перенос в P1', async () => {
+    await page.locator('.view-seg .v-btn[data-view="matrix"]').click();
+    await page.waitForSelector('.matrix', { timeout: 8000 });
+    // Задача t-2 (приоритет 2) — её переносим в P1.
+    const card = page.locator('.q-item', { hasText: 'Зарегистрировать демо' });
+    await card.waitFor({ timeout: 8000 });
+    const scrollBefore = await page.evaluate(() => {
+      const list = document.querySelector('.q-list');
+      return list ? list.scrollTop : 0;
+    });
+
+    // Long-press: палец не двигается, через 400 мс включается drag.
+    await card.dispatchEvent('pointerdown', { pointerId: 111, pointerType: 'touch', isPrimary: true, clientX: 60, clientY: 60 });
+    await page.waitForTimeout(450);
+    await page.waitForSelector('.drag-overlay', { timeout: 4000 });
+
+    // Скролл заблокирован: body.drag-active + touch-action: none у карточки.
+    const lock = await page.evaluate(() => ({
+      body: document.body.classList.contains('drag-active'),
+      touchAction: document.querySelector('.q-item[style*="touch-action"]')?.style?.touchAction ?? '',
+    }));
+    if (!lock.body) throw new Error('body.drag-active не выставлен');
+    if (lock.touchAction !== 'none') throw new Error('touch-action != none: ' + lock.touchAction);
+
+    // Двигаем ghost к зоне P1 и отпускаем.
+    const zone = page.locator('.drag-zone[data-priority="1"]');
+    const box = await zone.boundingBox();
+    if (!box) throw new Error('зона P1 не найдена');
+    await card.dispatchEvent('pointermove', { pointerId: 111, isPrimary: true, clientX: box.x + box.width / 2, clientY: box.y + box.height / 2 });
+    await page.waitForTimeout(150);
+    await card.dispatchEvent('pointerup', { pointerId: 111, isPrimary: true, clientX: box.x + box.width / 2, clientY: box.y + box.height / 2 });
+    await page.waitForTimeout(500);
+
+    // Ахтунг: pointerup срабатывает handler на document (capture) — должен пройти через card.dispatchEvent.
+    if (!PATCHED_TASKS.some((p) => p.id === 't-2' && p.priority === 1)) {
+      throw new Error('PATCH /api/v1/tasks/t-2 с priority=1 не пойман: ' + JSON.stringify(PATCHED_TASKS));
+    }
+
+    // Скролл не сдвинулся и body.drag-active снят после drag.
+    const after = await page.evaluate(() => {
+      const list = document.querySelector('.q-list');
+      return { body: document.body.classList.contains('drag-active'), scroll: list ? list.scrollTop : 0 };
+    });
+    if (after.body) throw new Error('body.drag-active остался после drag');
+    if (after.scroll !== scrollBefore) throw new Error(`.q-list проскроллилась: ${scrollBefore} → ${after.scroll}`);
   });
 
   await step('check 4: клик по + открывает экран создания', async () => {
