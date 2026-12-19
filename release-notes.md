@@ -1,3 +1,33 @@
+# Планир 0.6.1 — фикс long-press drag в матрице, мост feedback → Kanban, вход PWA на iOS
+
+## v0.6.1 (2026-12-19)
+
+### Матрица: long-press drag карточки двигает экран — багфикс
+- `web/src/components/drag-overlay.js` `beginDrag()`: блокировка скролла (`touch-action: none`, класс `drag-active` на body, `touchmove` → `preventDefault`), восстановление в `cleanup()`.
+- `web/src/styles.css`: `-webkit-touch-callout: none; user-select: none` на `.q-item`/`.task-item`; `body.drag-active … { touch-action: none !important }` и `overflow: hidden` для shell/matrix/списков во время drag.
+- 2 unit-теста (`drag-overlay.test.js`) + e2e check 6b (бэгон ghost/оверлей, PATCH priority).
+
+### Мост обратной связи: `triaged` → карточка Kanban
+- `$HERMES_HOME/scripts/feedback-triage-bridge.py` + cron-задача в профиле `ornith-agent` (каждые 5 мин): заявки со статусом `triaged` из prod API → карточка Kanban (`hermes kanban create --triage --assignee ornith-agent`), заявка переводится в `planned` с нотой `kanban: <card_id>`. Идемпотентность — state-файл; ошибка API не валит cron.
+
+### PWA-иконки
+- Перегенерация PNG-иконок из ассета `web/assets/app-icon-cropped.png` (792×792 RGBA, прозрачные скруглённые углы); `gen-icons.mjs` переписан (декодер на inflateSync + un-filter, билинейный ресайз с премультипликацией).
+
+### Вход PWA на iOS: белый экран после перехода в Telegram и потерянный код (resume логина)
+- `web/src/lib/pending-login.js` (новое): сохранение ожидающей заявки в localStorage (`{request_id, code, bot_username, deep_link, expires_at, poll_interval}`), `buildDeepLink` — `tg://resolve` в standalone, `https://t.me` иначе.
+- `web/src/screens/login/index.js` (переписан): resume сохранённой заявки при открытии/перезагрузке (без нового `start`); опрос по `visibilitychange`/`pageshow`/`focus` при фазе `pending`; глубокая ссылка через `<a>` вместо `window.open`.
+- `web/src/tma.js`: `clearPendingLogin()` в `onLogout`; `isStandalone` пробрасывается в экран входа.
+- 8 unit-тестов в `web/test/login.test.js` + e2e сценарии (22/22).
+
+Релиз включает карты 0.6.1-1…0.6.1-4 (все смержены в `main`).
+
+## Раскатка
+
+Образ публикуется по тегу `v0.6.1` в `ghcr.io/sa100h/planir` (`release.yml`); прод обновляется `podman auto-update`.
+Откат — тег `v0.6.0`.
+
+---
+
 # Планир 0.6.0 — PWA-режим: установка на экран Домой, вход по коду из бота, офлайн-режим
 
 ## v0.6.0 (2026-12-19)
