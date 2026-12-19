@@ -1,3 +1,37 @@
+# Планир 0.6.0 — PWA-режим: установка на экран Домой, вход по коду из бота, офлайн-режим
+
+## v0.6.0 (2026-12-19)
+
+### PWA-оболочка
+- `manifest.webmanifest` (standalone, 4 PNG-иконки 192/512/512 maskable/180 apple-touch-icon), мета в `index.html` (manifest, theme-color, apple-touch-icon, viewport-fit=cover).
+- Service worker с precache и стратегиями кэширования; CSP `worker-src`/`manifest-src`.
+- `tma.js`/`api.js` — standalone-режим и выбор заголовка (initData vs Bearer).
+
+### Вход по коду из бота + Bearer
+- Миграция `20261217000000_pwa_devices.sql`: `pwa_login_requests` (код 6 цифр, статус pending/approved/consumed/rejected/expired, TTL 10 мин) и `pwa_devices` (sha256 токена, TTL 180 дней, sliding).
+- Маршруты `src/http/routes/auth_pwa.rs`: `POST /api/v1/auth/pwa/start` (201, rate-limit 10/час по IP), `GET .../status` (опрос), `POST .../logout`, `GET/DELETE .../devices`.
+- Бот: `start pwa_<id>` + callback `pwa:ok/no` — показывает код и кнопки «✅ Войти»/«❌ Отмена».
+- `AuthUser` принимает `Authorization: Bearer` (приоритет над initData); в Mini App работает initData, как раньше.
+
+### Офлайн-режим
+- IndexedDB `planir-pwa` (v1): сторами `tasks`, `categories`, `profile`, `outbox`, `meta`; обёртка `createOfflineStore`.
+- Идемпотентный API: необязательный `id` в `POST /api/v1/tasks`; `If-Unmodified-Since`/`base_updated_at` → 409 с текущей версией и `updated_at` в выдаче.
+- Очередь действий (outbox): FIFO-раннер с триггерами online/старт/после действия/15 с; бейдж «Офлайн · N / Синхронизация… / Всё сохранено»; конфликты 409 → выбор «Оставить моё / Принять серверное».
+
+### UI входа и устройств
+- Экран входа в PWA: крупный код `NNN NNN`, deep-link в бота, опрос `status` с возвратом токена, статусы pending/approved/rejected/expired.
+- Секция «Устройства» в настройках: список устройств, «Отозвать» у чужого, «Выйти» у текущего.
+- Обработка 401: очистка токена и кэша → вход заново.
+
+Релиз включает карты 0.6.0-1…0.6.0-5 (все смержены в `main`).
+
+## Раскатка
+
+Образ публикуется по тегу `v0.6.0` в `ghcr.io/sa100h/planir` (`release.yml`); прод обновляется `podman auto-update`.
+Откат — тег `v0.5.1`.
+
+---
+
 # Планир 0.5.0 — волна «Обратная связь»: Mini App, API/S3, уведомление владельцу
 
 ## v0.5.1 (2026-12-17)
