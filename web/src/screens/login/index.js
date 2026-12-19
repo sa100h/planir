@@ -66,7 +66,7 @@ export function classifyStatus(status) {
       // как устаревший код — пользователь создаёт новый запрос.
       return { kind: 'stale', message: 'Код устарел. Получить новый' };
     default:
-      return { kind: 'error', message: 'Неизвестный статус ответа. Спробуйте снова.' };
+      return { kind: 'error', message: 'Неизвестный статус ответа. Попробовать снова.' };
   }
 }
 
