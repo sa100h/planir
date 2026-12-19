@@ -94,11 +94,11 @@ body.theme-light {
 /* Компактный режим (R2): плотные отступы и зазоры, фон по-прежнему темный
    (либо светлая тема поверх — классы не взаимоисключают друг друга). */
 body.compact {
-  padding: 8px;
+  padding: calc(8px + env(safe-area-inset-top, 0px)) 8px 8px;
 }
 
 body.compact .shell {
-  min-height: calc(100vh - 16px);
+  min-height: calc(100vh - 16px - env(safe-area-inset-top, 0px));
 }
 
 body.compact .screen-head {
@@ -212,7 +212,7 @@ main,
 
 body {
   margin: 0;
-  padding: 12px;
+  padding: calc(12px + env(safe-area-inset-top, 0px)) 12px 12px;
   background: var(--bg);
   color: var(--text);
   font: 15px/1.4 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
@@ -695,7 +695,7 @@ a {
 .shell {
   display: flex;
   flex-direction: column;
-  min-height: calc(100vh - 24px);
+  min-height: calc(100vh - 24px - env(safe-area-inset-top, 0px));
 }
 
 .shell-body {
@@ -1093,7 +1093,7 @@ a {
   gap: 8px;
   align-items: end;
   position: sticky;
-  top: 0;
+  top: env(safe-area-inset-top, 0px);
   background: var(--bg);
   z-index: 2;
   padding: 4px 0;
@@ -2210,7 +2210,7 @@ body.theme-light .drag-overlay {
   display: flex;
   align-items: center;
   justify-content: center;
-  min-height: 100vh;
+  min-height: calc(100vh - 24px - env(safe-area-inset-top, 0px));
   padding: 16px 0;
 }
 

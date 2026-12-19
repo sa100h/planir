@@ -68,3 +68,24 @@ test('styles.css: корневые контейнеры не имеют жёст
 test('styles.css: overflow-x: clip-fallback присутствует (sticky-док не ломается)', () => {
   assert.match(css, /@supports\s*\(\s*overflow\s*:\s*clip\s*\)/, 'нет @supports (overflow: clip)');
 });
+
+test('styles.css: top shell padding and gantt sticky header clear the iOS notch', () => {
+  // iOS: viewport-fit=cover lets the page run under the status bar; the shell
+  // must add env(safe-area-inset-top) to the top padding instead.
+  const bodyRule = css.match(/(?:^|\n)body\s*\{(?=[^}]*margin:\s*0)([^}]*)\}/im);
+  assert.ok(bodyRule, 'нет правила body');
+  assert.match(bodyRule[1], /padding:\s*calc\(\s*12px\s*\+\s*env\(\s*safe-area-inset-top/i, 'body padding-top не учитывает safe-area-inset-top');
+
+  const shellRule = css.match(/\.shell\s*\{([^}]*)\}/im);
+  assert.ok(shellRule, 'нет правила .shell');
+  assert.match(shellRule[1], /min-height:\s*calc\(\s*100vh[^)]*env\(\s*safe-area-inset-top/i, '.shell min-height не вычитает safe-area-inset-top');
+
+  const ganttHead = css.match(/\.gantt-head\s*\{([^}]*)\}/im);
+  assert.ok(ganttHead, 'нет правила .gantt-head');
+  assert.match(ganttHead[1], /top:\s*env\(\s*safe-area-inset-top/i, '.gantt-head sticky top не учитывает safe-area-inset-top');
+
+  // compact компактный режим — тот же паттерн (calc с env и 8px).
+  const compactBody = css.match(/body\.compact\s*\{([^}]*)\}/im);
+  assert.ok(compactBody, 'нет правила body.compact');
+  assert.match(compactBody[1], /padding:\s*calc\(\s*8px\s*\+\s*env\(\s*safe-area-inset-top/i, 'body.compact padding-top не учитывает safe-area-inset-top');
+});
