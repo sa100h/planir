@@ -101,6 +101,7 @@ function apiHandler(req, res) {
     });
   }
   if (req.method === 'GET' && p === '/api/v1/tasks/counts') return json(res, 200, { all: 3, done: 1, p0: 0, p1: 1, p2: 1, p3: 1 });
+  if (req.method === 'GET' && p === '/api/v1/me/feedback') return json(res, 200, { data: { items: [], total: 0 } });
   if (req.method === 'POST' && p === '/api/v1/auth/pwa/start') {
     mockStartCalls += 1;
     return json(res, 201, {
@@ -610,6 +611,40 @@ try {
   const realLoginConsole = loginConsoleErrors.filter((e) => !/favicon|service worker|SW|net::|Failed to load resource/i.test(e));
   if (realLoginConsole.length) await step('PWA: ноль console.error', async () => { throw new Error(realLoginConsole[0]); });
   else await step('PWA: ноль console.error', async () => {});
+
+  // ── Регресс #89f5439b: вход «Обратная связь» → список «Мои заявки» ─────
+  // Отчёт: iOS, светлая тема, 390×844 @3. Проверяем, что тап по «Обратная
+  // связь» в шторке ☰ открывает список заявок, а не форму создания.
+  const ctxFb = await browser.newContext({
+    viewport: { width: 390, height: 844 },
+    deviceScaleFactor: 3,
+    userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1',
+  });
+  const pageFb = await ctxFb.newPage();
+  pageFb.on('pageerror', (err) => console.error('FB pageerror:', String(err)));
+  pageFb.on('console', (msg) => { if (msg.type() === 'error') console.error('FB console.error:', msg.text()); });
+  await pageFb.addInitScript(() => {
+    window.TelegramWebviewProxy = { postEvent: () => {} };
+    try { window.localStorage.setItem('plannir.theme', 'light'); } catch { /* noop */ }
+  });
+  await pageFb.goto(`http://127.0.0.1:${port}/?tgWebAppPlatform=tdesktop&tgWebAppVersion=6.0&tgWebAppData=${encodeURIComponent(INIT_DATA)}`, { waitUntil: 'domcontentloaded', timeout: 30000 });
+  await step('feedback entry (iOS/light/390x844@3): ☰ → «Обратная связь» → список «Мои заявки» (не форма создания)', async () => {
+    await pageFb.waitForSelector('.task-item', { timeout: 20000 });
+    // Светлая тема применяется по localStorage
+    await pageFb.waitForFunction(() => document.body.classList.contains('theme-light'), { timeout: 10000 });
+    // Открыть шторку и тапнуть «Обратная связь»
+    await pageFb.locator('.sq-menu').click();
+    await pageFb.waitForSelector('.sheet-mask.open', { timeout: 8000 });
+    await pageFb.locator('[data-role="feedback"]').click();
+    // Открылся список заявок, а не форма создания
+    await pageFb.waitForSelector('.fb-list', { timeout: 8000 });
+    const creationFormVisible = await pageFb.locator('.screen-feedback:not(.fb-list)').isVisible().catch(() => false);
+    if (creationFormVisible) throw new Error('открылась форма создания заявки вместо списка заявок');
+    const title = await pageFb.locator('.fb-list h1.fb-title').innerText();
+    if (title.trim() !== 'Мои заявки') throw new Error(`ожидали заголовок «Мои заявки», пришло: ${title}`);
+  });
+  await ctxFb.close();
+
 
   await ctx2.close();
   await ctx.close();
