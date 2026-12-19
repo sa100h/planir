@@ -440,6 +440,17 @@ try {
       const countBefore = await pageResume.evaluate(async () => (await fetch('/__mock_start_count').then((r) => r.json())).count);
       await pageResume.reload({ waitUntil: 'domcontentloaded' });
       console.log('  [resume-step] reload done');
+      await pageResume.waitForTimeout(4000);
+      const diag = await pageResume.evaluate(() => ({
+        hasProxy: typeof window.TelegramWebviewProxy,
+        token: localStorage.getItem('planir.device_token'),
+        mode: window.__planirMode || null,
+        bodyClass: document.body.className,
+        url: window.location.href,
+      }));
+      console.log('  [resume-step] diag:', JSON.stringify(diag));
+      const html = await pageResume.evaluate(() => document.body.innerHTML.slice(0, 300));
+      console.log('  [resume-step] after reload html:', html);
       await pageResume.waitForFunction(
         () => (document.querySelector('.login-code')?.textContent ?? '').includes('482 913'),
         { timeout: 20000 },

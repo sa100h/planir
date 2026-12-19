@@ -80,8 +80,14 @@ console.log('code 1:', await page.locator('.login-code').innerText());
 console.log('pending:', await page.evaluate(() => localStorage.getItem('planir.pwa_pending')));
 console.log('start before reload:', (await page.evaluate(async () => (await fetch('/__mock_start_count').then((r) => r.json())).count)));
 await page.reload({ waitUntil: 'domcontentloaded' });
-await page.waitForTimeout(3000);
-console.log('after reload — screen:', await page.evaluate(() => document.body.innerHTML.slice(0, 800)));
+await page.waitForFunction(
+  () => (document.querySelector('.login-code')?.textContent ?? '').includes('482 913'),
+  undefined,
+  { timeout: 20000 },
+).catch((e) => console.log('waitForFunction FAILED:', e.message));
+console.log('waitForFunction returned');
+await page.waitForTimeout(2000);
+console.log('after reload — screen:', await page.evaluate(() => document.querySelector('.login-code')?.textContent));
 console.log('pending:', await page.evaluate(() => localStorage.getItem('planir.pwa_pending')));
 console.log('start after reload:', (await page.evaluate(async () => (await fetch('/__mock_start_count').then((r) => r.json())).count)));
 await browser.close();
