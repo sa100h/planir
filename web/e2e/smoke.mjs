@@ -424,11 +424,12 @@ try {
   await step('standalone: перезагрузка между start и approved → resume, вход без нового start', async () => {
     const ctxResume = await browser.newContext({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 2 });
     try {
+      // Сбросить мок — шаг A оставил его в approved; без этого resume
+      // корректно подхватил бы вход и экрана входа бы не было.
+      await page.evaluate(async () => { await fetch('/__mock_login_status?status=pending'); });
       const pageResume = await ctxResume.newPage();
       await pageResume.goto(`http://127.0.0.1:${port}/`, { waitUntil: 'domcontentloaded', timeout: 30000 });
-      console.log('  [resume-step] initial load done');
       await pageResume.waitForSelector('.login-code', { timeout: 15000 });
-      console.log('  [resume-step] login-code visible (initial)');
       await pageResume.waitForFunction(
         () => (document.querySelector('.login-code')?.textContent ?? '').includes('482 913'),
         { timeout: 15000 },
@@ -439,23 +440,7 @@ try {
       }
       const countBefore = await pageResume.evaluate(async () => (await fetch('/__mock_start_count').then((r) => r.json())).count);
       await pageResume.reload({ waitUntil: 'domcontentloaded' });
-      console.log('  [resume-step] reload done');
-      await pageResume.waitForTimeout(4000);
-      const diag = await pageResume.evaluate(() => ({
-        hasProxy: typeof window.TelegramWebviewProxy,
-        token: localStorage.getItem('planir.device_token'),
-        mode: window.__planirMode || null,
-        bodyClass: document.body.className,
-        url: window.location.href,
-      }));
-      console.log('  [resume-step] diag:', JSON.stringify(diag));
-      const html = await pageResume.evaluate(() => document.body.innerHTML.slice(0, 300));
-      console.log('  [resume-step] after reload html:', html);
-      await pageResume.waitForFunction(
-        () => (document.querySelector('.login-code')?.textContent ?? '').includes('482 913'),
-        { timeout: 20000 },
-      );
-      console.log('  [resume-step] login-code visible (after reload)');
+      await pageResume.waitForSelector('.login-code', { timeout: 20000 });
       const code = await pageResume.locator('.login-code').innerText();
       if (!code.includes('482 913')) throw new Error(`ожидал код «482 913» после перезагрузки, пришло: ${code}`);
       const startDelta = (await pageResume.evaluate(async () => (await fetch('/__mock_start_count').then((r) => r.json())).count)) - countBefore;
