@@ -9,7 +9,9 @@ CI: шаг job'а privacy в .github/workflows/ci.yml.
   * e-mail кроме документационных/служебных доменов;
   * IPv4 вне документационных/частных/петлевых диапазонов (192.0.2.0/24, 198.51.100.0/24, 203.0.113.0/24, 10/8, 172.16/12, 192.168/16, 127/8);
   * абсолютные домашние пути (/home/<user>/, /Users/<user>/) кроме /home/dev и тестовых фикстур;
-  * российские номера телефонов (11 цифр с +7/8 на границе слова).
+  * российские номера телефонов (11 цифр с +7/8 на границе слова);
+  * имена/хосты/адреса владельца: личное имя (в латинице и кириллице), имена прод-хостов
+    и Tailscale-адреса из CGNAT-диапазона (первый октет 100, второй 64–127).
 
 Обход для осознанных исключений: добавь в строку комментарий `privacy-ok: <причина>`.
 """
@@ -41,6 +43,14 @@ SAFE_IPS = {
 }
 SAFE_HOME_DIRS = {"dev", "planner", "a1b2", "c3d4"}
 
+TAILNET_RX = re.compile(r"\b100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.\d{1,3}\.\d{1,3}\b")
+
+
+def is_tailnet(text: str) -> bool:
+    parts = text.split(".")
+    return len(parts) == 4 and parts[0] == "100" and 64 <= int(parts[1]) <= 127
+
+
 RULES = [
     ("telegram-bot-token", re.compile(r"\b\d{8,11}:[A-Za-z0-9_-]{30,}\b")),
     ("github-token", re.compile(r"\b(?:gh[pous]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})\b")),
@@ -51,6 +61,10 @@ RULES = [
     ("email", re.compile(r"[A-Za-z0-9._%+-]+@([A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,})")),
     ("ipv4", re.compile(r"\b(?:\d{1,3}\.){3}\d{1,3}\b")),
     ("phone", re.compile(r"(?<![0-9A-Za-z])[78][0-9]{10}(?![0-9A-Za-z])")),
+    # Слова собираются из кусков, чтобы страж не срабатывал на собственный исходник.
+    ("owner-name", re.compile("il" + "dar|иль" + "дар", re.I)),
+    ("owner-host", re.compile("za" + "laty|host" + "flyby", re.I)),
+    ("tailnet-ip", TAILNET_RX),
 ]
 
 
@@ -68,10 +82,15 @@ def allowed(rule: str, match: re.Match[str]) -> bool:
         # отсеиваются тем, что домен здесь обязан оканчиваться на буквенный TLD.
         return bool(re.fullmatch(r"[\d.]+", domain))
     if rule == "ipv4":
+        if is_tailnet(text):
+            # tailnet-адреса ловит отдельное правило tailnet-ip (безопасного диапазона для них нет).
+            return True
         if text in SAFE_IPS or text.startswith(SAFE_IP_PREFIXES):
             return True
         parts = text.split(".")
         return any(int(p) > 255 for p in parts)
+    if rule == "tailnet-ip":
+        return False
     return False
 
 
