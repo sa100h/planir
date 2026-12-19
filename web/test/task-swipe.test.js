@@ -4,7 +4,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
-import { swipeAction, SWIPE_THRESHOLD } from '../src/components/task-swipe.js';
+import { swipeAction, SWIPE_THRESHOLD, swipeCommitThreshold } from '../src/components/task-swipe.js';
 import { createTaskItem } from '../src/components/task-item.js';
 
 function dispatch(node, event, ev = {}) {
@@ -57,6 +57,14 @@ test('swipeAction: нечисловые значения → none', () => {
   assert.equal(swipeAction(60, Number.NaN), 'none');
 });
 
+test('swipeCommitThreshold: последняя четверть ширины, но не меньше SWIPE_THRESHOLD', () => {
+  assert.equal(swipeCommitThreshold(200), 150);
+  assert.equal(swipeCommitThreshold(100), 75);
+  assert.equal(swipeCommitThreshold(0), SWIPE_THRESHOLD);
+  assert.equal(swipeCommitThreshold(undefined), SWIPE_THRESHOLD);
+  assert.equal(swipeCommitThreshold(1), SWIPE_THRESHOLD);
+});
+
 // --- поведение createTaskItem (тот же стиль DOM-заглушек, что в components.test.js)
 
 class TestNode {
@@ -68,6 +76,8 @@ class TestNode {
     this.childNodes = [];
     this._text = null;
     this.parentNode = null;
+    this.style = {};
+    this.offsetWidth = 300;
   }
 
   get firstChild() {
@@ -183,7 +193,8 @@ test('свайп вправо ≥ порога → onDone, onOpen не вызы�
     onDone: () => calls.done++,
     onMenu: () => calls.menu++,
   });
-  swipe(item, SWIPE_THRESHOLD + 10, 5);
+  item.offsetWidth = 100; // порог = 75
+  swipe(item, 80, 5);
   click(item);
   assert.deepEqual(calls, { open: 0, done: 1, menu: 0 });
 });
@@ -196,7 +207,8 @@ test('свайп влево ≥ порога → onMenu, onOpen не вызыв�
     onDone: () => calls.done++,
     onMenu: () => calls.menu++,
   });
-  swipe(item, -(SWIPE_THRESHOLD + 10), 5);
+  item.offsetWidth = 100; // порог = 75
+  swipe(item, -80, 5);
   click(item);
   assert.deepEqual(calls, { open: 0, done: 0, menu: 1 });
 });
@@ -209,7 +221,8 @@ test('сдвиг < порога → свайпов нет, тап не откр�
     onDone: () => calls.done++,
     onMenu: () => calls.menu++,
   });
-  swipe(item, SWIPE_THRESHOLD - 5, 5);
+  item.offsetWidth = 100; // порог = 75
+  swipe(item, 60, 5);
   click(item);
   assert.deepEqual(calls, { open: 0, done: 0, menu: 0 });
 });
@@ -222,6 +235,7 @@ test('вертикальный скролл → оба свайпа не сра�
     onDone: () => calls.done++,
     onMenu: () => calls.menu++,
   });
+  item.offsetWidth = 100;
   swipe(item, 70, 110);
   click(item);
   assert.equal(calls.done, 0);
@@ -235,16 +249,17 @@ test('Индикаторы: свайп вправо добавляет task-item
     onDone: () => {},
     onMenu: () => {},
   });
+  item.offsetWidth = 100; // порог = 75
   dispatch(item, 'pointerdown', { clientX: 0, clientY: 0 });
-  dispatch(item, 'pointermove', { clientX: SWIPE_THRESHOLD + 5, clientY: 5 });
+  dispatch(item, 'pointermove', { clientX: 80, clientY: 5 });
   assert.ok(item.className.includes('task-item-swipe-right'));
-  dispatch(item, 'pointerup', { clientX: SWIPE_THRESHOLD + 5, clientY: 5 });
+  dispatch(item, 'pointerup', { clientX: 80, clientY: 5 });
   assert.ok(!item.className.includes('task-item-swipe-right'));
 
   dispatch(item, 'pointerdown', { clientX: 0, clientY: 0 });
-  dispatch(item, 'pointermove', { clientX: -(SWIPE_THRESHOLD + 5), clientY: 5 });
+  dispatch(item, 'pointermove', { clientX: -80, clientY: 5 });
   assert.ok(item.className.includes('task-item-swipe-left'));
-  dispatch(item, 'pointerup', { clientX: -(SWIPE_THRESHOLD + 5), clientY: 5 });
+  dispatch(item, 'pointerup', { clientX: -80, clientY: 5 });
   assert.ok(!item.className.includes('task-item-swipe-left'));
 });
 
@@ -255,9 +270,42 @@ test('pointercancel сбрасывает индикаторы', () => {
     onDone: () => {},
     onMenu: () => {},
   });
+  item.offsetWidth = 100;
   dispatch(item, 'pointerdown', { clientX: 0, clientY: 0 });
-  dispatch(item, 'pointermove', { clientX: SWIPE_THRESHOLD + 5, clientY: 0 });
+  dispatch(item, 'pointermove', { clientX: 80, clientY: 0 });
   assert.ok(item.className.includes('task-item-swipe-right'));
   dispatch(item, 'pointercancel', { clientX: 0, clientY: 0 });
   assert.ok(!item.className.includes('task-item-swipe-right'));
+});
+
+test('drag-follow: карточка следует за пальцем (translateX) и сбрасывается при отпускании', () => {
+  const item = createTaskItem(task, {
+    now: new Date('2026-12-12T00:00:00Z'),
+    onOpen: () => {},
+    onDone: () => {},
+    onMenu: () => {},
+  });
+  dispatch(item, 'pointerdown', { clientX: 0, clientY: 0 });
+  dispatch(item, 'pointermove', { clientX: 40, clientY: 2 });
+  assert.equal(item.style.transform, 'translateX(40px)');
+  assert.ok(item.className.includes('task-item-tracking'));
+  dispatch(item, 'pointerup', { clientX: 40, clientY: 2 });
+  assert.equal(item.style.transform, '');
+  assert.ok(!item.className.includes('task-item-tracking'));
+});
+
+test('drag-follow: сдвиг < порога — без срабатывания и без translateX после отпускания', () => {
+  const calls = { done: 0, menu: 0 };
+  const item = createTaskItem(task, {
+    now: new Date('2026-12-12T00:00:00Z'),
+    onOpen: () => {},
+    onDone: () => calls.done++,
+    onMenu: () => calls.menu++,
+  });
+  item.offsetWidth = 100; // порог = 75
+  dispatch(item, 'pointerdown', { clientX: 0, clientY: 0 });
+  dispatch(item, 'pointermove', { clientX: 50, clientY: 2 });
+  dispatch(item, 'pointerup', { clientX: 50, clientY: 2 });
+  assert.deepEqual(calls, { done: 0, menu: 0 });
+  assert.equal(item.style.transform, '');
 });
