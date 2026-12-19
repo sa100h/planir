@@ -12,6 +12,7 @@ import assert from 'node:assert/strict';
 class TestNode {
   constructor(tag) {
     this.tagName = tag;
+    this.style = {};
     this.children = [];
     this.parentNode = null;
     this.attrs = {};

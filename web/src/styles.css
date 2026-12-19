@@ -141,8 +141,8 @@ body.compact .view-seg {
  *  - html/body не расползаются вбок (overflow-x: clip при поддержке — без
  *    превращения body в контекст прокрутки, sticky-док остаётся рабочим);
  *  - touch-action: manipulation — убран тап-зум и задержка 300 мс у корневых
- *    интерактивных элементов; скролл и свайпы не ломаются (inline pan-y у
- *    .task-item/.q-item важнее, sq-add держит none — обе стороны приоритетнее). */
+ *    интерактивных элементов; скролл и свайпы не ломаются (.task-item держит
+ *    inline touch-action: pan-y важнее, sq-add держит none). */
 html,
 body {
   width: 100%;
@@ -1255,8 +1255,8 @@ a {
 }
 
 /* 0.6.1-2: long-press drag карточки — подавление callout и скролла на время drag.
-   .q-item/.task-item остаются с inline touch-action: pan-y (иначе не скроллится
-   список), но во время удержания drag-overlay клтс. */
+   .task-item остаётся с inline touch-action: pan-y (иначе не скроллится
+   список); .q-item держит manipulation. Во время drag-overlay — touch-action: none. */
 .q-item,
 .task-item {
   -webkit-touch-callout: none;
