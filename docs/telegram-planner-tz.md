@@ -552,7 +552,7 @@ Each block — self-contained, with deliverables and exit criteria. Sub-agent re
 - **Exit criteria:** checklist §6.2 complete, grep-audit no PII in logs, restore drill passed, k6 p95 < 1s, no container vulnerabilities (trivy).
 
 ### P9 — Pilot and prod
-- **Deliverables:** prod deploy (Caddy, secrets in manager, webhook registration), on-call, pilot with 10 users (including Owner), metrics review, v1.1 list (subtasks, two-way sync, WS live updates, multi-calendar).
+- **Deliverables:** prod deploy (Caddy, secrets in manager, webhook registration), on-call, pilot with 10 users (including the owner), metrics review, v1.1 list (subtasks, two-way sync, WS live updates, multi-calendar).
 - **Exit criteria:** 10 users active, no P2+ bugs, metrics stable (p95 < 1s, no queue growth), runbook tested.
 
 ---

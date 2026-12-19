@@ -194,7 +194,7 @@ test('каркас: строка диагностики не содержит с
   const line = diagLine({
     inTelegram: true,
     hasInitData: true,
-    user: { username: 'ldar', firstName: 'Owner', lastName: 'User' },
+    user: { username: 'testuser', firstName: 'Test', lastName: 'User' },
     consentAt: '2026-12-11T12:00:00Z',
   });
   assert.match(line, /Telegram: да/);
