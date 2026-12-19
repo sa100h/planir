@@ -86,6 +86,14 @@ export function attachTaskDrag(item, task, { onAction, draggingClass = 'task-ite
 
   const beginDrag = () => {
     vibrateOnce();
+    // Блокируем прокрутку на время drag: иначе жест уходит в нативный скролл
+    // (контейнер .q-list / .task-list скроллится, браузер срабатывает pointercancel).
+    const prevTouchAction = item.style?.touchAction;
+    if (item.style) item.style.touchAction = 'none';
+    document.body?.classList?.add('drag-active');
+    const stopScroll = (event) => { if (!event.cancelable) return; event.preventDefault(); };
+    document.addEventListener?.('touchmove', stopScroll, { passive: false });
+
     const overlay = buildOverlay();
     document.body?.append?.(overlay.root);
     item.classList.add(draggingClass);
@@ -148,6 +156,9 @@ export function attachTaskDrag(item, task, { onAction, draggingClass = 'task-ite
       document.removeEventListener?.('pointerup', onUp, true);
       document.removeEventListener?.('pointercancel', onCancel, true);
       document.removeEventListener?.('keydown', onKey, true);
+      document.removeEventListener?.('touchmove', stopScroll);
+      document.body?.classList?.remove('drag-active');
+      if (item.style) item.style.touchAction = prevTouchAction || '';
       overlay.root.remove?.();
       item.classList.remove(draggingClass);
     };
@@ -223,6 +234,7 @@ export function attachTaskDrag(item, task, { onAction, draggingClass = 'task-ite
   item.addEventListener('pointerdown', onPointerDown);
   item.addEventListener('pointerup', onPointerUp);
   item.addEventListener('pointercancel', onPointerCancel);
+  item.addEventListener?.('contextmenu', (event) => event.preventDefault());
 
   return {
     isDragging: () => drag !== null,

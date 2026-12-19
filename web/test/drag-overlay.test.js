@@ -348,3 +348,28 @@ test('long-press: выбор зоны по координатам pointermove (�
   doc.dispatch('pointerup', { clientX: 150, clientY: 240 });
   assert.deepEqual(s.action, { type: 'priority', priority: 2 });
 });
+
+test('0.6.1-2: long-press блокирует скролл (touch-action none + body.drag-active + preventDefault touchmove) и снимает после drag', async () => {
+  const s = setup(); const { doc, item } = s;
+  item.style.touchAction = 'pan-y';
+  let prevented = 0;
+
+  dispatch(item, 'pointerdown', { clientX: 20, clientY: 20, pointerType: 'touch' });
+  await wait(400);
+
+  assert.equal(item.style.touchAction, 'none', 'у карточки touch-action: none во время drag');
+  assert.ok(doc.body.classList.contains('drag-active'), 'body.drag-active во время drag');
+  doc.dispatch('touchmove', { cancelable: true, preventDefault() { prevented += 1; } });
+  assert.equal(prevented, 1, 'touchmove подавлен preventDefault');
+
+  doc.dispatch('pointerup', { clientX: 20, clientY: 20 });
+  assert.equal(item.style.touchAction, 'pan-y', 'touch-action восстановлен после drag');
+  assert.ok(!doc.body.classList.contains('drag-active'), 'body.drag-active снят после drag');
+});
+
+test('0.6.1-2: contextmenu на карточке подавляется (не появляется контекстное меню)', () => {
+  const { doc, item } = setup();
+  let prevented = false;
+  dispatch(item, 'contextmenu', { preventDefault() { prevented = true; } });
+  assert.ok(prevented, 'contextmenu подавлен');
+});

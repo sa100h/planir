@@ -1254,6 +1254,30 @@ a {
   outline: 2px solid var(--accent);
 }
 
+/* 0.6.1-2: long-press drag карточки — подавление callout и скролла на время drag.
+   .q-item/.task-item остаются с inline touch-action: pan-y (иначе не скроллится
+   список), но во время удержания drag-overlay клтс. */
+.q-item,
+.task-item {
+  -webkit-touch-callout: none;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+body.drag-active,
+body.drag-active * {
+  touch-action: none !important;
+}
+
+body.drag-active main,
+body.drag-active .shell,
+body.drag-active .shell-body,
+body.drag-active .matrix,
+body.drag-active .task-list,
+body.drag-active .q-list {
+  overflow: hidden !important;
+}
+
 .q-item-p0 {
   background: var(--p0-bg);
   border-color: var(--p0-bd);
