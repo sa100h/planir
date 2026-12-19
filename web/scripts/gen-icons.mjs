@@ -1,91 +1,18 @@
 #!/usr/bin/env node
 // Генерация PNG-иконок PWA (ТЗ §4.1) — без внешних зависимостей.
-// Иконка — ассет пользователя: web/assets/app-icon-cropped.png (792×792 RGBA,
-// прозрачные скруглённые углы). Скрипт только масштабирует его
-// (PNG-декодер на встроенном node:zlib inflateSync + un-filter, без npm-зависимостей)
-// и собирает 4 иконки:
-//   icon-192.png / icon-512.png — даунскейл с альфой (прозрачные углы сохраняются);
-//   maskable-512.png — 512×512, непрозрачный: под прозрачные углы подложен #17181d;
-//   apple-touch-icon.png — 180×180, непрозрачный: фон #17181d.
-// Ресайз — билинейный с premultiplied alpha (без светлой каймы на углах).
+// Рисует буква «П» (цир. П) на тёмном фоне: тёмный фон (#0f1720), буква светлая
+// (#6ee7b7), округленные углы для стандартных иконок (maskable — без углов и с
+// меньшим отступом, apple-touch-icon — плотный квадрат).
 //
 // Запуск: node scripts/gen-icons.mjs (из web/).
 
-import { deflateSync, inflateSync } from 'node:zlib';
-import { readFileSync, writeFileSync, mkdirSync } from 'node:fs';
+import { deflateSync } from 'node:zlib';
+import { writeFileSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const ROOT = join(fileURLToPath(import.meta.url), '..', '..');
-const ASSET = join(ROOT, 'assets', 'app-icon-cropped.png');
 const OUT_DIR = join(ROOT, 'public', 'icons');
-const BG_OPAQUE = [0x17, 0x18, 0x1d]; // #17181d — фон под прозрачными углами
-
-// ── PNG-декодер (8-bit RGBA, non-interlaced) ────────────────────────────────
-
-function parsePng(buf) {
-  const sig = buf.subarray(0, 8);
-  if (!sig.equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))) {
-    throw new Error('not a PNG');
-  }
-  let offset = 8;
-  let width, height, bitDepth, colorType;
-  const idat = [];
-  while (offset < buf.length) {
-    const len = buf.readUInt32BE(offset);
-    const type = buf.toString('ascii', offset + 4, offset + 8);
-    const data = buf.subarray(offset + 8, offset + 8 + len);
-    if (type === 'IHDR') {
-      width = data.readUInt32BE(0);
-      height = data.readUInt32BE(4);
-      bitDepth = data[8];
-      colorType = data[9];
-      if (bitDepth !== 8 || colorType !== 6) {
-        throw new Error(`unsupported PNG: bitDepth=${bitDepth} colorType=${colorType}`);
-      }
-    } else if (type === 'IDAT') {
-      idat.push(data);
-    } else if (type === 'IEND') {
-      break;
-    }
-    offset += 12 + len;
-  }
-  if (!width || !height) throw new Error('IHDR not found');
-  const raw = inflateSync(Buffer.concat(idat));
-  const bpp = 4; // RGBA
-  const stride = width * bpp;
-  const out = Buffer.alloc(height * stride);
-  let pos = 0;
-  for (let y = 0; y < height; y += 1) {
-    const filter = raw[pos];
-    pos += 1;
-    const row = raw.subarray(pos, pos + stride);
-    pos += stride;
-    const prev = y > 0 ? out.subarray((y - 1) * stride, y * stride) : null;
-    const cur = out.subarray(y * stride, (y + 1) * stride);
-    for (let x = 0; x < stride; x += 1) {
-      const a = x >= bpp ? cur[x - bpp] : 0;
-      const b = prev ? prev[x] : 0;
-      const c = x >= bpp && prev ? prev[x - bpp] : 0;
-      let v;
-      if (filter === 0) v = row[x];
-      else if (filter === 1) v = (row[x] + a) & 0xff;
-      else if (filter === 2) v = (row[x] + b) & 0xff;
-      else if (filter === 3) v = (row[x] + ((a + b) >> 1)) & 0xff;
-      else if (filter === 4) {
-        const p = a + b - c;
-        const pa = Math.abs(p - a);
-        const pb = Math.abs(p - b);
-        const pc = Math.abs(p - c);
-        v = (row[x] + (pa <= pb && pa <= pc ? a : pb <= pc ? b : c)) & 0xff;
-      } else {
-        throw new Error(`unknown PNG filter ${filter}`);
-      }
-      cur[x] = v;
-    }
-  }
-  return { width, height, rgba: out };
-}
 
 // ── PNG-энкодер (RGB-24/RGBA-32) ────────────────────────────────────────────
 
@@ -140,86 +67,80 @@ function encodePng(width, height, rgba) {
   ]);
 }
 
-// ── Ресайз с premultiplied alpha (билинейный) ───────────────────────────────
+// ── Растр ─────────────────────────────────────────────────────────────────
 
-function resizeRGBA(src, dstW, dstH) {
-  const { width: sw, height: sh, rgba: s } = src;
-  const out = Buffer.alloc(dstW * dstH * 4);
-  const scaleX = sw / dstW;
-  const scaleY = sh / dstH;
-  for (let y = 0; y < dstH; y += 1) {
-    const sy = (y + 0.5) * scaleY - 0.5;
-    const y0 = Math.floor(sy);
-    const y1 = Math.min(y0 + 1, sh - 1);
-    const fy = sy - y0;
-    for (let x = 0; x < dstW; x += 1) {
-      const sx = (x + 0.5) * scaleX - 0.5;
-      const x0 = Math.floor(sx);
-      const x1 = Math.min(x0 + 1, sw - 1);
-      const fx = sx - x0;
-      let pr = 0, pg = 0, pb = 0, pa = 0;
-      for (const [cx, w] of [[x0, 1 - fx], [x1, fx]]) {
-        for (const [cy, h] of [[y0, 1 - fy], [y1, fy]]) {
-          const i = (cy * sw + cx) * 4;
-          const a = s[i + 3] / 255;
-          const weight = w * h;
-          pr += (s[i] / 255) * a * weight;
-          pg += (s[i + 1] / 255) * a * weight;
-          pb += (s[i + 2] / 255) * a * weight;
-          pa += a * weight;
-        }
-      }
-      const i = (y * dstW + x) * 4;
-      const alpha = Math.max(0, Math.min(1, pa));
-      if (alpha > 0.0001) {
-        out[i] = Math.round(Math.max(0, Math.min(1, pr / alpha)) * 255);
-        out[i + 1] = Math.round(Math.max(0, Math.min(1, pg / alpha)) * 255);
-        out[i + 2] = Math.round(Math.max(0, Math.min(1, pb / alpha)) * 255);
-      } else {
-        out[i] = 0;
-        out[i + 1] = 0;
-        out[i + 2] = 0;
-      }
-      out[i + 3] = Math.round(alpha * 255);
-    }
-  }
-  return out;
+// Фон — тёплая тёмная подложка; буква — светлая (mint).
+const BG = [15, 23, 32];
+const FG = [110, 231, 183];
+
+function roundedRectAlpha(x, y, w, h, r) {
+  // х у 4 радиусных угла; вне rounded-rect — 0 (для обычных иконок)
+  const cx = x < r ? r : x > w - r ? w - r : x;
+  const cy = y < r ? r : y > h - r ? h - r : y;
+  const dx = x - cx;
+  const dy = y - cy;
+  return dx * dx + dy * dy <= r * r ? 1 : 0;
 }
 
-// Подложить opaque фон #17181d под прозрачные пиксели (maskable / apple-touch).
-function flattenOntoBackground(rgba) {
-  const out = Buffer.alloc(rgba.length);
-  for (let i = 0; i < rgba.length; i += 4) {
-    const a = rgba[i + 3] / 255;
-    out[i] = Math.round(rgba[i] + (BG_OPAQUE[0] - rgba[i]) * (1 - a));
-    out[i + 1] = Math.round(rgba[i + 1] + (BG_OPAQUE[1] - rgba[i + 1]) * (1 - a));
-    out[i + 2] = Math.round(rgba[i + 2] + (BG_OPAQUE[2] - rgba[i + 2]) * (1 - a));
-    out[i + 3] = 255;
+function letterPe(x, y, size, scale, centered) {
+  // «П» — две стойки и верхняя перемычка. Все координаты нормализуются в 0..1.
+  const s = scale; // 0..1 доля квадрата — размер буквы
+  const x0 = centered ? (1 - s) / 2 : 0.28;
+  const y0 = centered ? (1 - s) / 2 : 0.24;
+  const x1 = centered ? (1 + s) / 2 : 0.72;
+  const y1 = centered ? (1 + s) / 2 : 0.76;
+  const stemW = (x1 - x0) * 0.18;
+  const barH = (y1 - y0) * 0.24;
+  const px = x / size;
+  const py = y / size;
+  const leftStem = px >= x0 && px <= x0 + stemW && py >= y0 && py <= y1;
+  const rightStem = px >= x1 - stemW && px <= x1 && py >= y0 && py <= y1;
+  const bar = px >= x0 && px <= x1 && py >= y0 && py <= y0 + barH;
+  return (leftStem || rightStem || bar) ? 1 : 0;
+}
+
+function renderIcon({ size, radiusRatio, scale, bgOpaque, fgAlpha }) {
+  const rgba = Buffer.alloc(size * size * 4);
+  const radius = Math.round(size * radiusRatio);
+  for (let y = 0; y < size; y += 1) {
+    for (let x = 0; x < size; x += 1) {
+      const i = (y * size + x) * 4;
+      let alpha = 255;
+      if (!bgOpaque) {
+        // Острые углы: прозрачная подложка по радиусу.
+        alpha = roundedRectAlpha(x, y, size, size, radius) ? 255 : 0;
+      }
+      const letter = letterPe(x, y, size, scale, true);
+      if (letter) {
+        rgba[i] = FG[0];
+        rgba[i + 1] = FG[1];
+        rgba[i + 2] = FG[2];
+      } else {
+        rgba[i] = BG[0];
+        rgba[i + 1] = BG[1];
+        rgba[i + 2] = BG[2];
+      }
+      rgba[i + 3] = alpha * (letter ? fgAlpha : 1);
+    }
   }
-  return out;
+  return encodePng(size, size, rgba);
 }
 
 // ── Сборка ─────────────────────────────────────────────────────────────────
 
 mkdirSync(OUT_DIR, { recursive: true });
 
-const src = parsePng(readFileSync(ASSET));
-console.log(`source: ${src.width}x${src.height} RGBA`);
-
 const specs = [
-  // Обычные иконки — даунскейл с альфой (прозрачные углы сохраняются)
-  { name: 'icon-192.png', size: 192, flatten: false },
-  { name: 'icon-512.png', size: 512, flatten: false },
-  // maskable — полный квадрат, непрозрачный (фон под прозрачными углами)
-  { name: 'maskable-512.png', size: 512, flatten: true },
-  // apple-touch-icon — непрозрачный, плотный квадрат
-  { name: 'apple-touch-icon.png', size: 180, flatten: true },
+  { name: 'icon-192.png', size: 192, radiusRatio: 0.225, scale: 0.46 },
+  { name: 'icon-512.png', size: 512, radiusRatio: 0.225, scale: 0.46 },
+  // maskable: без углов, без прозрачности, буква в «safe zone» (80%)
+  { name: 'maskable-512.png', size: 512, radiusRatio: 0, scale: 0.36, bgOpaque: true },
+  // apple-touch-icon: 180×180, плотный квадрат
+  { name: 'apple-touch-icon.png', size: 180, radiusRatio: 0, scale: 0.42, bgOpaque: true },
 ];
 
 for (const spec of specs) {
-  let rgba = resizeRGBA(src, spec.size, spec.size);
-  if (spec.flatten) rgba = flattenOntoBackground(rgba);
-  const png = encodePng(spec.size, spec.size, rgba);
+  const png = renderIcon({ size: spec.size, radiusRatio: spec.radiusRatio, scale: spec.scale, bgOpaque: spec.bgOpaque, fgAlpha: 1 });
   writeFileSync(join(OUT_DIR, spec.name), png);
   console.log(`${spec.name}: ${spec.size}x${spec.size}, ${png.length} байт`);
 }

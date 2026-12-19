@@ -56,6 +56,7 @@ import {
   setDeviceToken,
   clearDeviceToken,
 } from './lib/device-token.js';
+import { clearPendingLogin } from './lib/pending-login.js';
 
 export { DEVICE_TOKEN_KEY, getDeviceToken, setDeviceToken, clearDeviceToken };
 
@@ -448,11 +449,7 @@ export async function bootstrapPage({ fetchImpl = undefined } = {}) {
       client: loginClient,
       container: app,
       notice,
-      openDeepLink: (link) => {
-        if (typeof window !== 'undefined' && typeof window.open === 'function') {
-          window.open(link, '_blank', 'noopener');
-        }
-      },
+      isStandalone: state.mode === 'standalone' && !state.hasInitData,
       onAuthenticated: () => {
         // Токен сохранён в localStorage — перезагружаем, чтобы оболочка
         // перечитала его и заработала как обычное приложение.
@@ -578,6 +575,8 @@ export async function bootstrapPage({ fetchImpl = undefined } = {}) {
           standalone: isStandalone,
           onLogout: async () => {
             clearDeviceToken();
+            // 0.6.1-4: выход — заявка на вход тоже не нужна.
+            clearPendingLogin();
             try {
               void offlineStore?.clear?.();
             } catch {
