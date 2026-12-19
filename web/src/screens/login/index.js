@@ -185,7 +185,7 @@ export function createLoginController({
     if (tg) return tg;
     // Запасной вариант — глубокую ссылку сервера (если она есть).
     if (fallbackDeepLink) return fallbackDeepLink;
-    if (!standalone && botUsername) {
+    if (!isStandalone && botUsername) {
       // Тот же https-путь, но на случай, если buildDeepLink отказал.
       return buildDeepLink({ requestId, botUsername, standalone: false });
     }
