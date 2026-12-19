@@ -99,6 +99,7 @@ chmod 600 deploy/.env
 | Переменная | Значение | Генерация |
 |---|---|---|
 | `TELEGRAM_BOT_TOKEN` | токен от BotFather | — |
+| `TELEGRAM_BOT_USERNAME` | имя бота без `@` (`planir_bot`) — deep-link входа в PWA (0.6.0-1) | — |
 | `WEBHOOK_PATH_TOKEN` | путь приёма апдейтов, секретный | `openssl rand -hex 8` |
 | `WEBHOOK_SECRET_TOKEN` | проверка `X-Telegram-Bot-Api-Secret-Token` | `openssl rand -hex 32` |
 | `PII_SALT` | соль маскирования ПДн в логах | `openssl rand -hex 32` |
@@ -253,6 +254,7 @@ docker compose exec app wget -qO- http://127.0.0.1:8080/healthz
 | `VersionMissing(...)` при старте | в образе нет применённой к БД миграции — собрали из ветки, где миграции ещё нет; собрать из `main`/тега |
 | webhook не приходит | `getWebhookInfo`: `last_error_message`; проверить `WEBHOOK_PATH_TOKEN`, секрет-токен и что домен доступен по HTTPS |
 | нет кнопки Mini App | `MINI_APP_URL` + Menu Button в BotFather (только HTTPS) |
+| экран входа PWA: 503 «сервис временно не готов» | не задан `TELEGRAM_BOT_USERNAME` (лог: `bot_username не сконфигурирован`) — добавить имя бота без `@` в env и перезапустить |
 | голос не распознаётся | `docker compose logs whisper` (первый старт качает модель, `start_period` 120 с) |
 | кончилось место | `df -h`, `docker system prune -f`, кэш сборки Rust (`~/…/target`) |
 
