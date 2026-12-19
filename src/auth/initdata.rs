@@ -289,8 +289,8 @@ mod tests {
         assert_eq!(percent_decode("a%20b").unwrap_or_default(), "a b");
         assert_eq!(percent_decode("a+b").unwrap_or_default(), "a b");
         assert_eq!(
-            percent_decode("%D0%98%D0%BB%D1%8C%D0%B4%D0%B0%D1%80").unwrap_or_default(),
-            "Owner"
+            percent_decode("%D0%9F%D1%80%D0%B8%D0%B2%D0%B5%D1%82").unwrap_or_default(),
+            "Привет"
         );
         assert_eq!(percent_decode("100%25").unwrap_or_default(), "100%");
         assert_eq!(percent_decode("%zz"), Err(InitDataError::MalformedEncoding));
@@ -347,7 +347,7 @@ mod tests {
         ];
         assert_eq!(
             sign_fields(&fields, TOKEN).unwrap_or_default(),
-            "b5fd96bb70d769a18b2f9deb45190d333410f86da7ead8c177c255a3cc71cb1f"
+            "3cf6670474b3a2c2e00922a208795991dc329d66e56f0447fa615dde25dac358"
         );
     }
 }

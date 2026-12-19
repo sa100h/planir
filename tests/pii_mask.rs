@@ -78,7 +78,7 @@ fn masker_hides_uid_email_and_text() {
 
     let email = masker.email("testuser@example.com");
     assert_eq!(
-        email, "i***@example.com",
+        email, "t***@example.com",
         "домен нужен для диагностики доставки"
     );
     assert!(
@@ -178,7 +178,7 @@ fn json_output_has_no_pii_and_keeps_request_id() {
     );
 
     assert!(output.contains(REDACTED), "маска текста на месте: {output}");
-    assert!(output.contains("i***@example.com"), "маска почты: {output}");
+    assert!(output.contains("t***@example.com"), "маска почты: {output}");
     assert!(
         output.contains("\"status\":\"403\""),
         "служебные поля сохраняются: {output}"
