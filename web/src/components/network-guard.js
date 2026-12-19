@@ -6,7 +6,7 @@
 
 import { el } from './dom.js';
 
-export const NETWORK_GUARD_SCREENS = new Set(['voice', 'feedback', 'calendar', 'settings']);
+export const NETWORK_GUARD_SCREENS = new Set(['voice', 'feedback', 'feedback-list', 'calendar', 'settings']);
 
 /**
  * Панель «Нужна сеть». Возвращает { root, retry } — root вставляется в тело

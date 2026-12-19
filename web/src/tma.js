@@ -589,7 +589,7 @@ export async function bootstrapPage({ fetchImpl = undefined } = {}) {
           client,
           data: dataLayer,
           container: body,
-          onFeedback: () => show('feedback'),
+          onFeedback: () => show('feedback-list'),
           standalone: isStandalone,
           getDeferredPrompt: () => deferredInstallPrompt,
           onLogout: async () => {
@@ -618,13 +618,14 @@ export async function bootstrapPage({ fetchImpl = undefined } = {}) {
             dpr: globalThis.devicePixelRatio ?? 1,
           }),
           recentActions: actionBuffer,
-          onBack: () => show('backlog'),
+          onBack: () => show('feedback-list'),
           onShowList: () => show('feedback-list'),
         }),
         'feedback-list': createFeedbackListScreen({
           client,
           mountNode: body,
-          onBack: () => show('feedback'),
+          onBack: () => show('backlog'),
+          onNew: () => show('feedback'),
         }),
       };
 
@@ -655,7 +656,7 @@ export async function bootstrapPage({ fetchImpl = undefined } = {}) {
           },
           onFeedback: () => {
             closeSheet();
-            show('feedback');
+            show('feedback-list');
           },
           onClose: () => {
             sheet = null;
