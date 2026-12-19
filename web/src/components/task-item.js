@@ -12,7 +12,7 @@
 import { el, formatDue, isOverdue } from './dom.js';
 import { renderIcon } from './icons.js';
 import { STATUS_LABELS, priorityLabel } from './statuses.js';
-import { swipeAction, SWIPE_THRESHOLD } from './task-swipe.js';
+import { swipeAction, swipeCommitThreshold } from './task-swipe.js';
 import { attachTaskDrag } from './drag-overlay.js';
 
 /** Порог сдвига для подавления клика: drag, не достигший порога свайпа,
@@ -89,6 +89,23 @@ export function createTaskItem(task, { onOpen, onDone, onMenu, onDragAction, now
   let startY = null;
   let suppressClick = false;
   let drag = null;
+  let tracking = false;
+
+  const commitThreshold = () => swipeCommitThreshold(typeof item !== 'undefined' ? item.offsetWidth : 0);
+
+  const setTransform = (dx) => {
+    if (item.style) {
+      item.style.transform = dx ? `translateX(${Math.round(dx)}px)` : '';
+    }
+  };
+
+  const stopTracking = () => {
+    if (tracking) {
+      tracking = false;
+      item.classList.remove('task-item-tracking');
+    }
+    setTransform(0);
+  };
 
   const resetSwipe = () => {
     if (item) {
@@ -103,9 +120,6 @@ export function createTaskItem(task, { onOpen, onDone, onMenu, onDragAction, now
       'data-task-id': task.id,
       tabindex: '0',
       role: 'button',
-      // Вертикальная прокрутка списка не должна заблокироваться горизонтальным
-      // свайпом: вертикальный скролл — браузеру, горизонтальный жест — нам.
-      'touch-action': 'pan-y',
     },
     on: {
       click: () => {
@@ -139,14 +153,21 @@ export function createTaskItem(task, { onOpen, onDone, onMenu, onDragAction, now
         }
         const dx = event.clientX - startX;
         const dy = event.clientY - startY;
-        if (Math.abs(dx) >= SWIPE_THRESHOLD && Math.abs(dx) > Math.abs(dy)) {
+        // Горизонтальный жест: карточка следует за пальцем в реальном времени.
+        if (Math.abs(dx) > 4 && Math.abs(dx) > Math.abs(dy)) {
+          tracking = true;
+          item.classList.add('task-item-tracking');
+          setTransform(dx);
           resetSwipe();
-          item.classList.add(dx > 0 ? 'task-item-swipe-right' : 'task-item-swipe-left');
+          if (Math.abs(dx) >= commitThreshold()) {
+            item.classList.add(dx > 0 ? 'task-item-swipe-right' : 'task-item-swipe-left');
+          }
         }
       },
       pointerup: (event) => {
         if (drag?.wasDrag()) {
           // Drag-жест: свайп не использовать, карточка не откроется (click подавлен через consumeSuppress).
+          stopTracking();
           resetSwipe();
           startX = null;
           startY = null;
@@ -157,7 +178,8 @@ export function createTaskItem(task, { onOpen, onDone, onMenu, onDragAction, now
         }
         const dx = (event.clientX ?? startX) - startX;
         const dy = (event.clientY ?? startY) - startY;
-        const action = swipeAction(dx, dy);
+        const action = swipeAction(dx, dy, commitThreshold());
+        stopTracking();
         resetSwipe();
         startX = null;
         startY = null;
@@ -172,12 +194,14 @@ export function createTaskItem(task, { onOpen, onDone, onMenu, onDragAction, now
         }
       },
       pointercancel: () => {
+        stopTracking();
         resetSwipe();
         startX = null;
         startY = null;
         suppressClick = false;
       },
       pointerleave: () => {
+        stopTracking();
         resetSwipe();
         startX = null;
         startY = null;
@@ -189,6 +213,11 @@ export function createTaskItem(task, { onOpen, onDone, onMenu, onDragAction, now
   if (overdue) {
     item.classList.add('task-item-overdue');
   }
+
+  // Вертикальная прокрутка списка не должна заблокироваться горизонтальным
+  // свайпом: вертикальный скролл — браузеру, горизонтальный жест — нам.
+  // touch-action — CSS-only; HTML-атрибут setAttribute мёртв, выставляем inline.
+  item.style.touchAction = 'pan-y';
 
   // Long-press drag (0.4.5): оверлей с зонами P0–P3 + «Удалить».
   drag = attachTaskDrag(item, task, { onAction: onDragAction, draggingClass: 'task-item-dragging' });
