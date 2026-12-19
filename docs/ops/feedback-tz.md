@@ -241,16 +241,28 @@ CREATE INDEX feedback_status_created_idx ON feedback (status, created_at DESC);
 ## 9. Интеграция с Kanban (сторона Hermes, вне репозитория)
 
 1. Владелец нажал «Взять» → заявка `status=triaged`.
-2. На стороне Hermes каждые 5 минут cron-скрипт `feedback-triage-bridge.py`:
+2. На стороне Hermes каждые 5 минут cron-скрипт `feedback-triage-bridge.py` (профиль `ornith-agent`):
    - авторизуется админ-запросом (initData HMAC с токеном бота и `tg_user_id` владельца);
    - `GET /api/v1/admin/feedback?status=triaged`;
-   - для каждой новой заявки создаёт карточку в Kanban `planner` (статус `triage`, assignee `default`,
+   - для каждой новой заявки создаёт карточку в Kanban `planner` (статус `triage`, assignee `ornith-agent`,
      тело: `Заявка #short · тип · экран · важность` + текст + контекст + пометка «источник: Mini App feedback»);
-   - `PATCH /api/v1/admin/feedback/{id}` → `status=planned`, `note="kanban: t_…"`;
-   - локальный state-файл `~/.hermes/state/feedback-bridge.json` (id → карточка) — защита от дублей.
-3. Дальше карточка идёт обычным путём: я разбираю `triage`, пишу ТЗ и ставлю в релиз.
+   - `PATCH /api/v1/admin/feedback/{id}` → `status=planned`, `note="kanban: t_…; версия: 0.X.Y; релиз: t_…"`;
+   - локальный state-файл `~/.hermes/profiles/ornith-agent/state/feedback-bridge.json`
+     (`uuid → {card, release, version, ts}`, `_last_release` — для сериализации) — защита от дублей.
+3. **Каждая новая заявка = своя минорная версия** (`0.6.2`, `0.6.3`, …):
+   - номер версии выдаёт мост: `max(теги v*, карты «Релиз …», версии в state) + patch`;
+   - вместе с корневой карточкой мост создаёт карту `Релиз 0.X.Y · по заявке #short — версия, тег, артефакты`
+     (assignee `ornith-agent`, ветка `release/0.X.Y-<short>`, `workspace=worktree`), её родители —
+     корневая карточка заявки и предыдущая карта релиза: релизы идут строго по очереди, номера не перескакивают;
+   - заголовок корневой карточки получает префикс версии: `0.X.Y · Feedback #short: <title>`;
+   - когда карта релиза закрыта (`done` в Kanban), мост переводит заявку в `done`
+     (`PATCH status=done, note="kanban: …; версия: 0.X.Y"`) — прогресс виден в «Моих заявках».
+4. В `release-notes.md` запись версии 0.X.Y ссылается на заявку: `По заявке #short: <title>`.
+5. Дальше корневая карточка идёт обычным путём (triage/auto-decomposer/воркеры), а карта релиза
+   ждёт её закрытия и предыдущего релиза.
 
-ТЗ карт 0.5.0-1…4 ограничивается репозиторием; сам мост и cron — отдельная задача координатора после релиза 0.5.0.
+ТЗ карт 0.5.0-1…4 ограничивается репозиторием; сам мост и cron — сторона Hermes (реализовано в 0.6.1-1,
+версионирование заявок — 19.12.2026).
 
 ---
 
