@@ -12,6 +12,7 @@ import { statusChoices } from '../src/components/statuses.js';
 class TestNode {
   constructor(tag) {
     this.tagName = tag;
+    this.style = {};
     this.children = [];
     this.parentNode = null;
     this.attrs = {};

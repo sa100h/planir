@@ -120,9 +120,6 @@ export function createTaskItem(task, { onOpen, onDone, onMenu, onDragAction, now
       'data-task-id': task.id,
       tabindex: '0',
       role: 'button',
-      // Вертикальная прокрутка списка не должна заблокироваться горизонтальным
-      // свайпом: вертикальный скролл — браузеру, горизонтальный жест — нам.
-      'touch-action': 'pan-y',
     },
     on: {
       click: () => {
@@ -216,6 +213,11 @@ export function createTaskItem(task, { onOpen, onDone, onMenu, onDragAction, now
   if (overdue) {
     item.classList.add('task-item-overdue');
   }
+
+  // Вертикальная прокрутка списка не должна заблокироваться горизонтальным
+  // свайпом: вертикальный скролл — браузеру, горизонтальный жест — нам.
+  // touch-action — CSS-only; HTML-атрибут setAttribute мёртв, выставляем inline.
+  item.style.touchAction = 'pan-y';
 
   // Long-press drag (0.4.5): оверлей с зонами P0–P3 + «Удалить».
   drag = attachTaskDrag(item, task, { onAction: onDragAction, draggingClass: 'task-item-dragging' });
