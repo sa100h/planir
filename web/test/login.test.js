@@ -357,3 +357,270 @@ test('контроллер: destroy отменяет таймер и не реа
   await drain();
   assert.equal(controller.state.phase, 'pending');
 });
+
+// ── 0.6.1-4: возобновление заявки на вход (iOS) ─────────────────────────────
+
+function makeStorage() {
+  let data = {};
+  return {
+    getItem: (k) => (k in data ? data[k] : null),
+    setItem: (k, v) => { data[k] = String(v); },
+    removeItem: (k) => { delete data[k]; },
+    _dump: () => ({ ...data }),
+  };
+}
+
+const PENDING_KEY = 'planir.pwa_pending';
+
+function savePending(storage, record) {
+  storage.setItem(PENDING_KEY, JSON.stringify({
+    request_id: record.requestId,
+    code: record.code,
+    bot_username: record.botUsername ?? null,
+    deep_link: record.deepLink ?? null,
+    expires_at: record.expiresAt ?? null,
+    poll_interval: record.pollInterval ?? null,
+  }));
+}
+
+test('resume: сохранённая заявка продолжит опрос, start НЕ вызывается', async () => {
+  const client = makeClient({ startData: { code: '482913', request_id: 'rid-new' } });
+  const storage = makeStorage();
+  const clock = makeClock();
+  const timers = makeFakeTimers();
+  savePending(storage, {
+    requestId: 'rid-saved',
+    code: '482913',
+    botUsername: 'plannir_bot',
+    deepLink: 'https://t.me/plannir_bot?start=pwa_rid-saved',
+    expiresAt: clock.now() + 600_000,
+    pollInterval: 2,
+  });
+  const controller = createLoginController({
+    client,
+    now: clock.now,
+    setTimeoutImpl: timers.setTimeoutImpl,
+    clearTimeoutImpl: timers.clearTimeoutImpl,
+    storage,
+    isStandalone: true,
+  });
+  await controller.start();
+  await drain();
+  assert.equal(client.calls.start.length, 0, 'start не должен вызываться при resume');
+  assert.equal(controller.state.phase, 'pending');
+  assert.equal(controller.state.requestId, 'rid-saved');
+  assert.equal(controller.state.code, '482913');
+  // standalone: tg://resolve, не https
+  assert.ok(controller.state.deepLink.startsWith('tg://resolve'), `ожидался tg:// link, пришло: ${controller.state.deepLink}`);
+  const tg = new URL(controller.state.deepLink);
+  assert.equal(tg.searchParams.get('domain'), 'plannir_bot');
+  assert.equal(tg.searchParams.get('start'), 'pwa_rid-saved');
+});
+
+test('resume: approved подхватывается после «перезагрузки» — вход без нового start', async () => {
+  const client = makeClient({
+    startData: { code: '482913', request_id: 'rid-new' },
+    statusList: [{ status: 'approved', token: 'tok-resumed' }],
+  });
+  const storage = makeStorage();
+  const clock = makeClock();
+  const timers = makeFakeTimers();
+  savePending(storage, {
+    requestId: 'rid-saved',
+    code: '482913',
+    botUsername: 'plannir_bot',
+    deepLink: 'https://t.me/plannir_bot?start=pwa_rid-saved',
+    expiresAt: clock.now() + 600_000,
+    pollInterval: 2,
+  });
+  const persisted = [];
+  let onApprovedCalls = 0;
+  // «перезагрузка»: новый контроллер с тем же хранилищем
+  const controller = createLoginController({
+    client,
+    now: clock.now,
+    setTimeoutImpl: timers.setTimeoutImpl,
+    clearTimeoutImpl: timers.clearTimeoutImpl,
+    storage,
+    isStandalone: true,
+    persistToken: (t) => { persisted.push(t); },
+    onApproved: () => { onApprovedCalls++; },
+  });
+  await controller.start();
+  assert.equal(client.calls.start.length, 0, 'resume не вызывает start');
+  await drain();
+  timers.fire(timers.entries[0][0]);
+  await drain();
+  assert.equal(persisted[0], 'tok-resumed', 'токен подхватил resume');
+  assert.equal(controller.state.phase, 'approved');
+  assert.equal(onApprovedCalls, 1);
+  assert.equal(storage.getItem(PENDING_KEY), null, 'заявка очищена после входа');
+  controller.destroy();
+});
+
+test('resume: истёкшая заявка — очищается, start вызывается заново', async () => {
+  const client = makeClient({
+    startData: { code: '000000', request_id: 'rid-fresh' },
+  });
+  const storage = makeStorage();
+  const clock = makeClock();
+  const timers = makeFakeTimers();
+  savePending(storage, {
+    requestId: 'rid-stale',
+    code: '111111',
+    botUsername: 'plannir_bot',
+    expiresAt: clock.now() - 1, // истекла ещё до старта
+    pollInterval: 2,
+  });
+  const controller = createLoginController({
+    client,
+    now: clock.now,
+    setTimeoutImpl: timers.setTimeoutImpl,
+    clearTimeoutImpl: timers.clearTimeoutImpl,
+    storage,
+  });
+  await controller.start();
+  await drain();
+  assert.equal(client.calls.start.length, 1, 'истёкшая заявка → новый start');
+  const saved = JSON.parse(storage.getItem(PENDING_KEY));
+  assert.equal(saved.request_id, 'rid-fresh', 'сохранена новая заявка');
+  assert.equal(saved.code, '000000');
+  controller.destroy();
+});
+
+test('resume: терминальный статус — очистить и начать новую заявку', async () => {
+  // rejected — резюме должно уйти в новый start
+  const client = makeClient({
+    startData: { code: '222222', request_id: 'rid-fresh' },
+    statusList: [{ status: 'rejected' }],
+  });
+  const storage = makeStorage();
+  const clock = makeClock();
+  const timers = makeFakeTimers();
+  savePending(storage, {
+    requestId: 'rid-saved',
+    code: '482913',
+    botUsername: 'plannir_bot',
+    expiresAt: clock.now() + 600_000,
+    pollInterval: 2,
+  });
+  const controller = createLoginController({
+    client,
+    now: clock.now,
+    setTimeoutImpl: timers.setTimeoutImpl,
+    clearTimeoutImpl: timers.clearTimeoutImpl,
+    storage,
+  });
+  await controller.start();
+  assert.equal(client.calls.start.length, 0);
+  timers.fire(timers.entries[0][0]);
+  await drain();
+  // вход через resume завершён — start вызван для новой заявки
+  assert.equal(client.calls.start.length, 1, 'rejected → новый start');
+  const saved = JSON.parse(storage.getItem(PENDING_KEY));
+  assert.equal(saved.request_id, 'rid-fresh');
+  controller.destroy();
+});
+
+test('resume: истечение по локальному таймеру — новый start', async () => {
+  const client = makeClient({
+    startData: { code: '222222', request_id: 'rid-fresh' },
+  });
+  const storage = makeStorage();
+  const clock = makeClock();
+  const timers = makeFakeTimers();
+  savePending(storage, {
+    requestId: 'rid-saved',
+    code: '482913',
+    botUsername: 'plannir_bot',
+    expiresAt: clock.now() + 50, // истекает немедленно
+    pollInterval: 2,
+  });
+  const controller = createLoginController({
+    client,
+    now: clock.now,
+    setTimeoutImpl: timers.setTimeoutImpl,
+    clearTimeoutImpl: timers.clearTimeoutImpl,
+    storage,
+  });
+  await controller.start();
+  assert.equal(client.calls.start.length, 0);
+  clock.advance(100); // истекает
+  timers.fire(timers.entries[0][0]);
+  await drain();
+  assert.equal(client.calls.start.length, 1, 'истёкшая (и resume=false) → новый start');
+  controller.destroy();
+});
+
+test('fresh start: заявка сохраняется, токен после approved чистит её', async () => {
+  const client = makeClient({
+    startData: { code: '482913', request_id: 'rid-new', poll_interval: 2, expires_in: 600 },
+    statusList: [{ status: 'approved', token: 'tok-fresh' }],
+  });
+  const storage = makeStorage();
+  const clock = makeClock();
+  const timers = makeFakeTimers();
+  const persisted = [];
+  const controller = createLoginController({
+    client,
+    now: clock.now,
+    setTimeoutImpl: timers.setTimeoutImpl,
+    clearTimeoutImpl: timers.clearTimeoutImpl,
+    storage,
+    isStandalone: true,
+    persistToken: (t) => { persisted.push(t); },
+  });
+  await controller.start();
+  await drain();
+  const saved = JSON.parse(storage.getItem(PENDING_KEY));
+  assert.equal(saved.request_id, 'rid-new');
+  assert.equal(saved.code, '482913');
+  assert.ok(saved.expires_at > clock.now());
+  timers.fire(timers.entries[0][0]);
+  await drain();
+  assert.equal(persisted[0], 'tok-fresh');
+  assert.equal(storage.getItem(PENDING_KEY), null);
+  controller.destroy();
+});
+
+test('restart (forceFresh): очищает сохранённую заявку, start вызывается заново', async () => {
+  const client = makeClient({
+    startData: { code: '111111', request_id: 'rid-fresh' },
+  });
+  const storage = makeStorage();
+  const clock = makeClock();
+  const timers = makeFakeTimers();
+  savePending(storage, {
+    requestId: 'rid-saved',
+    code: '482913',
+    botUsername: 'plannir_bot',
+    expiresAt: clock.now() + 600_000,
+    pollInterval: 2,
+  });
+  const controller = createLoginController({
+    client,
+    now: clock.now,
+    setTimeoutImpl: timers.setTimeoutImpl,
+    clearTimeoutImpl: timers.clearTimeoutImpl,
+    storage,
+  });
+  await controller.start(); // resume — start не вызывается
+  assert.equal(client.calls.start.length, 0);
+  await controller.restart();
+  await drain();
+  assert.equal(client.calls.start.length, 1, 'restart создаёт новую заявку');
+  const saved = JSON.parse(storage.getItem(PENDING_KEY));
+  assert.equal(saved.request_id, 'rid-fresh');
+  controller.destroy();
+});
+
+test('buildDeepLink: standalone → tg://resolve; иначе https; нет username → null', async () => {
+  const { buildDeepLink } = await import('../src/lib/pending-login.js');
+  const tg = buildDeepLink({ requestId: 'rid-1', botUsername: 'plannir_bot', standalone: true });
+  assert.ok(tg.startsWith('tg://resolve?'));
+  assert.ok(tg.includes('domain=plannir_bot'));
+  assert.ok(tg.includes('start=pwa_rid-1'));
+  const https = buildDeepLink({ requestId: 'rid-1', botUsername: 'plannir_bot', standalone: false });
+  assert.ok(https.startsWith('https://t.me/plannir_bot'));
+  assert.equal(buildDeepLink({ requestId: 'rid-1' }), null);
+});
