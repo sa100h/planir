@@ -32,8 +32,8 @@ test('manifest.webmanifest: обязательные поля из §4.1', () =>
   assert.equal(manifest.scope, '/');
   assert.equal(manifest.display, 'standalone');
   assert.equal(manifest.orientation, 'portrait');
-  assert.equal(manifest.background_color, '#0f1720');
-  assert.equal(manifest.theme_color, '#0f1720');
+  assert.equal(manifest.background_color, '#17181d');
+  assert.equal(manifest.theme_color, '#17181d');
   assert.ok(Array.isArray(manifest.icons) && manifest.icons.length >= 3, 'нужны 3 иконки');
 
   const bySize = new Map(manifest.icons.map((i) => [i.sizes, i]));
