@@ -5,7 +5,7 @@
 //! — в index.js/views.js; всё, что тестируется в Node, живёт здесь.
 
 /** Версия приложения для автоконтекста (§4). Обновляется в релизе 0.5.0. */
-export const APP_VERSION = '0.6.0';
+export const APP_VERSION = '0.6.1';
 
 /** Типы заявок (§2.2, шаг 1). */
 export const KINDS = [
