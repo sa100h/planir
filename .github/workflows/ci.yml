@@ -46,6 +46,15 @@ env:
 # Darwin (macOS) в CI специально не тестируем — см. docs/decisions.md D2.
 # Linux — единственная CI-среда.
 jobs:
+  privacy:
+    name: privacy
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+      - name: Страж приватности (личные данные/секреты)
+        run: python3 scripts/privacy-guard.py
+
   fmt:
     name: fmt
     runs-on: ubuntu-latest
