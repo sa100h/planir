@@ -102,9 +102,20 @@ function apiHandler(req, res) {
   }
   if (req.method === 'GET' && p === '/api/v1/tasks/counts') return json(res, 200, { all: 3, done: 1, p0: 0, p1: 1, p2: 1, p3: 1 });
   if (req.method === 'POST' && p === '/api/v1/auth/pwa/start') {
-    return json(res, 201, { request_id: 'e2e-req-1', code: '482913', deep_link: 'tg://bot', expires_in: 600, poll_interval: 2 });
+    mockStartCalls += 1;
+    return json(res, 201, {
+      request_id: `e2e-req-1`,
+      code: '482913',
+      bot_username: 'plannir_bot',
+      deep_link: 'https://t.me/plannir_bot?start=pwa_e2e-req-1',
+      expires_in: 600,
+      poll_interval: 2,
+    });
   }
-  if (req.method === 'GET' && p === '/api/v1/auth/pwa/status') return json(res, 200, { status: 'pending' });
+  if (req.method === 'GET' && p === '/api/v1/auth/pwa/status') {
+    if (mockLoginStatus === 'approved') return json(res, 200, { status: 'approved', token: 'e2e-device-token' });
+    return json(res, 200, { status: mockLoginStatus });
+  }
   if (req.method === 'GET' && p === '/api/v1/categories') return json(res, 200, []);
   if (req.method === 'GET' && p === '/api/v1/calendars') return json(res, 200, []);
   return json(res, 404, { error: { code: 'not_found', message: 'no mock for ' + p } });
@@ -115,6 +126,12 @@ function apiHandler(req, res) {
 // сразу при установке).
 let swBody = null;
 let swSwapCount = 0;
+
+// Имитация 0.6.1-4: статус заявки на вход переключается шагами e2e через
+// /__mock_login_status; счётчик /api/v1/auth/pwa/start — /__mock_start_count.
+// По умолчанию — pending (как было раньше).
+let mockLoginStatus = 'pending';
+let mockStartCalls = 0;
 try { swBody = await readFile(path.join(DIST_DIR, 'sw.js'), 'utf8'); } catch { swBody = null; }
 
 async function serveStatic(req, res) {
@@ -142,6 +159,19 @@ const server = createServer((req, res) => {
     if (swBody !== null) swBody += `\n// __e2e_sw_update_marker__ v${swSwapCount}\n`;
     res.writeHead(200, { 'Content-Type': 'text/plain' });
     res.end('ok');
+    return;
+  }
+  if (req.url.startsWith('/__mock_login_status')) {
+    const u = new URL(req.url, 'http://127.0.0.1');
+    const want = u.searchParams.get('status');
+    if (['pending', 'approved', 'rejected', 'expired'].includes(want)) mockLoginStatus = want;
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ status: mockLoginStatus }));
+    return;
+  }
+  if (req.url.startsWith('/__mock_start_count')) {
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ count: mockStartCalls }));
     return;
   }
   if (req.url.startsWith('/api/v1/')) return apiHandler(req, res);
@@ -364,6 +394,66 @@ try {
     if (!status.trim()) throw new Error('статусная строка пуста');
     const title = await page2.locator('.login-title').first().innerText();
     if (!title.includes('Планир')) throw new Error(`ожидался заголовок «Планир», пришло: ${title}`);
+  });
+
+  // ── 0.6.1-4: возобновление заявки на вход (iOS handoff) ──────────────────
+  await step('standalone: approved → токен сохранён → вход (без нового start)', async () => {
+    const ctxLogin = await browser.newContext({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 2 });
+    try {
+      const countBefore = await page.evaluate(async () => (await fetch('/__mock_start_count').then((r) => r.json())).count);
+      const pageLogin = await ctxLogin.newPage();
+      await pageLogin.goto(`http://127.0.0.1:${port}/`, { waitUntil: 'domcontentloaded', timeout: 30000 });
+      await pageLogin.waitForSelector('.login-code', { timeout: 15000 });
+      await pageLogin.waitForFunction(
+        () => (document.querySelector('.login-code')?.textContent ?? '').includes('482 913'),
+        { timeout: 15000 },
+      );
+      const startCount = (await pageLogin.evaluate(async () => (await fetch('/__mock_start_count').then((r) => r.json())).count)) - countBefore;
+      if (startCount !== 1) throw new Error(`ожидался 1 start, дельта: ${startCount}`);
+      await pageLogin.evaluate(async () => { await fetch('/__mock_login_status?status=approved'); });
+      await pageLogin.waitForSelector('.task-item', { timeout: 25000 });
+      const token = await pageLogin.evaluate(() => localStorage.getItem('planir.device_token'));
+      if (!token) throw new Error('токен не сохранён — вход не состоялся');
+      const pending = await pageLogin.evaluate(() => localStorage.getItem('planir.pwa_pending'));
+      if (pending) throw new Error(`заявка на вход не очищена после входа: ${pending}`);
+    } finally {
+      await ctxLogin.close();
+    }
+  });
+
+  await step('standalone: перезагрузка между start и approved → resume, вход без нового start', async () => {
+    const ctxResume = await browser.newContext({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 2 });
+    try {
+      const pageResume = await ctxResume.newPage();
+      await pageResume.goto(`http://127.0.0.1:${port}/`, { waitUntil: 'domcontentloaded', timeout: 30000 });
+      console.log('  [resume-step] initial load done');
+      await pageResume.waitForSelector('.login-code', { timeout: 15000 });
+      console.log('  [resume-step] login-code visible (initial)');
+      await pageResume.waitForFunction(
+        () => (document.querySelector('.login-code')?.textContent ?? '').includes('482 913'),
+        { timeout: 15000 },
+      );
+      const tgLink = await pageResume.locator('.login-bot').getAttribute('href');
+      if (!tgLink || !tgLink.startsWith('tg://resolve')) {
+        throw new Error(`ожидался tg://-link в standalone, пришло: ${tgLink}`);
+      }
+      const countBefore = await pageResume.evaluate(async () => (await fetch('/__mock_start_count').then((r) => r.json())).count);
+      await pageResume.reload({ waitUntil: 'domcontentloaded' });
+      console.log('  [resume-step] reload done');
+      await pageResume.waitForFunction(
+        () => (document.querySelector('.login-code')?.textContent ?? '').includes('482 913'),
+        { timeout: 20000 },
+      );
+      console.log('  [resume-step] login-code visible (after reload)');
+      const code = await pageResume.locator('.login-code').innerText();
+      if (!code.includes('482 913')) throw new Error(`ожидал код «482 913» после перезагрузки, пришло: ${code}`);
+      const startDelta = (await pageResume.evaluate(async () => (await fetch('/__mock_start_count').then((r) => r.json())).count)) - countBefore;
+      if (startDelta !== 0) throw new Error(`ожидался 0 start'ов при resume, дельта: ${startDelta}`);
+      await pageResume.evaluate(async () => { await fetch('/__mock_login_status?status=approved'); });
+      await pageResume.waitForSelector('.task-item', { timeout: 25000 });
+    } finally {
+      await ctxResume.close();
+    }
   });
 
   await step('check PWA: манифест отдаётся 200 с обязательными полями', async () => {
