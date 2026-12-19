@@ -44,7 +44,7 @@
 
 ### Шаг 1. Создание бота у `@BotFather`
 
-- `/newbot` → задать имя и username (должен заканчиваться на `bot`) → получить **токен** вида `1234567890:ABC-DEF1234ghIkl-zyx57W2v1u123ew11`.
+- `/newbot` → задать имя и username (должен заканчиваться на `bot`) → получить **токен** вида `1234567890:<token>`.
 - Токен — это пароль с полным доступом к боту. Не в git, не в образах, не в логах, не в переписке.
 - Полезные команды: `/setdescription`, `/setabouttext`, `/setuserpic`, `/setcommands`, `/setjoingroups`, `/setprivacy` (privacy mode определяет, какие сообщения бот видит в группах), `/setinline`.
 - Проверка работоспособности: `GET https://api.telegram.org/bot<token>/getMe`. Поле `has_main_web_app` в ответе показывает, назначен ли у бота главный Mini App.
