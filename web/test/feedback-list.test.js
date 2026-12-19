@@ -274,3 +274,36 @@ test('ошибка: показывает «Повторить», повтор п
   }
   assert.ok(attempts >= 2, 'retry calls the API again');
 });
+
+test('кнопка «Новая заявка» вызывает onNew', async () => {
+  let calls = 0;
+  const options = mountOptions(mockClient(), {
+    onNew: () => { calls += 1; },
+  });
+  const screen = createFeedbackListScreen(options);
+  await screen.mount();
+
+  const root = options.mountNode;
+  const newBtn = root.find((node) => node.attributes?.get('data-role') === 'new-ticket');
+  assert.ok(newBtn, 'new-ticket button rendered');
+  assert.equal(newBtn.textContent, 'Новая заявка');
+  await newBtn.trigger('click');
+  assert.equal(calls, 1);
+});
+
+test('пустое состояние тоже предлагает «Новая заявка»', async () => {
+  let calls = 0;
+  const options = mountOptions(mockClient({
+    getMyFeedback: async () => ({ total: 0, items: [] }),
+  }), {
+    onNew: () => { calls += 1; },
+  });
+  const screen = createFeedbackListScreen(options);
+  await screen.mount();
+
+  const root = options.mountNode;
+  const newBtn = root.find((node) => node.attributes?.get('data-role') === 'new-ticket');
+  assert.ok(newBtn, 'new-ticket button rendered in empty state');
+  await newBtn.trigger('click');
+  assert.equal(calls, 1);
+});
