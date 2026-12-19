@@ -23,7 +23,7 @@ test('index.html: манифест, иконки, theme-color и apple-mobile-we
 
   assert.match(html, /<link\s+rel="manifest"\s+href="\/manifest\.webmanifest"/i);
   assert.match(html, /<link\s+rel="apple-touch-icon"\s+href="\/icons\/apple-touch-icon\.png"/i);
-  assert.match(html, /<meta\s+name="theme-color"\s+content="#0f1720"/i);
+  assert.match(html, /<meta\s+name="theme-color"\s+content="#17181d"/i);
   assert.match(html, /<meta\s+name="apple-mobile-web-app-capable"\s+content="yes"/i);
   assert.match(html, /<meta\s+name="mobile-web-app-capable"\s+content="yes"/i);
   assert.match(html, /<meta\s+name="apple-mobile-web-app-status-bar-style"\s+content="black-translucent"/i);

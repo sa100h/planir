@@ -12,7 +12,8 @@
     "build": "vite build",
     "preview": "vite preview",
     "test": "node --test test/",
-    "test:e2e": "node e2e/smoke.mjs"
+    "test:e2e": "node e2e/smoke.mjs",
+    "icons": "node scripts/gen-icons.mjs"
   },
   "dependencies": {
     "@tma.js/sdk": "3.3.0"
