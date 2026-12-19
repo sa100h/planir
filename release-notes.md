@@ -11,7 +11,7 @@
 - Миграция `20261217000000_pwa_devices.sql`: `pwa_login_requests` (код 6 цифр, статус pending/approved/consumed/rejected/expired, TTL 10 мин) и `pwa_devices` (sha256 токена, TTL 180 дней, sliding).
 - Маршруты `src/http/routes/auth_pwa.rs`: `POST /api/v1/auth/pwa/start` (201, rate-limit 10/час по IP), `GET .../status` (опрос), `POST .../logout`, `GET/DELETE .../devices`.
 - Бот: `start pwa_<id>` + callback `pwa:ok/no` — показывает код и кнопки «✅ Войти»/«❌ Отмена».
-- `AuthUser` принимает `Authorization: Bearer` (приоритет над initData); в Mini App работает initData, как раньше.
+- `AuthUser` принимает Bearer-токен (приоритет над initData); в Mini App работает initData, как раньше.
 
 ### Офлайн-режим
 - IndexedDB `planir-pwa` (v1): сторами `tasks`, `categories`, `profile`, `outbox`, `meta`; обёртка `createOfflineStore`.
