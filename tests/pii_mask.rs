@@ -81,7 +81,10 @@ fn masker_hides_uid_email_and_text() {
         email, "i***@example.com",
         "домен нужен для диагностики доставки"
     );
-    assert!(!email.contains("testuser"), "локальная часть скрыта: {email}");
+    assert!(
+        !email.contains("testuser"),
+        "локальная часть скрыта: {email}"
+    );
 
     let text = masker.text("позвонить маме");
     assert!(text.starts_with(REDACTED));

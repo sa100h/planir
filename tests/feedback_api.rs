@@ -112,8 +112,9 @@ fn init_data(uid: i64) -> Result<String, Box<dyn Error>> {
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)?
         .as_secs();
-    let user =
-        format!(r#"{{"id":{uid},"first_name":"Owner","username":"testuser","language_code":"ru"}}"#);
+    let user = format!(
+        r#"{{"id":{uid},"first_name":"Owner","username":"testuser","language_code":"ru"}}"#
+    );
     let auth_date = now.to_string();
     let hash = sign_fields(
         &[("auth_date", auth_date.as_str()), ("user", user.as_str())],
