@@ -118,6 +118,26 @@ function rowView(item, state, toggle) {
   return el('section', { className: 'fb-list-item', children: [head, details] });
 }
 
+function headerView(onBack, onNew) {
+  return el('header', {
+    className: 'fb-header',
+    children: [
+      el('button', {
+        className: 'fb-back',
+        attrs: { type: 'button', 'data-role': 'back', 'aria-label': 'Назад' },
+        on: { click: () => onBack?.() },
+      }),
+      el('h1', { className: 'fb-title', text: 'Мои заявки' }),
+      el('button', {
+        className: 'fb-new',
+        attrs: { type: 'button', 'data-role': 'new-ticket' },
+        on: { click: () => onNew?.() },
+        text: 'Новая заявка',
+      }),
+    ],
+  });
+}
+
 /**
  * Создать экран «Мои заявки».
  *
@@ -125,10 +145,11 @@ function rowView(item, state, toggle) {
  * @param {{getMyFeedback: Function, getMyFeedbackScreenshot: Function}} options.client
  * @param {HTMLElement} options.mountNode
  * @param {() => void} [options.onBack]
+ * @param {() => void} [options.onNew] переход к форме создания новой заявки
  * @param {number} [options.limit]
  * @returns {{mount: () => Promise<void>, reload: () => Promise<void>, getState: () => object}}
  */
-export function createFeedbackListScreen({ client, mountNode, onBack, limit = 50 }) {
+export function createFeedbackListScreen({ client, mountNode, onBack, onNew, limit = 50 }) {
   if (!client || typeof client.getMyFeedback !== 'function') {
     throw new Error('createFeedbackListScreen: нужен client с getMyFeedback (web/src/api.js)');
   }
@@ -194,14 +215,7 @@ export function createFeedbackListScreen({ client, mountNode, onBack, limit = 50
       mountInto(mountNode, el('div', {
         className: 'screen screen-feedback fb-list',
         children: [
-          el('header', { className: 'fb-header', children: [
-            el('button', {
-              className: 'fb-back',
-              attrs: { type: 'button', 'data-role': 'back', 'aria-label': 'Назад' },
-              on: { click: () => onBack?.() },
-            }),
-            el('h1', { className: 'fb-title', text: 'Мои заявки' }),
-          ] }),
+          headerView(onBack, onNew),
           emptyBlock({ title: 'Вы ещё не отправляли заявок' }),
         ],
       }));
@@ -210,14 +224,7 @@ export function createFeedbackListScreen({ client, mountNode, onBack, limit = 50
     mountInto(mountNode, el('div', {
       className: 'screen screen-feedback fb-list',
       children: [
-        el('header', { className: 'fb-header', children: [
-          el('button', {
-            className: 'fb-back',
-            attrs: { type: 'button', 'data-role': 'back', 'aria-label': 'Назад' },
-            on: { click: () => onBack?.() },
-          }),
-          el('h1', { className: 'fb-title', text: 'Мои заявки' }),
-        ] }),
+        headerView(onBack, onNew),
         el('div', {
           className: 'fb-list-rows',
           children: state.items.map((item) => rowView(item, state, toggle)),
