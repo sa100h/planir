@@ -9,6 +9,7 @@
 //! контракта [`UpdateHandler`]; отправка сообщений живёт в [`api::BotApi`].
 
 pub mod api;
+pub mod callback_data;
 pub mod handlers;
 pub mod limits;
 pub mod send;
