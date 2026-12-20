@@ -426,6 +426,7 @@ impl Dispatcher {
             },
         }
     }
+}
 
 impl UpdateHandler for Dispatcher {
     fn handle(&self, update: Update) -> Pin<Box<dyn Future<Output = ()> + Send + '_>> {
