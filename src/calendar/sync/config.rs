@@ -8,8 +8,8 @@ use serde_json::Value;
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
 
+use super::error::SyncError;
 use crate::calendar::provider::ConnectionParams;
-use crate::calendar::sync::pull::SyncError;
 use crate::crypto::envelope::Keyring;
 
 /// Ключ JSONB-конверта: версия формата.

@@ -47,7 +47,7 @@ use crate::users::{UserProfile, repo as users_repo};
 use crate::voice::confirm::{self, ConfirmOutcome, EditOutcome};
 use crate::voice::intake::{self, AudioMeta, BotFileClient, BotFiles};
 
-pub use callbacks::{CallbackAction, MAX_CALLBACK_DATA};
+pub use callbacks::{CallbackAction, Command, MAX_CALLBACK_DATA};
 
 /// Сколько задач показывает `/tasks` (ТЗ §7: пять ближайших).
 pub const TASKS_IN_LIST: i64 = 5;
@@ -100,23 +100,6 @@ impl Links {
     }
 }
 
-/// Команда бота (ТЗ §7).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Command {
-    /// Начало работы и согласие.
-    Start,
-    /// Список команд.
-    Help,
-    /// Напоминания и их смещение.
-    Settings,
-    /// Ближайшие задачи.
-    Tasks,
-    /// Состояние подключения календаря.
-    Calendar,
-    /// Подсказка про голосовые сообщения (разбор — P4).
-    Voice,
-}
-
 /// Что пришло в тексте сообщения.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Incoming<'a> {
@@ -126,33 +109,6 @@ pub enum Incoming<'a> {
     UnknownCommand(&'a str),
     /// Обычный текст: в v1 не обрабатывается (разбор сообщений — P4).
     Text,
-}
-
-impl Command {
-    /// Имя команды без слеша — для `callback_data` кнопок меню.
-    pub fn name(self) -> &'static str {
-        match self {
-            Self::Start => "start",
-            Self::Help => "help",
-            Self::Settings => "settings",
-            Self::Tasks => "tasks",
-            Self::Calendar => "calendar",
-            Self::Voice => "voice",
-        }
-    }
-
-    /// Команда по имени из `callback_data` (регистр не важен).
-    pub fn by_name(name: &str) -> Option<Self> {
-        match name {
-            "start" => Some(Self::Start),
-            "help" => Some(Self::Help),
-            "settings" => Some(Self::Settings),
-            "tasks" => Some(Self::Tasks),
-            "calendar" => Some(Self::Calendar),
-            "voice" => Some(Self::Voice),
-            _ => None,
-        }
-    }
 }
 
 /// Разобрать текст сообщения. `/tasks@planner_bot` (групповой чат) разбирается

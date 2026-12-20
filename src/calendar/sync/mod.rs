@@ -47,6 +47,7 @@
 //! и т. д., чтобы внешние вызовы `crate::calendar::sync::…` не менялись.
 
 pub mod config;
+pub mod error;
 pub mod handler;
 pub mod pull;
 pub mod queue;
@@ -84,6 +85,8 @@ pub use pull::changed_tasks;
 /// Синхронизировать одно подключение целиком.
 pub use pull::sync_connection;
 
+/// Отказ синхронизации.
+pub use error::SyncError;
 /// После скольких неудачных попыток одного прогона уведомляем владельца (P5-T5c).
 pub use handler::ALERT_AFTER_ATTEMPTS;
 /// Будущее отправки уведомления.
@@ -92,8 +95,6 @@ pub use handler::AlertFuture;
 pub use handler::CalendarSyncHandler;
 /// Отправить владельцу одну строку текста (без секретов).
 pub use handler::NotifyAlert;
-/// Отказ синхронизации.
-pub use pull::SyncError;
 
 /// Собрать параметры подключения из `config` подключения (карты push/purge).
 pub use config::params_from_config;

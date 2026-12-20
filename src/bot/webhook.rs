@@ -46,17 +46,7 @@ pub const PATH_TOKEN_LEN: usize = 12;
 /// Сколько секунд хранится отметка о принятом `update_id` (ТЗ §7: 120 с).
 pub const DEDUP_TTL_SECS: u64 = 120;
 
-/// Лимит одновременных соединений на webhook-е (ТЗ §7).
-pub const MAX_CONNECTIONS: u8 = 40;
-
-/// Типы апдейтов, которые нужны v1 (ТЗ §7): сообщения (текст, голос),
-/// правки сообщений, нажатия inline-кнопок, блокировка/разблокировка бота.
-pub const ALLOWED_UPDATES: [&str; 4] = [
-    "message",
-    "edited_message",
-    "callback_query",
-    "my_chat_member",
-];
+pub use crate::bot::api::{ALLOWED_UPDATES, MAX_CONNECTIONS};
 
 /// Ошибка конфигурации webhook-а.
 #[derive(Debug, thiserror::Error)]
