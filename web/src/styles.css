@@ -1267,6 +1267,20 @@ a {
 body.drag-active,
 body.drag-active * {
   touch-action: none !important;
+  user-select: none !important;
+  -webkit-user-select: none !important;
+  -webkit-touch-callout: none !important;
+}
+
+/* 0.7.2: подавление выделения текста во время long-press drag (zone/ghost/labels). */
+.drag-overlay,
+.drag-zones,
+.drag-zone,
+.drag-zone-label,
+.drag-ghost {
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
 }
 
 body.drag-active main,
