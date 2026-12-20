@@ -54,7 +54,10 @@ warning: 2 allowed warnings found
 `Finished `release` profile [optimized] target(s) in 2m 19s` (exit 0; warning про proc-macro-error2 future-incompat — известный принятый риск).
 
 ## CI
-- Merge commit `2a332b4` → `origin/main`; CI/Security — pending (см. статус ниже).
+- Merge commit `2a332b4` → `origin/main` (serde), `14ff7ce` (этот отчёт) → `origin/main`.
+- CI run `50595385205` (14ff7ce): completed / success — fmt, clippy, privacy, deny, web, audit, test, build-release, stand — 9/9 OK.
+- Security run `50595385217` (14ff7ce): completed / success — Секреты и ПДн, Скан образа и живость бинарника OK, Стенд SKIP.
+- VERDICT: GREEN. (Run 50595192891/...92865 для 2a332b4 cancelled — вызвано пушем 14ff7ce; тот же код верифицирован в прогоне 50595385205.)
 
 ## Ограничения
 - Только `Cargo.lock`; исходный код не менялся.
