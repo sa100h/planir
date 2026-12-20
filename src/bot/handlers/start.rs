@@ -142,106 +142,29 @@ impl Dispatcher {
             .send_message(chat_id, &text, Some(&main_keyboard(&self.links)))
             .await
     }
-
-    /// Deep link `/start pwa_<request_id>` (ТЗ §3.5): показать код заявки на вход.
+    /// Профиль пользователя; запись заводится при первом обращении.
     ///
-    /// Сообщение содержит 6-значный код, имя устройства, IP запроса и две
-    /// кнопки — «Войти» (pwa:ok) и «Отмена» (pwa:no). Запрос, которого уже нет
-    /// или который истёк, — сообщение об устаревании без кнопок.
-    pub(crate) async fn cmd_start_pwa(
+    /// # Ошибки
+    /// `AppError::Database` — сбой БД.
+    pub(crate) async fn profile(&self, tg_user_id: i64) -> Result<UserProfile, AppError> {
+        users_repo::ensure_user(&self.pool, tg_user_id).await
+    }
+
+    /// Профиль для команды, читающей данные: без согласия отвечает требованием
+    /// согласия и возвращает `None` (ТЗ §3).
+    pub(crate) async fn require_consent(
         &self,
         chat_id: i64,
-        _tg_user_id: i64,
-        arg: &str,
-    ) -> Result<(), AppError> {
-        let request_id = arg
-            .strip_prefix("pwa_")
-            .and_then(|id| uuid::Uuid::parse_str(id).ok());
-        let Some(request_id) = request_id else {
-            return self
-                .api
-                .send_message(
-                    chat_id,
-                    "Некорректная ссылка для входа. Откройте приложение и попробуйте снова.",
-                    None,
-                )
-                .await;
-        };
-
-        let row = self.load_login_request(request_id).await?;
-        let usable = row.filter(|r| r.status == "pending" && r.expires_at > chrono::Utc::now());
-        let Some(row) = usable else {
-            return self
-                .api
-                .send_message(
-                    chat_id,
-                    "Запрос на вход устарел. Откройте приложение и попробуйте снова.",
-                    None,
-                )
-                .await;
-        };
-
-        let mut text = String::from("Вход в приложение «Планир»\n\nКод подтверждения: ");
-        text.push_str(&row.code);
-        text.push('\n');
-        if !row.device_name.is_empty() {
-            text.push_str(&format!("Устройство: {}\n", row.device_name));
+        tg_user_id: i64,
+    ) -> Result<Option<UserProfile>, AppError> {
+        let profile = self.profile(tg_user_id).await?;
+        if profile.consent_at.is_some() {
+            return Ok(Some(profile));
         }
-        text.push_str(
-            "Нажмите «Войти», если это вы. Код должен совпадать с тем, что показан в приложении.\n",
-        );
-        if let Some(ip) = row.created_ip.as_deref() {
-            text.push_str(&format!("Запрос создан с IP: {ip}\n"));
-        }
-        text.push_str(
-            "Если вы не открывали приложение и не запускали вход — нажмите «Отмена» и никому не сообщайте код.",
-        );
-
-        let approve = InlineKeyboardButton::callback(
-            "✅ Войти",
-            CallbackAction::PwaApprove { request_id }.encode(),
-        );
-        let reject = InlineKeyboardButton::callback(
-            "❌ Отмена",
-            CallbackAction::PwaReject { request_id }.encode(),
-        );
-        let keyboard = InlineKeyboardMarkup::new([[approve], [reject]]);
-        self.api.send_message(chat_id, &text, Some(&keyboard)).await
-    }
-
-    /// Загрузить заявку на вход (любого статуса — решение о жизненном цикле
-    /// принимает вызывающий код).
-    async fn load_login_request(
-        &self,
-        request_id: uuid::Uuid,
-    ) -> Result<Option<LoginRequestRow>, AppError> {
-        use sqlx::Row as _;
-        let row = sqlx::query(
-            "SELECT id, code, status, device_name, created_ip, expires_at \
-             FROM pwa_login_requests WHERE id = $1",
-        )
-        .bind(request_id)
-        .fetch_optional(&self.pool)
-        .await?;
-        Ok(row.map(|r| LoginRequestRow {
-            code: r.get::<String, _>("code"),
-            status: r.get::<String, _>("status"),
-            device_name: r.get::<String, _>("device_name"),
-            created_ip: r.get::<Option<String>, _>("created_ip"),
-            expires_at: r.get("expires_at"),
-        }))
+        self.ask_consent(chat_id).await?;
+        Ok(None)
     }
 }
-
-/// Строка заявки на вход.
-struct LoginRequestRow {
-    code: String,
-    status: String,
-    device_name: String,
-    created_ip: Option<String>,
-    expires_at: chrono::DateTime<chrono::Utc>,
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
