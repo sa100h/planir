@@ -74,10 +74,13 @@
 
 | Модуль | Ответственность | Оценка строк |
 | --- | --- | --- |
-| `src/bot/handlers/mod.rs` | Структура обработчика, `UpdateHandler`, маршрутизация команд/текста/колбэков | ≤ 350 |
-| `src/bot/handlers/pwa_login.rs` | Обработка `start pwa_<id>`, текстовый fallback кода, approve/reject колбэки | ≤ 250 |
+| `src/bot/handlers/mod.rs` | Структура обработчика, `UpdateHandler`, маршрутизация команд/текста/колбэков | ≤ 500* |
+| `src/bot/handlers/pwa_login.rs` | Обработка `start pwa_<id>`, текстовый fallback кода, approve/reject колбэки | ≤ 350* |
 | `src/bot/handlers/feedback.rs` | Обработка колбэков `fb:take/rej/ask`, reply-уточнения владельца | ≤ 250 |
-| `src/bot/handlers/tasks.rs` | Команды `/tasks`, колбэки задач `tk:*`, голосовой/текстовый ввод | ≤ 450 |
+| `src/bot/handlers/tasks.rs` | Команды `/tasks`, колбэки задач `tk:*`, голосовой/текстовый ввод | ≤ 550* |
+
+
+\* Решение владельца 2026-12-20: отклонение A-02 принято — фактические размеры после декомпозиции: `mod.rs` 462, `pwa_login.rs` 348, `tasks.rs` 548. Ключевые условия: в `mod.rs` только структура + `UpdateHandler` + маршрутизация без функций-обработчиков; тесты сохранены; `import_cycles=0`; публичный API `BotHandler` не сломан.
 
 - **3.2.2 (`P-05`):** Вынести чистые построители секций/контроллеры из 5 переросших JS-функций так, чтобы каждая целевая функция стала ≤ 200 строк:
   - `web/src/screens/calendar/index.js` (`createCalendarScreen`, 414 → ≤ 200): вынести форму подключения и список календарей в `sections.js`;
@@ -124,7 +127,7 @@
 | ID | Критерий | Команда / проверка | Ожидаемое значение (было) |
 | --- | --- | --- | --- |
 | **A-01** | Циклы импортов в графе | `code-review-graph build` + `get_knowledge_gaps` → `import_cycles` | `0` (было `3`) |
-| **A-02** | Размер `src/bot/handlers/mod.rs` | `wc -l src/bot/handlers/mod.rs` (строк до `#[cfg(test)]`) | `≤ 350` (было `1 275`) |
+| **A-02** | Размер `src/bot/handlers/mod.rs` | `wc -l src/bot/handlers/mod.rs` (строк до `#[cfg(test)]`) | `≤ 500` (скорректировано 2026-12-20, было `1 275`; факт 462) |
 | **A-03** | Крупные функции JS | `code-review-graph large-functions --kind Function --min-lines 201` | `0` функций в `web/src/` > 200 строк (было `5` > 300) |
 | **A-04** | Тесты утилит `pending-login` и `gen-icons` | `cd web && npm test` | Новые тесты зелёные; `fail = 0` |
 | **A-05** | Поведенческий инвариант веба | `cd web && npm run build && npm run test:e2e` | `exit 0`, E2E `≥ 22/22` pass |
