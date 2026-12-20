@@ -344,6 +344,48 @@ try {
     await page.locator('form.screen input[name="title"]').waitFor({ timeout: 4000 });
   });
 
+  await step('check 4b: create — поле «Время» видимо в вьюпорте (D1)', async () => {
+    const box = await page.evaluate(() => {
+      const f = document.querySelector('form.screen');
+      const t = document.querySelector('form.screen input[name="dueTime"]');
+      const r = document.querySelector('.field-row');
+      const fr = f?.getBoundingClientRect();
+      const tr = t?.getBoundingClientRect();
+      const rr = r?.getBoundingClientRect();
+      return {
+        form: fr ? { left: fr.left, right: fr.right } : null,
+        time: tr ? { left: tr.left, right: tr.right, width: tr.width } : null,
+        row: rr ? { left: rr.left, right: rr.right } : null,
+        vw: document.documentElement.clientWidth,
+      };
+    });
+    if (!box.form) throw new Error('форма не найдена');
+    if (!box.time) throw new Error('input[name="dueTime"] не найден');
+    if (box.time.left < -1 || box.time.right > box.vw + 1) {
+      throw new Error(`поле «Время» невидимо в вьюпорте ${box.vw}px: left=${box.time.left} right=${box.time.right}`);
+    }
+    if (box.row && (box.row.left < -1 || box.row.right > box.vw + 1)) {
+      throw new Error(`.field-row вылезает за вьюпорт ${box.vw}px: left=${box.row.left} right=${box.row.right}`);
+    }
+  });
+
+  await step('check 4c: create — после успеха повторное «+» открывает форму снова (D2)', async () => {
+    await page.locator('form.screen input[name="title"]').fill('Задача для проверки D2');
+    await page.locator('form.screen button[type="submit"]').click();
+    await page.waitForSelector('.state-done', { timeout: 8000 });
+    const doneTitle = await page.locator('.state-done .state-title').innerText();
+    if (!doneTitle.includes('создана') && !doneTitle.includes('Сохранена')) throw new Error(`заголовок успеха: ${doneTitle}`);
+    await page.locator('.state-done button:has-text("К списку")').waitFor({ timeout: 4000 });
+    await page.locator('[data-role="add"]').dispatchEvent('pointerdown', { pointerId: 78, clientX: 40, clientY: 40 });
+    await page.waitForTimeout(120);
+    await page.locator('[data-role="add"]').dispatchEvent('pointerup', { pointerId: 78, clientX: 40, clientY: 40 });
+    await page.waitForSelector('form.screen', { timeout: 8000 });
+    const h2 = await page.locator('form.screen h2').innerText();
+    if (!h2.includes('Новая задача')) throw new Error(`форма не открылась повторно: ${h2}`);
+    const titleVal = await page.locator('form.screen input[name="title"]').inputValue();
+    if (titleVal) throw new Error(`форма не сброшена: заголовок="${titleVal}"`);
+  });
+
   await step('check 8: no zoom / no horizontal overflow (0.4.6)', async () => {
     const meta = await page.evaluate(() => document.querySelector('meta[name="viewport"]')?.getAttribute('content') ?? '');
     for (const d of ['user-scalable=no', 'maximum-scale=1', 'minimum-scale=1', 'viewport-fit=cover']) {
@@ -574,7 +616,7 @@ try {
 
     // Смок-сервер поймал POST /api/v1/tasks
     if (POSTED_TASKS.length === 0) throw new Error('задач не дошло до сервера (POST /api/v1/tasks не пойман)');
-    if (POSTED_TASKS[0].title !== 'Офлайн задача') throw new Error(`заголовок задачи на сервере: ${POSTED_TASKS[0].title}`);
+    if (!POSTED_TASKS.some((t) => t.title === 'Офлайн задача')) throw new Error(`заголовок задачи на сервере: ${POSTED_TASKS.map((t) => t.title).join(' | ')}`);
 
     // Смок: страница показывает новую задачу (после onTaskSynced → reload)
     await page3.waitForFunction(() => {
