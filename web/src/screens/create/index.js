@@ -80,9 +80,9 @@ export function createCreateScreen({ client, container, onCreated = null, now = 
   }
 
   return {
-    /** Показать форму. */
+    /** Показать форму (сброс состояния — после «Создать ещё»/успеха состояние не должно жить). */
     async mount() {
-      render();
+      reset();
     },
     /** Очистить форму. */
     reset,

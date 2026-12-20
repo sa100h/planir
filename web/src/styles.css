@@ -909,11 +909,19 @@ a {
 
 .field-row {
   display: flex;
+  flex-wrap: wrap;
   gap: var(--gap);
 }
 
 .field-row > .field {
   flex: 1 1 0;
+  min-width: 0;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.field-row > .field .field-label {
+  flex: none;
 }
 
 .field-error {
