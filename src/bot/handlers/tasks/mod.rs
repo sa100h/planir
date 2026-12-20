@@ -546,7 +546,6 @@ fn repo_error(err: TaskRepoError) -> AppError {
     }
 }
 
-
 #[cfg(test)]
 mod tests {
     use super::super::MAX_CALLBACK_DATA;

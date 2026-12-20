@@ -142,7 +142,28 @@ impl Dispatcher {
             .send_message(chat_id, &text, Some(&main_keyboard(&self.links)))
             .await
     }
+    /// Профиль пользователя; запись заводится при первом обращении.
+    ///
+    /// # Ошибки
+    /// `AppError::Database` — сбой БД.
+    pub(crate) async fn profile(&self, tg_user_id: i64) -> Result<UserProfile, AppError> {
+        users_repo::ensure_user(&self.pool, tg_user_id).await
+    }
 
+    /// Профиль для команды, читающей данные: без согласия отвечает требованием
+    /// согласия и возвращает `None` (ТЗ §3).
+    pub(crate) async fn require_consent(
+        &self,
+        chat_id: i64,
+        tg_user_id: i64,
+    ) -> Result<Option<UserProfile>, AppError> {
+        let profile = self.profile(tg_user_id).await?;
+        if profile.consent_at.is_some() {
+            return Ok(Some(profile));
+        }
+        self.ask_consent(chat_id).await?;
+        Ok(None)
+    }
 }
 #[cfg(test)]
 mod tests {

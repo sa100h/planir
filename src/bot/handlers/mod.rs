@@ -34,14 +34,14 @@ use crate::bot::webhook::UpdateHandler;
 use crate::config::Config;
 use crate::error::AppError;
 use crate::storage::{self, ObjectStore};
-use crate::users::{UserProfile, repo as users_repo};
+use crate::users::UserProfile;
 use crate::voice::confirm;
 use crate::voice::intake::{AudioMeta, BotFileClient, BotFiles};
 
 pub use callbacks::{CallbackAction, Command, MAX_CALLBACK_DATA};
 pub use tasks::{
-    CONFIRM_ALREADY, CONFIRM_CANCELLED, CONFIRM_CREATED, CONFIRM_EDIT_LIMIT,
-    CONFIRM_EDIT_PROMPT, CONFIRM_EXPIRED, CONFIRM_FAILED, CONFIRM_NOT_FOUND, VOICE_ACCEPTED,
+    CONFIRM_ALREADY, CONFIRM_CANCELLED, CONFIRM_CREATED, CONFIRM_EDIT_LIMIT, CONFIRM_EDIT_PROMPT,
+    CONFIRM_EXPIRED, CONFIRM_FAILED, CONFIRM_NOT_FOUND, VOICE_ACCEPTED,
 };
 
 /// Сколько задач показывает `/tasks` (ТЗ §7: пять ближайших).
@@ -166,29 +166,6 @@ impl Dispatcher {
     /// Ссылки из конфигурации.
     pub fn links(&self) -> &Links {
         &self.links
-    }
-
-    /// Профиль пользователя; запись заводится при первом обращении.
-    ///
-    /// # Ошибки
-    /// `AppError::Database` — сбой БД.
-    pub(crate) async fn profile(&self, tg_user_id: i64) -> Result<UserProfile, AppError> {
-        users_repo::ensure_user(&self.pool, tg_user_id).await
-    }
-
-    /// Профиль для команды, читающей данные: без согласия отвечает требованием
-    /// согласия и возвращает `None` (ТЗ §3).
-    pub(crate) async fn require_consent(
-        &self,
-        chat_id: i64,
-        tg_user_id: i64,
-    ) -> Result<Option<UserProfile>, AppError> {
-        let profile = self.profile(tg_user_id).await?;
-        if profile.consent_at.is_some() {
-            return Ok(Some(profile));
-        }
-        self.ask_consent(chat_id).await?;
-        Ok(None)
     }
 
     /// Где находится сообщение с нажатой кнопкой: `(чат, message_id)`.
@@ -486,7 +463,6 @@ fn kind_name(kind: &UpdateKind) -> &'static str {
         _ => "other",
     }
 }
-
 
 #[cfg(test)]
 mod tests {
