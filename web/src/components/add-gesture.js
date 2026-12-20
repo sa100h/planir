@@ -10,8 +10,11 @@
 // в доке) не отправляет файл никуда. Текстовой подписи под кнопкой нет: замок
 // сам показывает состояние фиксации, а док переключается на кнопку «Отмена».
 
-import { createRecorder, isRecordSupported } from '../screens/voice/recorder.js';
-import { renderIcon } from './icons.js';
+import { isRecordSupported } from '../screens/voice/recorder.js';
+import { createPulse } from './add-gesture-pulse.js';
+import { attachClickSuppressor } from './add-gesture-click.js';
+import { createButtonIcon } from './add-gesture-button.js';
+import { createRecorderFlow } from './add-gesture-recorder.js';
 
 /** Удержание длиннее этого интервала — это запись, а не тап (ранг 2 ТЗ §4). */
 export const HOLD_MS = 500;
@@ -186,13 +189,23 @@ export function attachAddGesture(button, {
   isSupported = () => isRecordSupported(),
 } = {}) {
   const core = createGestureCore();
+  const { setIcon, restoreButton } = createButtonIcon(button, { iconPlus: ICON_PLUS });
+  let pulse;
+  const flow = createRecorderFlow({
+    core,
+    button,
+    getPulse: () => pulse,
+    setIcon,
+    restoreButton,
+    haptic,
+    onStateChange,
+    onVoiceRecorded,
+    onUnsupported,
+    isSupported,
+    iconMic: ICON_MIC,
+  });
+  pulse = createPulse({ button, getStream: () => flow.getStream() });
   let timer = null;          // таймер удержания
-  let recorder = null;       // текущий записывающий прибор
-  let stream = null;         // поток для AnalyserNode
-  let recordingStarted = false;
-  let analyserCtx = null;
-  let analyser = null;
-  let analyserRaf = null;
 
   function clearHoldTimer() {
     if (timer !== null) {
@@ -201,152 +214,16 @@ export function attachAddGesture(button, {
     }
   }
 
-  function setIcon(icon) {
-    const node = renderIcon(icon);
-    if (typeof button.replaceChildren === 'function') {
-      button.replaceChildren(node);
-      return;
-    }
-    // Минимальная заглушка DOM (без replaceChildren): как раньше — текст.
-    button.textContent = '';
-    button.append?.(node);
-  }
-
-  function restoreButton() {
-    button.classList.remove('recording', 'locked');
-    button.style.transform = '';
-    button.setAttribute?.('aria-label', 'Создать задачу');
-    button.setAttribute?.('title', 'Создать задачу');
-    setIcon(ICON_PLUS);
-  }
-
-  function stopPulse() {
-    if (analyserRaf !== null) {
-      cancelAnimationFrame(analyserRaf);
-      analyserRaf = null;
-    }
-    if (analyserCtx) {
-      try { analyserCtx.close(); } catch { /* игнор */ }
-      analyserCtx = null;
-    }
-    analyser = null;
-  }
-
-  function startPulse() {
-    const Ctor = globalThis.AudioContext || globalThis.webkitAudioContext;
-    if (!Ctor || !stream || typeof globalThis.requestAnimationFrame !== 'function') {
-      return; // пульс — декоративная надстройка, не блокируем запись
-    }
-    try {
-      analyserCtx = new Ctor();
-      const source = analyserCtx.createMediaStreamSource(stream);
-      analyser = analyserCtx.createAnalyser();
-      analyser.fftSize = 256;
-      source.connect(analyser);
-      const data = new Float32Array(analyser.frequencyBinCount);
-      const tick = () => {
-        if (!analyser) {
-          return;
-        }
-        analyser.getFloatTimeDomainData(data);
-        let sum = 0;
-        for (let i = 0; i < data.length; i++) {
-          sum += data[i] * data[i];
-        }
-        const rms = Math.sqrt(sum / data.length);
-        const scale = 1 + Math.min(rms * 5, 0.3);
-        button.style.transform = `scale(${scale.toFixed(3)})`;
-        analyserRaf = globalThis.requestAnimationFrame(tick);
-      };
-      tick();
-    } catch {
-      stopPulse();
-    }
-  }
-
-  async function beginRecording() {
-    haptic('medium');
-    button.classList.add('recording');
-    button.setAttribute?.('aria-label', 'Остановить');
-    button.setAttribute?.('title', 'Остановить');
-    setIcon(ICON_MIC);
-    onStateChange?.('recording');
-
-    if (!isSupported()) {
-      core.reset();
-      restoreButton();
-      onStateChange?.('idle');
-      onUnsupported?.();
-      return;
-    }
-
-    const current = createRecorder({
-      onStream: (s) => {
-        stream = s;
-        startPulse();
-      },
-    });
-    recorder = current;
-    try {
-      await current.start();
-    } catch {
-      current.cancel();
-      if (recorder === current) {
-        recorder = null;
-        stream = null;
-        recordingStarted = false;
-        core.reset();
-        stopPulse();
-        restoreButton();
-        onStateChange?.('idle');
-        onUnsupported?.();
-      }
-      return;
-    }
-    // cancelRecording() мог сработать, пока start() был в ожидании
-    // getUserMedia. Тогда внешний recorder уже очищен — гасим пульс и
-    // внутренний рекордер/поток, и не выставляем recordingStarted.
-    if (recorder !== current) {
-      current.cancel();
-      stream = null;
-      stopPulse();
-      return;
-    }
-    recordingStarted = true;
-  }
-
   function stopRecording() {
     clearHoldTimer();
     core.reset();
-    const current = recorder;
-    const wasStarted = recordingStarted;
-    recorder = null;
-    stream = null;
-    recordingStarted = false;
-    stopPulse();
-    restoreButton();
-    onStateChange?.('idle');
-    if (!current || !wasStarted) {
-      return;
-    }
-    current.stop().then((result) => {
-      if (result?.blob) {
-        onVoiceRecorded?.(result);
-      }
-    }).catch(() => {});
+    flow.stop();
   }
 
   function cancelRecording() {
     clearHoldTimer();
     core.reset();
-    const current = recorder;
-    recorder = null;
-    stream = null;
-    recordingStarted = false;
-    stopPulse();
-    restoreButton();
-    onStateChange?.('idle');
-    current?.cancel();
+    flow.cancel();
   }
 
   function onPointerDown(event) {
@@ -367,7 +244,7 @@ export function attachAddGesture(button, {
         timer = null;
         const fired = core.timerFire();
         if (fired.action === 'recording') {
-          beginRecording();
+          flow.begin();
         }
       }, result.holdMs);
     }
@@ -425,48 +302,19 @@ export function attachAddGesture(button, {
 
   button.addEventListener('contextmenu', onContextMenu);
 
-  function isInsideButton(target) {
-    let node = target;
-    while (node) {
-      if (node === button) {
-        return true;
-      }
-      node = node.parentElement ?? node.parentNode ?? null;
-    }
-    return false;
-  }
-
-  // Глушит нативный click только по кнопке «+» (захват на предке, до
-  // всплытия к кнопке). Важно проверять target: с 0.4.4 кнопка «+» лежит
-  // напрямую в `<nav class="bottom-dock">`, и без проверки target перехватчик
-  // блокировал клики по переключателю видов, меню ☰ и кнопке «Отмена».
-  const parent = button.parentElement ?? null;
-  let suppressClick = null;
-  if (parent && typeof parent.addEventListener === 'function') {
-    suppressClick = (event) => {
-      if (event?.target && !isInsideButton(event.target)) {
-        return;
-      }
-      event.preventDefault?.();
-      event.stopImmediatePropagation?.();
-    };
-    parent.addEventListener('click', suppressClick, { capture: true });
-  }
+  const detachClickSuppressor = attachClickSuppressor(button);
 
   return {
     destroy() {
       clearHoldTimer();
-      stopPulse();
+      pulse.stop();
       cancelRecording();
       button.removeEventListener('pointerdown', onPointerDown);
       button.removeEventListener('pointermove', onPointerMove);
       button.removeEventListener('pointerup', onPointerUp);
       button.removeEventListener('pointercancel', onPointerCancel);
       button.removeEventListener('contextmenu', onContextMenu);
-      if (suppressClick && parent && typeof parent.removeEventListener === 'function') {
-        parent.removeEventListener('click', suppressClick, { capture: true });
-        suppressClick = null;
-      }
+      detachClickSuppressor();
     },
     cancel: cancelRecording,
     get state() {

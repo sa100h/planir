@@ -26,25 +26,11 @@ import {
 import { createApiClient, DEFAULT_BASE_URL } from './api.js';
 import { createOfflineStore } from './offline/store.js';
 import { createDataLayer } from './offline/data.js';
-import { el, mount } from './components/dom.js';
-import { createDock } from './components/nav.js';
-import { createMenuSheet } from './components/menu-sheet.js';
-import { attachAddGesture } from './components/add-gesture.js';
-import { createBacklogScreen, VIEW_IDS } from './screens/backlog/index.js';
-import { createCreateScreen } from './screens/create/index.js';
 import { createOutbox } from './offline/outbox.js';
-import { createSyncRunner } from './offline/sync.js';
-import { createSyncBadge } from './components/sync-badge.js';
-import { conflictAction } from './components/conflict.js';
-import { networkGuard, NETWORK_GUARD_SCREENS } from './components/network-guard.js';
-import { createVoiceScreen } from './screens/voice/index.js';
-import { createCalendarScreen } from './screens/calendar/index.js';
-import { createSettingsScreen } from './screens/settings/index.js';
-import { createLoginScreen } from './screens/login/index.js';
-import { createFeedbackScreen } from './screens/feedback/index.js';
-import { createFeedbackListScreen } from './screens/feedback/list.js';
-import { createActionBuffer } from './screens/feedback/logic.js';
 import { errorBlock } from './components/states.js';
+import { createLoginScreen } from './screens/login/index.js';
+import { createAppShell } from './components/app-shell.js';
+import { mount } from './components/dom.js';
 
 /** Имя параметра строки запроса для локального `initData` (только dev). */
 export const DEV_INIT_DATA_PARAM = 'initData';
@@ -57,18 +43,7 @@ import {
   clearDeviceToken,
 } from './lib/device-token.js';
 
-import { clearPendingLogin } from './lib/pending-login.js';
-
 export { DEVICE_TOKEN_KEY, getDeviceToken, setDeviceToken, clearDeviceToken };
-
-/** Прочитать сохранённую тему (или `null`, если пользователь ничего не выбрал). */
-function loadSavedTheme() {
-  try {
-    return globalThis.localStorage?.getItem('plannir.theme') ?? null;
-  } catch {
-    return null;
-  }
-}
 
 /** Идёт ли сборка в режиме разработки (в Node/SSR — false). */
 const IS_DEV = import.meta.env?.DEV === true;
@@ -266,16 +241,18 @@ const UPDATE_BANNER_TEXT = 'Доступно обновление — перез
 function showUpdateBanner() {
   if (typeof document === 'undefined') return;
   if (document.querySelector?.('.pwa-update')) return;
-  const btn = el('button', {
-    className: 'pwa-update-btn',
-    attrs: { type: 'button' },
-    text: 'Перезагрузить',
-  });
-  const banner = el('div', {
-    className: 'pwa-update',
-    attrs: { role: 'status', 'aria-live': 'polite' },
-    children: [el('span', { className: 'pwa-update-text', text: UPDATE_BANNER_TEXT }), btn],
-  });
+  const btn = document.createElement('button');
+  btn.className = 'pwa-update-btn';
+  btn.setAttribute('type', 'button');
+  btn.textContent = 'Перезагрузить';
+  const banner = document.createElement('div');
+  banner.className = 'pwa-update';
+  banner.setAttribute('role', 'status');
+  banner.setAttribute('aria-live', 'polite');
+  const text = document.createElement('span');
+  text.className = 'pwa-update-text';
+  text.textContent = UPDATE_BANNER_TEXT;
+  banner.append(text, btn);
   btn.addEventListener('click', () => {
     // getRegistration() возвращает Promise — ждём его, иначе postMessage
     // умирает на Promise-обёртке и пользовательский поток обновления мёртв.
@@ -337,67 +314,6 @@ export function registerServiceWorker() {
   return null;
 }
 
-// ── Запуск страницы ────────────────────────────────────────────────────────
-//
-// Запуск страницы: показать состояние (Telegram/initData/профиль) и собрать
-// оболочку с нижним док (R2) в узле `#app`. Разметка берётся из `index.html`,
-// текст ставится через `textContent` (никакого `innerHTML` с внешними данными —
-// требование по XSS из ТЗ).
-//
-// Внизу док: ☰ (меню-лист) слева, переключатель 4 видов (Список / Матрица / Гант /
-// Календ.) по центру, `+` справа (короткий тап → «Создать»; жест удержания — R6).
-// Вид и тема сохраняются в localStorage (`plannir.view` / `plannir.theme`) и
-// применяются к `body` классами `theme-light` и `compact`. Жест удержания `+` —
-// R6 (сейчас короткий тап открывает «Создать»).
-//
-// Оболочка (какой экран показан) живёт здесь, а не в экранах: экраны не знают
-// друг о друге, переходы делаются через `show()`.
-
-const THEME_KEY = 'plannir.theme';
-const VIEW_KEY = 'plannir.view';
-
-/** Сопоставить id вида док-переключателя с id экрана для автозаполнения «Где». */
-function screenIdFromView(view) {
-  if (view === 'matrix') return 'matrix';
-  if (view === 'cal') return 'calendar';
-  if (view === 'gantt' || view === 'list') return 'backlog';
-  return 'backlog';
-}
-
-/** Прочитать сохранённую тему/вид. Вне localStorage (SSR, старые вкладки) — дефолты. */
-function loadPrefs() {
-  try {
-    return {
-      theme: globalThis.localStorage?.getItem(THEME_KEY) ?? 'dark',
-      view: globalThis.localStorage?.getItem(VIEW_KEY) ?? 'list',
-    };
-  } catch {
-    return { theme: 'dark', view: 'list' };
-  }
-}
-
-function savePref(key, value) {
-  try {
-    globalThis.localStorage?.setItem(key, value);
-  } catch {
-    // Хранилище недоступно (приватный режим) — тема/вид просто не сохраняются.
-  }
-}
-
-/** Применить тему к body (класс `theme-light`) и сохранить её. */
-function applyTheme(mode) {
-  if (typeof document === 'undefined' || !document.body) return;
-  document.body.classList.remove('theme-light', 'compact');
-  if (mode === 'light') document.body.classList.add('theme-light');
-  if (mode === 'compact') document.body.classList.add('compact');
-  savePref(THEME_KEY, mode);
-}
-
-function isValidView(id) {
-  // Единый источник правды — VIEW_IDS из экрана «Задачи» (nav.js лишь рисует кнопки).
-  return VIEW_IDS.includes(id);
-}
-
 /** Строковая диагностика запуска для консоли (dev-сборка). */
 export function diagLine(diag) {
   const user = diag.user
@@ -419,7 +335,17 @@ function debugStatus(diag) {
   }
 }
 
-/** Показать состояние запуска на странице каркаса (сквозной путь и диагностика). */
+// ── Запуск страницы ────────────────────────────────────────────────────────
+//
+// Запуск страницы: показать состояние (Telegram/initData/профиль) и собрать
+// оболочку с нижним док (R2) в узле `#app`. Разметка берётся из `index.html`,
+// текст ставится через `textContent` (никакого `innerHTML` с внешними данными —
+// требование по XSS из ТЗ).
+//
+// Оболочка (док, меню, жесты, бейдж синхронизации) живёт в
+// `components/app-shell.js` — здесь только запуск: initTelegram, диагностика,
+// вход, сборка контекста, монтирование оболочки.
+
 export async function bootstrapPage({ fetchImpl = undefined } = {}) {
   const app = document.querySelector('#app');
   const showScreenError = (error, title = 'Не удалось запустить каркас Mini App', { onRetry = true } = {}) => {
@@ -434,6 +360,7 @@ export async function bootstrapPage({ fetchImpl = undefined } = {}) {
 
   let sessionExpiredHandled = false;
 
+  const state = await initTelegram();
   const showLoginScreen = ({ notice = null } = {}) => {
     if (!app) {
       return;
@@ -463,7 +390,6 @@ export async function bootstrapPage({ fetchImpl = undefined } = {}) {
     });
   };
 
-  const state = await initTelegram();
   registerServiceWorker();
   const user = displayUser();
   // Диагностический объект: доступен из консоли и автотестов как `plannir.diag`.
@@ -531,11 +457,12 @@ export async function bootstrapPage({ fetchImpl = undefined } = {}) {
 
   // Оффлайн-очередь действий (ТЗ §5.4): постановка операций create/update/status/
   // delete при обрыве связи. Раннер создаётся и стартует в initApp вместе с бейджем.
-  let syncRunner = null;
+  const refs = { syncRunner: null };
   const outbox = createOutbox({
     store: offlineStore,
-    onChange: () => { void syncRunner?.process(); },
+    onChange: () => { void refs.syncRunner?.process(); },
   });
+
   try {
     const profile = await client.post('/auth/whoami');
     diag.consentAt = profile?.consentAt ?? null;
@@ -543,232 +470,26 @@ export async function bootstrapPage({ fetchImpl = undefined } = {}) {
     // политику, и экран покажет это человеку (см. `components/states.js`).
 
     if (app) {
-      const { view: savedView } = loadPrefs();
-      const savedTheme = loadSavedTheme();
-      const prefersDark = globalThis.matchMedia?.('(prefers-color-scheme: dark)')?.matches;
-      let currentTheme = savedTheme ?? (state.mode === 'standalone' ? (prefersDark === false ? 'light' : 'dark') : 'dark');
-      applyTheme(currentTheme);
-      let view = isValidView(savedView) ? savedView : 'list';
-
-      // Буфер последних 5 действий (§4) — общий для экрана обратной связи
-      // и оболочки; оболочка пишет переходы, сам экран — свои действия.
-      const actionBuffer = createActionBuffer(5);
-
-      // Кнопка установки PWA (card t_5fcec58f): Chromium/Android генерирует
-      // beforeinstallprompt, который оболочка перехватывает, а экран настроек
-      // вызывает prompt() по кнопке. iOS событие не отдаёт — там подсказка
-      // Share → Add to Home Screen (см. settings/index.js).
-      let deferredInstallPrompt = null;
-      if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
-        window.addEventListener('beforeinstallprompt', (event) => {
-          if (event && typeof event.preventDefault === 'function') {
-            event.preventDefault();
-          }
-          deferredInstallPrompt = event;
-        });
-        window.addEventListener('appinstalled', () => {
-          deferredInstallPrompt = null;
-        });
-      }
-
-      const body = el('div', { className: 'shell-body' });
-      const screens = {
-        backlog: createBacklogScreen({
-          client,
-          data: dataLayer,
-          container: body,
-          outbox,
-          view: isValidView(savedView) ? savedView : 'list',
-        }),
-        // После создания задачи показываем список: он и есть ответ на «что
-        // получилось» (и обновление тянет свежие данные).
-        create: createCreateScreen({ client, container: body, outbox, onCreated: () => show('backlog') }),
-        voice: createVoiceScreen({ client, container: body, onApproved: () => show('backlog') }),
-        calendar: createCalendarScreen({ client, data: dataLayer, container: body }),
-        settings: createSettingsScreen({
-          client,
-          data: dataLayer,
-          container: body,
-          onFeedback: () => show('feedback-list'),
-          standalone: isStandalone,
-          getDeferredPrompt: () => deferredInstallPrompt,
-          onLogout: async () => {
-            clearDeviceToken();
-            // 0.6.1-4: выход — заявка на вход тоже не нужна.
-            clearPendingLogin();
-            try {
-              void offlineStore?.clear?.();
-            } catch {
-              // Очистка кэша — best effort.
-            }
-            if (typeof window !== 'undefined' && typeof window.location?.reload === 'function') {
-              window.location.reload();
-            }
-          },
-        }),
-        feedback: createFeedbackScreen({
-          client,
-          mountNode: body,
-          getCurrentScreen: () => screenIdFromView(view),
-          currentRoute: () => `#${screenIdFromView(view)}`,
-          getTheme: () => currentTheme,
-          getViewport: () => ({
-            w: globalThis.innerWidth ?? 0,
-            h: globalThis.innerHeight ?? 0,
-            dpr: globalThis.devicePixelRatio ?? 1,
-          }),
-          recentActions: actionBuffer,
-          onBack: () => show('feedback-list'),
-          onShowList: () => show('feedback-list'),
-        }),
-        'feedback-list': createFeedbackListScreen({
-          client,
-          mountNode: body,
-          onBack: () => show('backlog'),
-          onNew: () => show('feedback'),
-        }),
-      };
-
-      // Листь — по одному на сессию: onClose и переходы в экраны закрывают его.
-      let sheet = null;
-      function closeSheet() {
-        if (sheet) {
-          sheet.close();
-          sheet = null;
-        }
-      }
-
-      function openMenuSheet() {
-        closeSheet();
-        const created = createMenuSheet({
-          theme: currentTheme,
-          onTheme: (mode) => {
-            currentTheme = mode;
-            applyTheme(mode);
-          },
-          onProfile: () => {
-            closeSheet();
-            show('settings');
-          },
-          onEmail: () => {
-            closeSheet();
-            show('calendar');
-          },
-          onFeedback: () => {
-            closeSheet();
-            show('feedback-list');
-          },
-          onClose: () => {
-            sheet = null;
-          },
-        });
-        sheet = created;
-        document.body.append(created.root);
-      }
-
-      // R6: жесты кнопки «+» (тап / удержание 🎙 + пульс / свайп вверх 🔒).
-      // Сперва пробный док, затем жесты — док нужна ссылка на жесты, а
-      // жесты — ссылка на док (переключение режима «Отмена»).
-      let gesture = null;
-      const dock = createDock({
-        view,
-        onMenu: () => openMenuSheet(),
-        onSelectView: (id) => {
-          view = id;
-          savePref(VIEW_KEY, id);
-          dock.refresh(id);
-          screens.backlog.setView?.(id);
-        },
-        // Кнопка «+» открывается жестом (onText → show('create')), а НЕ через
-        // dock-onAdd: нативный click по кнопке после записи/отмены открывать
-        // экран не должен (регресс 0.4.3).
-        onCancel: () => gesture?.cancel(),
-      });
-
-      const addButton = dock.root.querySelector('[data-role="add"]');
-      if (addButton) {
-        gesture = attachAddGesture(addButton, {
-          onText: () => show('create'),
-          onVoiceRecorded: (result) => screens.voice.feedRecording(result),
-          onUnsupported: () => show('voice'),
-          onStateChange: (state) => dock.setRecording(state !== 'idle'),
-        });
-      }
-
-      // ── Оффлайн-бейдж и FIFO-синхронизация (ТЗ §5.4–5.5) ───────────────
-      const syncBadge = createSyncBadge();
-      syncRunner = createSyncRunner({
-        store: offlineStore,
-        api: client,
-        isOnline: () => (typeof navigator === 'undefined' || navigator.onLine !== false),
-        onBadge: (state) => syncBadge.set(state),
-        onConflict: async (conflict) => {
-          const choice = await conflictAction({
-            title: 'Задача изменилась на сервере',
-            text: `Локальное изменение не применено — сервер уже отдал «${conflict.title}». Как поступить?`,
-            serverUpdatedAt: conflict.serverUpdatedAt,
-          });
-          return choice; // 'keep-mine' | 'accept-server' | 'cancel'
-        },
-        onTaskSynced: async () => {
-          // Свежая копия из кэша — перечитать список, показывая новые данные.
-          try {
-            await screens.backlog?.reload();
-          } catch {
-            // перезагрузка списка — best effort
-          }
-        },
-      });
-      syncRunner.start({ poll: true });
-      void syncRunner.process();
-
-      // «Нужна сеть»: экраны, требующие сети, показывают заглушку, а не экран
-      // (ТЗ §5.4). При возврате сети — вернуться к нему.
-      let currentScreenId = null;
-      const onlineListener = () => {
-        if (currentScreenId && NETWORK_GUARD_SCREENS.has(currentScreenId)) {
-          show(currentScreenId).catch(() => {});
-        }
-      };
-      if (typeof globalThis.addEventListener === 'function') {
-        globalThis.addEventListener('online', onlineListener);
-      }
-
-      const shell = el('div', { className: 'shell', children: [syncBadge.root, body, dock.root] });
-      mount(app, shell);
-
-      // Standalone (PWA, §4.3): системный «Назад»/popstate — в «Список задач».
-      // В Telegram — существующее поведение, не перехватываем.
-      if (state.mode === 'standalone' && typeof window !== 'undefined' && typeof window.history?.pushState === 'function') {
-        window.history.pushState({ plannir: 'standalone' }, '', window.location?.href ?? '/');
-        window.addEventListener('popstate', () => {
-          show('backlog').catch(() => {});
-        });
-      }
-
-      async function show(id) {
-        currentScreenId = id;
-        actionBuffer.push(`nav:${id}`);
-        const active = screens[id] ?? screens.backlog;
-        if (NETWORK_GUARD_SCREENS.has(id) && typeof navigator !== 'undefined' && navigator.onLine === false) {
-          // Экраны, требующие сети (голос, вложения, обратная связь, календарь,
-          // профиль): «Нужна сеть» вместо экрана (ТЗ §5.4).
-          const guard = networkGuard({ onRetry: () => show(id) });
-          body.replaceChildren(guard.root);
-          return;
-        }
-        await active.mount();
-      }
-
-      globalThis.plannir = {
-        diag,
+      const shell = createAppShell({
         client,
-        screens,
-        show,
-        get screen() { return screens.backlog; },
-        get view() { return view; },
-      };
-      await show('backlog');
+        dataLayer,
+        offlineStore,
+        outbox,
+        isStandalone,
+        mode: state.mode,
+        refs,
+      });
+      if (shell) {
+        globalThis.plannir = {
+          diag,
+          client,
+          screens: shell.screens,
+          show: shell.show,
+          get screen() { return shell.screen; },
+          get view() { return shell.view; },
+        };
+        await shell.show('backlog');
+      }
     }
   } catch (error) {
     // При 401 клиент уже позвал `onUnauthorized` (перезагрузку Mini App),
