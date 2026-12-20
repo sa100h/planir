@@ -12,15 +12,17 @@
 // (названия провайдеров, папок, время синхронизации) и текст отказа попадают в
 // разметку только через `textContent` — требование по XSS из ТЗ, как в остальных
 // экранах (components/dom.js). Секреты (пароли) в текст не пишем.
+//
+// 0.6.6-4: построители секций (форма подключения и список) вынесены в
+// `sections.js` — здесь только контроллер: состояние, действия и `render()`.
 
-import { el, formatFull, mount } from '../../components/dom.js';
-import { emptyBlock, errorBlock, loadingBlock } from '../../components/states.js';
+import { el, mount } from '../../components/dom.js';
 import { confirmAction } from '../../components/confirm.js';
 import { createDataLayer } from '../../offline/data.js';
+import { renderCalendarList, renderConnectionForm, CONNECTION_HINT } from './sections.js';
 
-/** Текстовая подсказка над формой подключения. */
-const CONNECTION_HINT =
-  'Для iCloud адрес https://caldav.icloud.com, логин — Apple ID, пароль — пароль приложения.';
+// Переносим подсказку формы из sections.js, чтобы внешний импорт не менялся.
+export { CONNECTION_HINT };
 
 /**
  * Разобрать отказ подключения в текст рядом с формой (экспорт — для испытания).
@@ -57,8 +59,8 @@ export function createCalendarScreen({ client, container, data = null }) {
     connectError: null,
     // Множество id, по которым сейчас идёт запрос синхронизации/отключения
     // (P7-T4c-3). Показывает флаг занятости и блокирует повторный вызов по тому
-    // же подключению пока идёт запрос. Скаляр busyId выше (ниже удалён) не держал
-    // охрану при перекрытых запросах по разным подключениям — находка ревью.
+    // же подключению пока идёт запрос. Скалярный busyId не держал охрану при
+    // перекрытых запросах по разным подключениям — находка ревью.
     busyIds: new Set(),
     // Текст отказа sync/delete: показывает пользователю текст отказа, пока
     // идёт запрос (находка ревью — отказывал sync/delete молча, строка
@@ -132,57 +134,10 @@ export function createCalendarScreen({ client, container, data = null }) {
     }
   }
 
-  /** Кнопка «Синхронизировать» для подключения (P7-T4c-3). */
-  function syncButton(id) {
-    const busy = state.busyIds.has(id);
-    return el('button', {
-      className: 'button',
-      text: busy ? 'Синхронизируем…' : 'Синхронизировать',
-      attrs: { type: 'button', 'data-role': 'sync', disabled: busy ? 'disabled' : null },
-      on: { click: () => syncCalendar(id) },
-    });
-  }
-
-  /** Кнопка «Отключить» для подключения (P7-T4c-3): действует только после confirmAction. */
-  function deleteButton(id) {
-    const busy = state.busyIds.has(id);
-    return el('button', {
-      // Строка «Отключить» опасна для пользователя — помечаем button-danger как
-      // у подтверждающей кнопки диалога (находка 8 ревью).
-      className: 'button button-danger',
-      text: busy ? 'Отключаем…' : 'Отключить',
-      attrs: { type: 'button', 'data-role': 'delete', disabled: busy ? 'disabled' : null },
-      on: { click: () => deleteCalendar(id) },
-    });
-  }
-
-  /** Строка подключения: провайдер, папка, активность, последние синхронизации. */
-  function renderCalendarRow(calendar) {
-    const statusText = calendar.active === false ? ' · отключён' : '';
-    const lastSyncText = calendar.lastSyncAt
-      ? ` · синхронизировался: ${formatFull(calendar.lastSyncAt)}`
-      : ' · ещё не синхронизировался';
-    return el('li', {
-      className: 'calendar-item',
-      children: [
-        el('span', {
-          className: 'calendar-info',
-          text: `${calendar.provider ?? ''}${
-            calendar.folder ? ` · ${calendar.folder}` : ''
-          }${statusText}${lastSyncText}`,
-        }),
-        el('div', {
-          className: 'calendar-actions',
-          children: [syncButton(calendar.id), deleteButton(calendar.id)],
-        }),
-      ],
-    });
-  }
-
   /** Синхронизировать подключение (P7-T4c-3): запустить задачу на сервере, потом перезагрузить. */
   async function syncCalendar(id) {
     // Гвард (находка ревью 2/3): по занятому подключению повтор не идёт — как
-    // программно, так и через disabled-кнопку. Скаляр busyId не держал охрану
+    // программно, так и через disabled-кнопку. Скалярный busyId не держал охрану
     // при перекрытых запросах по разным подключениям.
     if (state.busyIds.has(id)) {
       return;
@@ -255,181 +210,6 @@ export function createCalendarScreen({ client, container, data = null }) {
     await load();
   }
 
-  /** Расписать список подключений — строкой на каждое подключение. */
-  function renderList() {
-    const statusLines = syncStatusBlock();
-    const actionErrorEl = actionErrorBlock();
-    const top =
-      (statusLines ? el('div', { className: 'calendar-status', children: [statusLines] }) : null) ||
-      actionErrorEl;
-
-    if (state.loading && state.calendars.length === 0) {
-      return top
-        ? el('div', { children: [top, loadingBlock('Загружаем календари…')] })
-        : loadingBlock('Загружаем календари…');
-    }
-
-    // Ошибка показывается всегда, когда она есть (находка 5 ревью t_f39c53e5):
-    // при неудачном reload() поверх непустого списка список остаётся, а ошибка —
-    // добавляется. На пустом списке рисуется только блок ошибки — он заменяет
-    // «Календари не подключены» и не прячет то, чего ещё нет.
-    if (state.error) {
-      const list = state.calendars.length
-        ? el('ul', {
-            className: 'calendar-list',
-            children: state.calendars.map((calendar) => renderCalendarRow(calendar)),
-          })
-        : null;
-      const errorBlockEl = errorBlock(state.error, { onRetry: () => load(), title: 'Не удалось показать календари' });
-      // top («Синхронизация запущена») идёт перед ошибкой — находка 5 ревью
-      // t_f39c53e5: ошибка повторной загрузки оставляет уже показанный список.
-      const errorsChildren = [top ?? null, errorBlockEl, list].filter(Boolean);
-      return errorsChildren.length === 1
-        ? errorsChildren[0]
-        : el('div', { className: 'calendar-list-with-error', children: errorsChildren });
-    }
-
-    const bottom = top
-      ? el('div', { children: [top] })
-      : null;
-
-    if (state.calendars.length === 0) {
-      return state.error && !top
-        ? errorBlock(state.error, { onRetry: () => load(), title: 'Не удалось показать календари' })
-        : el('div', { children: [top ?? null, emptyBlock({ title: 'Календари не подключены', hint: 'Подключение появится здесь, когда вы добавите календарь.' })] });
-    }
-
-    return bottom || state.error
-      ? el('div', { className: 'calendar-list-with-error', children: [bottom ?? null, el('ul', { className: 'calendar-list', children: state.calendars.map((calendar) => renderCalendarRow(calendar)) })] })
-      : el('ul', { className: 'calendar-list', children: state.calendars.map((calendar) => renderCalendarRow(calendar)) });
-  }
-
-  /** Блок над списком: текст «Синхронизация запущена» после успешного запуска задачи (P7-T4c-3). */
-  function syncStatusBlock() {
-    if (state.syncedId === null) {
-      return null;
-    }
-    return el('p', {
-      className: 'state state-success',
-      text: 'Синхронизация запущена',
-      attrs: { role: 'status' },
-    });
-  }
-
-  /** Блок над списком: текст отказа sync/delete (находка ревью 1). */
-  function actionErrorBlock() {
-    if (!state.actionError) {
-      return null;
-    }
-    return el('p', {
-      className: 'state state-error',
-      text: state.actionError,
-      attrs: { role: 'alert' },
-    });
-  }
-
-  /** Форма подключения CalDAV. */
-  function connectionForm() {
-    const addressField = el('label', {
-      className: 'field',
-      children: [
-        el('span', { text: 'Адрес сервера' }),
-        el('input', {
-          attrs: {
-            type: 'url',
-            placeholder: 'https://caldav.icloud.com',
-            value: state.baseUrl,
-            autocomplete: 'off',
-            'data-role': 'address',
-          },
-          on: { input: (event) => { state.baseUrl = event.target.value; } },
-        }),
-      ],
-    });
-
-    const loginField = el('label', {
-      className: 'field',
-      children: [
-        el('span', { text: 'Логин' }),
-        el('input', {
-          attrs: {
-            type: 'text',
-            placeholder: 'Apple ID',
-            value: state.username,
-            autocomplete: 'off',
-            'data-role': 'username',
-          },
-          on: { input: (event) => { state.username = event.target.value; } },
-        }),
-      ],
-    });
-
-    const passwordField = el('label', {
-      className: 'field',
-      children: [
-        el('span', { text: 'Пароль' }),
-        el('input', {
-          attrs: {
-            type: 'password',
-            placeholder: 'пароль приложения',
-            value: state.secret,
-            autocomplete: 'current-password',
-            'data-role': 'secret',
-          },
-          on: { input: (event) => { state.secret = event.target.value; } },
-        }),
-      ],
-    });
-
-    const button = el('button', {
-      className: 'button',
-      text: state.connecting ? 'Подключаем…' : 'Подключить',
-      attrs: { type: 'button', 'data-role': 'connect', disabled: state.connecting ? 'disabled' : null },
-      on: { click: () => connect() },
-    });
-
-    const children = [
-      el('p', { className: 'state-hint', text: CONNECTION_HINT }),
-      addressField,
-      loginField,
-      passwordField,
-      button,
-    ];
-
-    if (state.connectError) {
-      children.push(
-        el('p', {
-          className: 'state state-error',
-          text: connectMessage(state.connectError),
-          attrs: { role: 'alert' },
-        }),
-      );
-      // Для 401 — общая подсказка «откройте Mini App заново» (находка 4 ревью
-      // t_f39c53e5): errorBlock добавляет её сам, но здесь мы рисуем текст вручную,
-      // поэтому отдельной строкой, только когда сессия устарела.
-      if (state.connectError.needsReauth) {
-        children.push(
-          el('p', {
-            className: 'state-hint',
-            text: 'Откройте Mini App заново — вход устарел.',
-          }),
-        );
-      }
-    }
-
-    return el('form', {
-      className: 'connection-form',
-      attrs: { noValidate: true },
-      on: {
-        submit: (event) => {
-          event.preventDefault();
-          connect();
-        },
-      },
-      children,
-    });
-  }
-
   function render() {
     mount(
       container,
@@ -437,8 +217,13 @@ export function createCalendarScreen({ client, container, data = null }) {
         className: 'screen',
         children: [
           el('h2', { text: 'Календарь' }),
-          renderList(),
-          connectionForm(),
+          renderCalendarList({ state, onRetry: () => load(), onSync: (id) => syncCalendar(id), onDelete: (id) => deleteCalendar(id) }),
+          renderConnectionForm({
+            state,
+            onConnect: () => connect(),
+            onChange: (field, value) => { state[field] = value; },
+            connectMessage,
+          }),
         ],
       }),
     );
