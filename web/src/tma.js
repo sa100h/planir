@@ -233,12 +233,57 @@ export function theme() {
 // Регистрация — в точке входа (tma.js). В dev-сборке не регистрируем, чтобы
 // не ломать HMR; ошибки регистрации — только console.warn (приложение не
 // падает). При доступном обновлении показываем баннер «Доступно обновление —
-// перезагрузить»; клик по кнопке вызывает SKIP_WAITING, новый SW активируется,
-// загоняет `controllerchange`, и страница перезагружается.
+// перезагрузить»; клик по кнопке шлёт SKIP_WAITING ожидающему SW. iOS WKWebView
+// не гарантирует, что `controllerchange` придёт (а иногда `controller` на
+// странице и вовсе отсутствует), поэтому после клика запускается и
+// фолбэк-таймер перезагрузки: перезагрузка идёт один раз и независимо от того,
+// пришёл ли controllerchange.
 
 const UPDATE_BANNER_TEXT = 'Доступно обновление — перезагрузить';
 
-function showUpdateBanner() {
+const RELOAD_FALLBACK_MS = 800;
+let reloadPending = false;
+
+/** Перезагрузить страницу один раз (и только один раз за сеанс). */
+function reloadOnce() {
+  if (reloadPending) return;
+  reloadPending = true;
+  try {
+    if (typeof window !== 'undefined' && typeof window.location?.reload === 'function') {
+      window.location.reload();
+    }
+  } catch {
+    // Перезагрузка недоступна — не падаем.
+  }
+}
+
+/**
+ * Стартовая перезагрузка после нажатия «Перезагрузить»: SKIP_WAITING ожидающему
+ * (или устанавливающемуся) воркеру, плюс фолбэк-таймер. Клик не ждёт
+ * controllerchange — на iOS он может не прийти, и пользователь увидел бы
+ * «мёртвую» кнопку.
+ */
+function triggerUpdateReload() {
+  setTimeout(reloadOnce, RELOAD_FALLBACK_MS);
+  try {
+    navigator.serviceWorker?.getRegistration?.()?.then?.((registration) => {
+      const worker = registration?.waiting ?? registration?.installing;
+      if (worker && typeof worker.postMessage === 'function') {
+        worker.postMessage({ type: 'SKIP_WAITING' });
+        return;
+      }
+      // Нет ожидающего воркера (или getRegistration отказал) — перезагружаемся
+      // напрямую: кнопка «Перезагрузить» должна перезагружать и без обновления.
+      reloadOnce();
+    })?.catch?.(() => {
+      reloadOnce();
+    });
+  } catch {
+    reloadOnce();
+  }
+}
+
+export function showUpdateBanner() {
   if (typeof document === 'undefined') return;
   if (document.querySelector?.('.pwa-update')) return;
   const btn = document.createElement('button');
@@ -254,11 +299,9 @@ function showUpdateBanner() {
   text.textContent = UPDATE_BANNER_TEXT;
   banner.append(text, btn);
   btn.addEventListener('click', () => {
-    // getRegistration() возвращает Promise — ждём его, иначе postMessage
-    // умирает на Promise-обёртке и пользовательский поток обновления мёртв.
-    navigator.serviceWorker?.getRegistration?.()?.then?.((r) => {
-      r?.waiting?.postMessage?.({ type: 'SKIP_WAITING' });
-    })?.catch?.(() => {});
+    if (btn.disabled) return;
+    btn.disabled = true;
+    triggerUpdateReload();
   });
   document.body.append(banner);
 }
@@ -280,8 +323,10 @@ export function registerServiceWorker() {
           const worker = registration.installing;
           if (!worker) return;
           worker.addEventListener('statechange', () => {
-            if (worker.state === 'installed' && navigator.serviceWorker.controller) {
+            if (worker.state === 'installed' && (navigator.serviceWorker.controller || registration.waiting)) {
               // Новый SW установлен, старый ещё держит страницу — предложить обновление.
+              // На iOS WKWebView `controller` может отсутствовать даже при установленном
+              // воркере, поэтому проверяем и `registration.waiting`.
               showUpdateBanner();
             }
           });
@@ -298,9 +343,12 @@ export function registerServiceWorker() {
     }
   }
   // Новый SW активировался → перезагрузить страницу, чтобы подхватить его.
-  // Только если страница уже контролируется (это обновление между релизами):
-  // первая загрузка страницы не должна перезагружать документ сразу после
-  // установки SW — это дало бы лишний fetch и подёргивание содержимого.
+  // Подписываемся только если страница уже контролируется (это обновление между
+  // релизами): первая загрузка страницы не должна перезагружать документ сразу
+  // после установки SW — это дало бы лишний fetch и подёргивание содержимого.
+  // Перезагрузка идёт через reloadOnce() (один раз за сеанс). На iOS кнопка
+  // баннера перезагружает страницу через фолбэк-таймер, поэтому отсутствие
+  // controllerchange здесь не ломает поток обновления.
   if (
     typeof window !== 'undefined' &&
     typeof navigator !== 'undefined' &&
@@ -308,7 +356,7 @@ export function registerServiceWorker() {
     navigator.serviceWorker.controller
   ) {
     window.addEventListener('controllerchange', () => {
-      if (typeof window.location?.reload === 'function') window.location.reload();
+      reloadOnce();
     });
   }
   return null;
