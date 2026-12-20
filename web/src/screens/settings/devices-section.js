@@ -119,3 +119,26 @@ export function renderDevicesSection({ state, standalone, message, onLogout, onR
     ],
   });
 }
+
+/**
+ * Загрузить список устройств (только standalone — вне PWA список пуст).
+ * Вынесено из контроллера: состояние и рендер — через аргументы.
+ */
+export async function loadDevicesList({ state, client, standalone, render }) {
+  if (!standalone) {
+    state.devices = [];
+    return;
+  }
+  state.devicesLoading = true;
+  state.devicesError = null;
+  render();
+  try {
+    const data = await client.listDevices();
+    state.devices = Array.isArray(data?.devices) ? data.devices : [];
+  } catch (error) {
+    state.devicesError = error;
+    state.devices = [];
+  } finally {
+    state.devicesLoading = false;
+  }
+}

@@ -32,8 +32,19 @@ import {
   parseReminderOffset,
   renderInstallSection,
   renderRemindersSection,
+  renderNotice,
+  renderFeedbackSection,
+  renderPrivacySection,
+  renderDangerSection,
+  installPrompt,
+  errorText,
+  saveReminders,
 } from './profile-section.js';
-import { renderDevicesSection, formatDeviceTime } from './devices-section.js';
+import {
+  renderDevicesSection,
+  formatDeviceTime,
+  loadDevicesList,
+} from './devices-section.js';
 
 export {
   OFFSET_MIN,
@@ -45,9 +56,6 @@ export {
   parseReminderOffset,
   formatDeviceTime,
 };
-
-/** Ссылка на политику: публичный URL статики, а не текст внутри экрана. */
-const PRIVACY_URL = './privacy.html';
 
 /**
  * Создать экран настроек.
@@ -91,10 +99,6 @@ export function createSettingsScreen({
     installOpen: false,
   };
 
-  function message(error) {
-    return error?.userMessage ?? error?.message ?? 'Неизвестная ошибка.';
-  }
-
   function isIOS() {
     return isIOSUserAgent(typeof navigator === 'undefined' ? '' : navigator.userAgent);
   }
@@ -124,30 +128,8 @@ export function createSettingsScreen({
     }
   }
 
-  async function save() {
-    if (state.saving) {
-      return;
-    }
-    const parsed = parseReminderOffset(state.offset);
-    if (!parsed.ok) {
-      // Значения на месте: правим то, что введено, ничего не сбрасывая.
-      state.notice = { kind: 'error', text: parsed.message };
-      render();
-      return;
-    }
-    state.saving = true;
-    state.notice = null;
-    render();
-    try {
-      await client.updateMe({ reminderOffsetMin: parsed.value, notifyEnabled: state.notify });
-      state.notice = { kind: 'ok', text: 'Настройки сохранены.' };
-    } catch (error) {
-      // 422 и прочие отказы показываем текстом; введённое не трогаем.
-      state.notice = { kind: 'error', text: message(error) };
-    } finally {
-      state.saving = false;
-      render();
-    }
+  function save() {
+    return saveReminders({ state, client, render });
   }
 
   async function removeAll() {
@@ -169,30 +151,15 @@ export function createSettingsScreen({
       await client.deleteMe();
       state.deleted = true;
     } catch (error) {
-      state.notice = { kind: 'error', text: message(error) };
+      state.notice = { kind: 'error', text: errorText(error) };
     } finally {
       state.deleting = false;
       render();
     }
   }
 
-  async function loadDevices() {
-    if (!standalone) {
-      state.devices = [];
-      return;
-    }
-    state.devicesLoading = true;
-    state.devicesError = null;
-    render();
-    try {
-      const data = await client.listDevices();
-      state.devices = Array.isArray(data?.devices) ? data.devices : [];
-    } catch (error) {
-      state.devicesError = error;
-      state.devices = [];
-    } finally {
-      state.devicesLoading = false;
-    }
+  function loadDevices() {
+    return loadDevicesList({ state, client, standalone, render });
   }
 
   async function logoutCurrent() {
@@ -229,100 +196,14 @@ export function createSettingsScreen({
       await client.deleteDevice(id);
       state.devicesNotice = { kind: 'ok', text: 'Устройство отозвано.' };
     } catch (error) {
-      state.devicesNotice = { kind: 'error', text: message(error) };
+      state.devicesNotice = { kind: 'error', text: errorText(error) };
     }
     await loadDevices();
     render();
   }
 
-  async function handleInstall() {
-    const ios = isIOS();
-    const deferred = getDeferredPrompt?.() ?? null;
-    if (deferred && typeof deferred.prompt === 'function') {
-      // Chromium/Android: нативный диалог установки.
-      try {
-        deferred.prompt();
-        await deferred.userChoice?.catch?.(() => {});
-      } catch {
-        // best effort — ниже покажем инструкцию
-      }
-    } else if (typeof navigator !== 'undefined' && typeof navigator.share === 'function') {
-      // iOS / Safari: share sheet best effort, затем инструкция (не блокируем).
-      try {
-        await navigator.share({
-          title: 'Планир',
-          text: 'Установите «Планир» на экран «Домой»',
-          url: typeof window !== 'undefined' ? window.location.href : undefined,
-        });
-      } catch {
-        // best effort — показываем инструкцию независимо
-      }
-    }
-    state.installOpen = true;
-    render();
-  }
-
-  function noticeBlock() {
-    if (!state.notice) {
-      return null;
-    }
-    const failed = state.notice.kind === 'error';
-    return el('p', {
-      className: failed ? 'state state-error' : 'state state-loading',
-      text: state.notice.text,
-      attrs: { role: failed ? 'alert' : 'status' },
-    });
-  }
-
-  function feedbackSection() {
-    return el('section', {
-      className: 'section',
-      children: [
-        el('h3', { text: 'Обратная связь' }),
-        el('p', {
-          className: 'state-hint',
-          text: 'Сообщить о проблеме или предложить идею — это займёт минуту.',
-        }),
-        el('button', {
-          className: 'button',
-          text: 'Написать мне',
-          attrs: { type: 'button', 'data-role': 'feedback' },
-          on: { click: () => onFeedback?.() },
-        }),
-      ],
-    });
-  }
-
-  function privacySection() {
-    return el('section', {
-      className: 'section',
-      children: [
-        el('h3', { text: 'Политика' }),
-        el('a', {
-          text: 'Политика конфиденциальности',
-          attrs: { href: PRIVACY_URL, rel: 'noopener noreferrer', target: '_blank' },
-        }),
-      ],
-    });
-  }
-
-  function dangerSection() {
-    return el('section', {
-      className: 'section',
-      children: [
-        el('h3', { text: 'Удаление данных' }),
-        el('p', {
-          className: 'state-hint',
-          text: 'Удаляются профиль, задачи и подключённые календари. Действие необратимо.',
-        }),
-        el('button', {
-          className: 'button button-danger',
-          text: state.deleting ? 'Удаляем…' : 'Удалить все данные',
-          attrs: { type: 'button', 'data-role': 'delete' },
-          on: { click: () => removeAll() },
-        }),
-      ],
-    });
+  function handleInstall() {
+    return installPrompt({ state, isIOS, getDeferredPrompt, render });
   }
 
   function render() {
@@ -362,7 +243,7 @@ export function createSettingsScreen({
             onNotifyChange: (checked) => { state.notify = checked; },
             onSave: () => save(),
           }),
-          noticeBlock(),
+          renderNotice({ state }),
           renderInstallSection({
             state,
             standalone,
@@ -376,9 +257,9 @@ export function createSettingsScreen({
             onLogout: () => logoutCurrent(),
             onRevoke: (id) => revokeDevice(id),
           }),
-          feedbackSection(),
-          privacySection(),
-          dangerSection(),
+          renderFeedbackSection({ onFeedback }),
+          renderPrivacySection(),
+          renderDangerSection({ state, onDelete: () => removeAll() }),
         ],
       }),
     );
