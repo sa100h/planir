@@ -18,12 +18,23 @@ use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use teloxide::types::{InlineKeyboardMarkup, WebhookInfo};
 
-use crate::bot::webhook::{ALLOWED_UPDATES, MAX_CONNECTIONS};
 use crate::config::Secret;
 use crate::error::AppError;
 
 /// Базовый адрес Bot API.
 pub const DEFAULT_API_BASE: &str = "https://api.telegram.org";
+
+/// Лимит одновременных соединений на webhook-е (ТЗ §7).
+pub const MAX_CONNECTIONS: u8 = 40;
+
+/// Типы апдейтов, которые нужны v1 (ТЗ §7): сообщения (текст, голос),
+/// правки сообщений, нажатия inline-кнопок, блокировка/разблокировка бота.
+pub const ALLOWED_UPDATES: [&str; 4] = [
+    "message",
+    "edited_message",
+    "callback_query",
+    "my_chat_member",
+];
 
 /// Ответ Bot API: `{"ok": true, "result": …}` либо `{"ok": false, "description": …}`.
 #[derive(Debug, Deserialize)]
