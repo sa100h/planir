@@ -1,3 +1,36 @@
+# Планир 0.7.1 — декомпозиция волны 0.6.6 + фикс выделения текста при long-press drag
+
+## v0.7.1 (2026-12-20)
+
+### Заявка #89f5439b (0.6.5) — закрытие
+- «Обратная связь» → список «Мои заявки»: фикс и регрессионный тест (7534389).
+
+### Волна 0.6.6
+- **0.6.6-1** — юнит-тесты `pending-login` и `gen-icons` (merge 0103ffb).
+- **0.6.6-2** — разрыв 3 циклов импортов Rust (callback_data→notify→callback_data, api/webhook, pull→config) (merge a31a7f2).
+- **0.6.6-3** — декомпозиция `src/bot/handlers/mod.rs` → `feedback.rs`/`pwa_login.rs`/`tasks/mod.rs` (merge 52610bf).
+- **0.6.6-4** — декомпозиция 5 крупных функций фронтенда ≤200 строк: createSettingsScreen 199, createCalendarScreen 197, bootstrapPage 154, createSyncRunner 175, createFeedbackScreen 179; + фикс ReferenceError «message» на экране настроек при standalone=true (merge d57fcc1).
+- **0.6.6-5** — декомпозиция 7 функций фронтенда >200 строк — НЕ включена в 0.7.1 (не в родителях релиз-карты); остаток P-05 — следующая волна.
+
+### Фикс выделения текста при long-press drag (заявка #b1a0aaf9)
+- `web/src/styles.css`: `user-select`/`-webkit-user-select`/`-webkit-touch-callout: none` на `.drag-overlay`/`.drag-zones`/`.drag-zone`/`.drag-zone-label`/`.drag-ghost` + `body.drag-active *`.
+- `web/src/components/drag-overlay.js`: `selectstart` preventDefault только во время жеста.
+- Локальный A/B APPROVE (computed auto→none, drag/PATCH/Escape идентичны base, 471/471, build, e2e 23/23); iOS-сверка — за reviewer-remote.
+
+### Секьюрити-волна (слита в origin/main до релиза)
+- serde/serde_core/serde_derive 1.0.229 → 1.0.230 (merge 2a332b4).
+- vite 8.3.4 → 8.4.4 (merge cae3b1a).
+- npm audit в CI (шаг web job) + обновлён `deploy/accepted-risk.md` (merge 82f010a).
+
+Релиз включает волны 0.6.5/0.6.6 и фиксы безопасности, все смержены в `main`.
+
+## Раскатка
+
+Образ публикуется по тегу `v0.7.1` в `ghcr.io/sa100h/planir` (`release.yml`); прод обновляется `podman auto-update`.
+Откат — тег `v0.7.0`.
+
+---
+
 # Планир 0.7.0 — safe-area + исправление шапки приложения за шторкой
 
 ## v0.7.0 (2026-12-20)
