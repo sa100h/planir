@@ -93,6 +93,9 @@ export function attachTaskDrag(item, task, { onAction, draggingClass = 'task-ite
     document.body?.classList?.add('drag-active');
     const stopScroll = (event) => { if (!event.cancelable) return; event.preventDefault(); };
     document.addEventListener?.('touchmove', stopScroll, { passive: false });
+    // 0.7.2: не дать WebKit начать выделение текста поверх overlay/ghost во время drag
+    const stopSelect = (event) => { if (!event.cancelable) return; event.preventDefault(); };
+    document.addEventListener?.('selectstart', stopSelect, { capture: true, passive: false });
 
     const overlay = buildOverlay();
     document.body?.append?.(overlay.root);
@@ -157,6 +160,7 @@ export function attachTaskDrag(item, task, { onAction, draggingClass = 'task-ite
       document.removeEventListener?.('pointercancel', onCancel, true);
       document.removeEventListener?.('keydown', onKey, true);
       document.removeEventListener?.('touchmove', stopScroll);
+      document.removeEventListener?.('selectstart', stopSelect, { capture: true });
       document.body?.classList?.remove('drag-active');
       if (item.style) item.style.touchAction = prevTouchAction || '';
       overlay.root.remove?.();
