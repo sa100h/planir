@@ -36,3 +36,10 @@
   закрытие через обновление базового образа `debian:trixie-slim`.
 - `npm audit` проверяет только npm-дерево Mini App (`web/`), не Rust-зависимости —
   для них гейт `cargo audit` (джоба `audit` в ci.yml) уже есть.
+
+## CI
+
+- main @ 971bffc (merge `--no-ff`, ветка `planner/t_c7ab137c-…` влита).
+- CI run `50598049092` — **completed / success** (9/9: privacy, fmt, clippy, test, audit, deny, web, build-release, stand). Джоба `web` включает новый шаг `npm audit (порог high)`.
+- Security run `50598049142` — **completed / success** (Секреты и ПДн, Скан образа и живость бинарника; load — skip по workflow_dispatch).
+- Ветка после мержа остаётся на origin как историческая ветка задачи; мерж в `main` сделан прямым пушем `HEAD:main`.
