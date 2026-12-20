@@ -12,6 +12,8 @@
 //! справочника `GET /categories`: выбранные значения уходят в `PATCH`.
 
 import { el } from './dom.js';
+import { cleanTags, createTagsField } from './task-edit-tags.js';
+import { createEditInputs, noTimeCheckboxWrapper } from './task-edit-inputs.js';
 import { renderIcon } from './icons.js';
 import { errorBlock } from './states.js';
 import { statusChoices } from './statuses.js';
@@ -42,19 +44,7 @@ export function toLocalTimeString(date) {
 }
 
 /** Очистить массив тегов: только строки, непустые, без дублей. */
-export function cleanTags(tags) {
-  if (!Array.isArray(tags)) return [];
-  const seen = new Set();
-  const out = [];
-  for (const tag of tags) {
-    if (typeof tag !== 'string') continue;
-    const name = tag.trim();
-    if (!name || seen.has(name)) continue;
-    seen.add(name);
-    out.push(name);
-  }
-  return out;
-}
+export { cleanTags } from './task-edit-tags.js';
 
 /** Собрать черновик из задачи (все поля, которые правит экран). */
 export function draftFromTask(task) {
@@ -197,65 +187,15 @@ export function createTaskEditSheet({
       : null;
   }
 
-  const titleInput = el('input', {
-    className: 'sheet-input',
-    attrs: { type: 'text', name: 'title', placeholder: 'Название', value: values.title || '' },
-    on: { input: (event) => setField('title', event.target.value) },
-  });
-
-  const descriptionInput = el('textarea', {
-    className: 'sheet-input sheet-textarea',
-    attrs: { name: 'description', rows: 3, placeholder: 'Описание' },
-    on: { input: (event) => setField('description', event.target.value) },
-  });
-  descriptionInput.value = values.description || '';
-
-  const dueInput = el('input', {
-    className: 'sheet-input',
-    attrs: { type: 'date', name: 'dueDate', value: values.dueDate || '' },
-    on: { input: (event) => setField('dueDate', event.target.value) },
-  });
-
-  const timeInput = el('input', {
-    className: 'sheet-input sheet-input-time',
-    attrs: { type: 'time', name: 'dueTime', value: values.dueTime || '' },
-    on: { input: (event) => setField('dueTime', event.target.value) },
-  });
-
-  const noTimeCheckbox = el('input', {
-    className: 'sheet-checkbox',
-    attrs: { type: 'checkbox', name: 'noTime' },
-    on: {
-      change: (event) => {
-        setField('noTime', event.target.checked);
-        if (event.target.checked) setField('dueTime', '');
-        if (timeInput.style) {
-          timeInput.style.display = event.target.checked ? 'none' : '';
-        }
-      },
-    },
-  });
-  noTimeCheckbox.checked = Boolean(values.noTime);
-
-  const startInput = el('input', {
-    className: 'sheet-input',
-    attrs: { type: 'date', name: 'startDate', value: values.startDate || '' },
-    on: { input: (event) => setField('startDate', event.target.value) },
-  });
-
-  // Приоритет — 4 кнопки P0..P3.
-  const priorityRow = el('div', {
-    className: 'sheet-segmented',
-    attrs: { role: 'group', 'aria-label': 'Приоритет' },
-    children: [0, 1, 2, 3].map((priority) =>
-      el('button', {
-        className: `sheet-segment${values.priority === priority ? ' selected' : ''}`,
-        text: `P${priority}`,
-        attrs: { type: 'button', 'aria-pressed': values.priority === priority ? 'true' : 'false' },
-        on: { click: () => setField('priority', priority) },
-      }),
-    ),
-  });
+  const {
+    titleInput,
+    descriptionInput,
+    dueInput,
+    timeInput,
+    noTimeCheckbox,
+    startInput,
+    priorityRow,
+  } = createEditInputs({ values, setField });
 
   // Статус: только разрешённые переходы (зеркало домена — как в statuses.js).
   const statusButtons = statusChoices(task.status).map((choice) =>
@@ -267,55 +207,7 @@ export function createTaskEditSheet({
     }),
   );
 
-  // Категории: справочник + теги задачи, которых нет в справочнике (чтобы их
-  // можно было снять). Названия — человекочитаемые, как в данных.
-  const tagNames = new Set(cleanTags(values.tags));
-  const categoryNames = new Set();
-  for (const category of Array.isArray(categories) ? categories : []) {
-    if (category && typeof category.name === 'string' && category.name.trim()) {
-      categoryNames.add(category.name.trim());
-    }
-  }
-  const extraTags = cleanTags(values.tags).filter((name) => !categoryNames.has(name));
-  const effectiveNames = [
-    ...[...categoryNames].sort((a, b) => a.localeCompare(b, 'ru')),
-    ...extraTags.sort((a, b) => a.localeCompare(b, 'ru')),
-  ];
-
-  const tagsField = el('div', {
-    className: 'sheet-field',
-    children: [
-      el('span', { className: 'sheet-field-label', text: 'Категория' }),
-      el('div', {
-        className: 'sheet-tags',
-        attrs: { role: 'group', 'aria-label': 'Категории' },
-        children:
-          effectiveNames.length === 0
-            ? [el('span', { className: 'sheet-tags-empty', text: 'В справочнике нет категорий' })]
-            : effectiveNames.map((name) => {
-                const checked = tagNames.has(name);
-                const checkbox = el('input', {
-                  className: 'sheet-tag-checkbox',
-                  attrs: { type: 'checkbox', name: 'tags', value: name },
-                  on: {
-                    change: () => {
-                      const next = new Set(cleanTags(values.tags));
-                      if (checkbox.checked) next.add(name);
-                      else next.delete(name);
-                      setField('tags', [...next]);
-                    },
-                  },
-                });
-                checkbox.checked = checked;
-                return el('label', {
-                  className: 'sheet-tag',
-                  children: [checkbox, el('span', { text: name })],
-                });
-              }),
-      }),
-      fieldError('tags'),
-    ],
-  });
+  const tagsField = createTagsField({ values, setField, categories, fieldError });
 
   const errorBlockEl = errorMessage
     ? errorBlock({ userMessage: errorMessage }, { title: 'Не удалось сохранить' })
@@ -432,13 +324,4 @@ export function createTaskEditSheet({
   });
 
   return screen;
-}
-
-// ===== Внутренние помощники =====
-
-function noTimeCheckboxWrapper(checkbox) {
-  return el('label', {
-    className: 'sheet-checkbox-row',
-    children: [checkbox, el('span', { className: 'sheet-checkbox-label', text: 'без времени' })],
-  });
 }
