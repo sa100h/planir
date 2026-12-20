@@ -8,9 +8,7 @@
 //! Без анимации физики — только простая легенда состояния (CSS .drag-overlay).
 //! DOM-свободный (кроме document/body): тесты стыкуют его через stub.
 
-import { el } from './dom.js';
-import { renderIcon } from './icons.js';
-import { MATRIX_QUADRANTS } from '../screens/backlog/logic.js';
+import { buildOverlay } from './drag-overlay-builder.js';
 
 export const LONG_PRESS_MS = 350;
 export const MOVE_CANCEL_PX = 12;
@@ -94,7 +92,7 @@ export function attachTaskDrag(item, task, { onAction, draggingClass = 'task-ite
     const stopScroll = (event) => { if (!event.cancelable) return; event.preventDefault(); };
     document.addEventListener?.('touchmove', stopScroll, { passive: false });
 
-    const overlay = buildOverlay();
+    const overlay = buildOverlay(task);
     document.body?.append?.(overlay.root);
     item.classList.add(draggingClass);
 
@@ -185,51 +183,6 @@ export function attachTaskDrag(item, task, { onAction, draggingClass = 'task-ite
       cancel() { cleanup(); gestureActive = false; drag = null; },
     };
   };
-
-  function buildOverlay() {
-    const root = el('div', {
-      className: 'drag-overlay',
-      attrs: { role: 'dialog', 'aria-modal': 'true', 'aria-label': 'Перемещение задачи' },
-    });
-
-    const grid = el('div', { className: 'drag-zones', attrs: { role: 'group', 'aria-label': 'Зоны приоритета' } });
-    const entries = [];
-    for (const quad of MATRIX_QUADRANTS) {
-      const zone = el('button', {
-        className: 'drag-zone drag-zone-p' + quad.id,
-        attrs: {
-          type: 'button',
-          'data-priority': String(quad.id),
-          'aria-label': `P${quad.id} — ${quad.title}`,
-        },
-      });
-      zone.append(renderIcon(quad.icon));
-      zone.append(el('span', { className: 'drag-zone-label', text: `P${quad.id} · ${quad.title}` }));
-      const entry = { node: zone, action: { type: 'priority', priority: Number(quad.id) } };
-      entries.push(entry);
-      grid.append(zone);
-    }
-
-    const deleteZone = el('button', {
-      className: 'drag-zone drag-zone-delete',
-      attrs: { type: 'button', 'data-delete': 'true', 'aria-label': 'Удалить задачу' },
-    });
-    deleteZone.append(renderIcon('trash'));
-    deleteZone.append(el('span', { className: 'drag-zone-label', text: 'Удалить' }));
-    entries.push({ node: deleteZone, action: { type: 'delete' } });
-
-    const ghost = el('div', {
-      className: 'drag-ghost',
-      attrs: { 'aria-hidden': 'true' },
-      text: task.title,
-    });
-
-    root.append(grid);
-    root.append(deleteZone);
-    root.append(ghost);
-
-    return { root, ghost, entries };
-  }
 
   item.addEventListener('pointerdown', onPointerDown);
   item.addEventListener('pointerup', onPointerUp);
