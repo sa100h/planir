@@ -79,6 +79,81 @@ export function isValidView(id) {
   return VIEW_IDS.includes(id);
 }
 
+
+/**
+ * Построить все экраны оболочки — вынесено из createAppShell (задача P-05).
+ *
+ * @param {object} args
+ * @param {object} args.client клиент API.
+ * @param {object} args.dataLayer read-through слой данных.
+ * @param {object} args.offlineStore офлайн-хранилище.
+ * @param {object} args.outbox очередь действий.
+ * @param {boolean} args.isStandalone standalone (PWA).
+ * @param {string} args.view сохранённый вид (уже валидирован).
+ * @param {object} args.actionBuffer буфер последних действий (общий для экранов).
+ * @param {HTMLElement} args.body контейнер body оболочки.
+ * @param {() => void} args.show переход по экрану (hoisted в createAppShell).
+ * @param {() => object|null} args.getDeferredPrompt задержанное beforeinstallprompt.
+ */
+function createScreens({ client, dataLayer, offlineStore, outbox, isStandalone, view, actionBuffer, body, show, getDeferredPrompt, getTheme, viewRef }) {
+  return {
+    backlog: createBacklogScreen({
+      client,
+      data: dataLayer,
+      container: body,
+      outbox,
+      view,
+    }),
+    // После создания задачи показываем список: он и есть ответ на «что
+    // получилось» (и обновление тянет свежие данные).
+    create: createCreateScreen({ client, container: body, outbox, onCreated: () => show('backlog') }),
+    voice: createVoiceScreen({ client, container: body, onApproved: () => show('backlog') }),
+    calendar: createCalendarScreen({ client, data: dataLayer, container: body }),
+    settings: createSettingsScreen({
+      client,
+      data: dataLayer,
+      container: body,
+      onFeedback: () => show('feedback-list'),
+      standalone: isStandalone,
+      getDeferredPrompt,
+      onLogout: async () => {
+        clearDeviceToken();
+        // 0.6.1-4: выход — заявка на вход тоже не нужна.
+        clearPendingLogin();
+        try {
+          void offlineStore?.clear?.();
+        } catch {
+          // Очистка кэша — best effort.
+        }
+        if (typeof window !== 'undefined' && typeof window.location?.reload === 'function') {
+          window.location.reload();
+        }
+      },
+    }),
+    feedback: createFeedbackScreen({
+      client,
+      mountNode: body,
+      getCurrentScreen: () => screenIdFromView(viewRef?.() ?? view),
+      currentRoute: () => `#${screenIdFromView(viewRef?.() ?? view)}`,
+      getTheme: () => getTheme?.(),
+      getViewport: () => ({
+        w: globalThis.innerWidth ?? 0,
+        h: globalThis.innerHeight ?? 0,
+        dpr: globalThis.devicePixelRatio ?? 1,
+      }),
+      recentActions: actionBuffer,
+      onBack: () => show('feedback-list'),
+      onShowList: () => show('feedback-list'),
+    }),
+    'feedback-list': createFeedbackListScreen({
+      client,
+      mountNode: body,
+      onBack: () => show('backlog'),
+      onNew: () => show('feedback'),
+    }),
+  };
+}
+
 /**
  * Построить и смонтировать оболочку: док, меню-лист, жесты, бейдж синхронизации.
  *
@@ -128,62 +203,20 @@ export function createAppShell({ client, dataLayer, offlineStore, outbox, isStan
   }
 
   const body = el('div', { className: 'shell-body' });
-  const screens = {
-    backlog: createBacklogScreen({
-      client,
-      data: dataLayer,
-      container: body,
-      outbox,
-      view: isValidView(savedView) ? savedView : 'list',
-    }),
-    // После создания задачи показываем список: он и есть ответ на «что
-    // получилось» (и обновление тянет свежие данные).
-    create: createCreateScreen({ client, container: body, outbox, onCreated: () => show('backlog') }),
-    voice: createVoiceScreen({ client, container: body, onApproved: () => show('backlog') }),
-    calendar: createCalendarScreen({ client, data: dataLayer, container: body }),
-    settings: createSettingsScreen({
-      client,
-      data: dataLayer,
-      container: body,
-      onFeedback: () => show('feedback-list'),
-      standalone: isStandalone,
-      getDeferredPrompt: () => deferredInstallPrompt,
-      onLogout: async () => {
-        clearDeviceToken();
-        // 0.6.1-4: выход — заявка на вход тоже не нужна.
-        clearPendingLogin();
-        try {
-          void offlineStore?.clear?.();
-        } catch {
-          // Очистка кэша — best effort.
-        }
-        if (typeof window !== 'undefined' && typeof window.location?.reload === 'function') {
-          window.location.reload();
-        }
-      },
-    }),
-    feedback: createFeedbackScreen({
-      client,
-      mountNode: body,
-      getCurrentScreen: () => screenIdFromView(view),
-      currentRoute: () => `#${screenIdFromView(view)}`,
-      getTheme: () => currentTheme,
-      getViewport: () => ({
-        w: globalThis.innerWidth ?? 0,
-        h: globalThis.innerHeight ?? 0,
-        dpr: globalThis.devicePixelRatio ?? 1,
-      }),
-      recentActions: actionBuffer,
-      onBack: () => show('feedback-list'),
-      onShowList: () => show('feedback-list'),
-    }),
-    'feedback-list': createFeedbackListScreen({
-      client,
-      mountNode: body,
-      onBack: () => show('backlog'),
-      onNew: () => show('feedback'),
-    }),
-  };
+  const screens = createScreens({
+    client,
+    dataLayer,
+    offlineStore,
+    outbox,
+    isStandalone,
+    view,
+    actionBuffer,
+    body,
+    show: (id) => show(id),
+    getDeferredPrompt: () => deferredInstallPrompt,
+    getTheme: () => currentTheme,
+    viewRef: () => view,
+  });
 
   // Листь — по одному на сессию: onClose и переходы в экраны закрывают его.
   let sheet = null;
