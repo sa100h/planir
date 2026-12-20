@@ -5,6 +5,9 @@
 
 import { el } from '../../components/dom.js';
 
+/** Ссылка на политику: публичный URL статики, а не текст внутри экрана. */
+export const PRIVACY_URL = './privacy.html';
+
 /** Границы сдвига напоминания: 0 минут … неделя (те же, что проверяет API). */
 export const OFFSET_MIN = 0;
 export const OFFSET_MAX = 10080;
@@ -133,4 +136,132 @@ export function renderRemindersSection({ state, onOffsetChange, onNotifyChange, 
       }),
     ],
   });
+}
+
+/** Баннер-уведомление (успех/ошибка) — ничего не знает о данных. */
+export function renderNotice({ state }) {
+  if (!state.notice) {
+    return null;
+  }
+  const failed = state.notice.kind === 'error';
+  return el('p', {
+    className: failed ? 'state state-error' : 'state state-loading',
+    text: state.notice.text,
+    attrs: { role: failed ? 'alert' : 'status' },
+  });
+}
+
+/** Секция «Обратная связь» — одна кнопка, переход на экран формы. */
+export function renderFeedbackSection({ onFeedback }) {
+  return el('section', {
+    className: 'section',
+    children: [
+      el('h3', { text: 'Обратная связь' }),
+      el('p', {
+        className: 'state-hint',
+        text: 'Сообщить о проблеме или предложить идею — это займёт минуту.',
+      }),
+      el('button', {
+        className: 'button',
+        text: 'Написать мне',
+        attrs: { type: 'button', 'data-role': 'feedback' },
+        on: { click: () => onFeedback?.() },
+      }),
+    ],
+  });
+}
+
+/** Секция «Политика» — ссылка на публичный документ. */
+export function renderPrivacySection() {
+  return el('section', {
+    className: 'section',
+    children: [
+      el('h3', { text: 'Политика' }),
+      el('a', {
+        text: 'Политика конфиденциальности',
+        attrs: { href: PRIVACY_URL, rel: 'noopener noreferrer', target: '_blank' },
+      }),
+    ],
+  });
+}
+
+/** Секция «Удаление данных» — одна кнопка, подтверждение остаётся в контроллере. */
+export function renderDangerSection({ state, onDelete }) {
+  return el('section', {
+    className: 'section',
+    children: [
+      el('h3', { text: 'Удаление данных' }),
+      el('p', {
+        className: 'state-hint',
+        text: 'Удаляются профиль, задачи и подключённые календари. Действие необратимо.',
+      }),
+      el('button', {
+        className: 'button button-danger',
+        text: state.deleting ? 'Удаляем…' : 'Удалить все данные',
+        attrs: { type: 'button', 'data-role': 'delete' },
+        on: { click: () => onDelete() },
+      }),
+    ],
+  });
+}
+
+/**
+ * Установка PWA: нативный диалог установки (Chromium) или share sheet best
+ * effort (iOS/Safari), затем показ инструкции. Вынесено из контроллера.
+ */
+export async function installPrompt({ state, isIOS, getDeferredPrompt, render }) {
+  const ios = isIOS();
+  const deferred = getDeferredPrompt?.() ?? null;
+  if (deferred && typeof deferred.prompt === 'function') {
+    try {
+      deferred.prompt();
+      await deferred.userChoice?.catch?.(() => {});
+    } catch {
+      // best effort — ниже покажем инструкцию
+    }
+  } else if (typeof navigator !== 'undefined' && typeof navigator.share === 'function') {
+    try {
+      await navigator.share({
+        title: 'Планир',
+        text: 'Установите «Планир» на экран «Домой»',
+        url: typeof window !== 'undefined' ? window.location.href : undefined,
+      });
+    } catch {
+      // best effort — показываем инструкцию независимо
+    }
+  }
+  state.installOpen = true;
+  render();
+}
+
+/** Текст ошибки для показа пользователю. */
+export function errorText(error) {
+  return error?.userMessage ?? error?.message ?? 'Неизвестная ошибка.';
+}
+
+/** Сохранить сдвиг напоминания и тумблер уведомлений. Вынесено из контроллера. */
+export async function saveReminders({ state, client, render }) {
+  if (state.saving) {
+    return;
+  }
+  const parsed = parseReminderOffset(state.offset);
+  if (!parsed.ok) {
+    // Значения на месте: правим то, что введено, ничего не сбрасывая.
+    state.notice = { kind: 'error', text: parsed.message };
+    render();
+    return;
+  }
+  state.saving = true;
+  state.notice = null;
+  render();
+  try {
+    await client.updateMe({ reminderOffsetMin: parsed.value, notifyEnabled: state.notify });
+    state.notice = { kind: 'ok', text: 'Настройки сохранены.' };
+  } catch (error) {
+    // 422 и прочие отказы показываем текстом; введённое не трогаем.
+    state.notice = { kind: 'error', text: errorText(error) };
+  } finally {
+    state.saving = false;
+    render();
+  }
 }
