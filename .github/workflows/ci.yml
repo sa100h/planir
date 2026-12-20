@@ -214,6 +214,12 @@ jobs:
       - name: Установить зависимости по lock-файлу
         working-directory: web
         run: npm ci --prefer-offline --no-fund --no-audit
+      # npm audit: гейт на высокие/критичные уязвимости npm-зависимостей Mini App
+      # (порог --audit-level=high). Запуск ПОСЛЕ npm ci — audit читает lock-файл
+      # и node_modules; lock-файл не трогает.
+      - name: npm audit (порог high)
+        working-directory: web
+        run: npm audit --audit-level=high
       # Прогон тестов на встроенном раннере Node (`node --test`): без новых
       # зависимостей (витест/jest запрещены §4 ТЗ), lock-файл не меняется.
       - name: Прогон тестов Mini App
