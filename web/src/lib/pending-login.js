@@ -24,7 +24,7 @@ export function defaultStorage() {
   }
 }
 
-function safeStorage(storage) {
+export function safeStorage(storage) {
   if (!storage) return null;
   try {
     if (
@@ -70,7 +70,7 @@ export function buildDeepLink({ requestId, botUsername, standalone = false } = {
  * @returns {{requestId: string, code: string, botUsername: string|null, deepLink: string|null,
  *   expiresAt: number|null, pollInterval: number|null}|null}
  */
-export function readPendingLogin(storage) {
+export function readPendingLogin(storage, now = Date.now()) {
   const s = safeStorage(storage);
   if (!s) return null;
   try {
@@ -80,6 +80,15 @@ export function readPendingLogin(storage) {
     if (!rec || typeof rec !== 'object') return null;
     if (!rec.request_id || !rec.code) return null;
     const expiresAt = Number(rec.expires_at);
+    // Истёкшая заявка — выбросить запись, чтобы resume не продолжил её.
+    if (rec.expires_at != null && Number.isFinite(expiresAt) && expiresAt <= now) {
+      try {
+        s.removeItem(PENDING_LOGIN_KEY);
+      } catch {
+        // private mode — запись могла остаться, но read всё равно отдаёт null.
+      }
+      return null;
+    }
     return {
       requestId: String(rec.request_id),
       code: String(rec.code),
