@@ -393,7 +393,7 @@ test('resume: сохранённая заявка продолжит опрос,
     code: '482913',
     botUsername: 'plannir_bot',
     deepLink: 'https://t.me/plannir_bot?start=pwa_rid-saved',
-    expiresAt: clock.now() + 600_000,
+    expiresAt: Date.now() + 600_000,
     pollInterval: 2,
   });
   const controller = createLoginController({
@@ -430,7 +430,7 @@ test('resume: approved подхватывается после «перезаг�
     code: '482913',
     botUsername: 'plannir_bot',
     deepLink: 'https://t.me/plannir_bot?start=pwa_rid-saved',
-    expiresAt: clock.now() + 600_000,
+    expiresAt: Date.now() + 600_000,
     pollInterval: 2,
   });
   const persisted = [];
@@ -469,7 +469,7 @@ test('resume: истёкшая заявка — очищается, start выз
     requestId: 'rid-stale',
     code: '111111',
     botUsername: 'plannir_bot',
-    expiresAt: clock.now() - 1, // истекла ещё до старта
+    expiresAt: Date.now() - 1, // истекла ещё до старта
     pollInterval: 2,
   });
   const controller = createLoginController({
@@ -501,7 +501,7 @@ test('resume: терминальный статус — очистить и на
     requestId: 'rid-saved',
     code: '482913',
     botUsername: 'plannir_bot',
-    expiresAt: clock.now() + 600_000,
+    expiresAt: Date.now() + 600_000,
     pollInterval: 2,
   });
   const controller = createLoginController({
@@ -527,25 +527,25 @@ test('resume: истечение по локальному таймеру — н
     startData: { code: '222222', request_id: 'rid-fresh' },
   });
   const storage = makeStorage();
-  const clock = makeClock();
+  // readPendingLogin смотрит на Date.now() — остальные часы тест может
+  // считать на настоящей шкале времени.
   const timers = makeFakeTimers();
   savePending(storage, {
     requestId: 'rid-saved',
     code: '482913',
     botUsername: 'plannir_bot',
-    expiresAt: clock.now() + 50, // истекает немедленно
+    expiresAt: Date.now() + 50, // истекает через 50 мс
     pollInterval: 2,
   });
   const controller = createLoginController({
     client,
-    now: clock.now,
     setTimeoutImpl: timers.setTimeoutImpl,
     clearTimeoutImpl: timers.clearTimeoutImpl,
     storage,
   });
   await controller.start();
   assert.equal(client.calls.start.length, 0);
-  clock.advance(100); // истекает
+  await new Promise((r) => setTimeout(r, 80)); // реальные 80 мс — заявка истекла
   timers.fire(timers.entries[0][0]);
   await drain();
   assert.equal(client.calls.start.length, 1, 'истёкшая (и resume=false) → новый start');
@@ -594,7 +594,7 @@ test('restart (forceFresh): очищает сохранённую заявку, 
     requestId: 'rid-saved',
     code: '482913',
     botUsername: 'plannir_bot',
-    expiresAt: clock.now() + 600_000,
+    expiresAt: Date.now() + 600_000,
     pollInterval: 2,
   });
   const controller = createLoginController({
