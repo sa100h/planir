@@ -14,7 +14,7 @@
 import { deflateSync, inflateSync } from 'node:zlib';
 import { readFileSync, writeFileSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const ROOT = join(fileURLToPath(import.meta.url), '..', '..');
 const ASSET = join(ROOT, 'assets', 'app-icon-cropped.png');
@@ -23,7 +23,7 @@ const BG_OPAQUE = [0x17, 0x18, 0x1d]; // #17181d — фон под прозра�
 
 // ── PNG-декодер (8-bit RGBA, non-interlaced) ────────────────────────────────
 
-function parsePng(buf) {
+export function parsePng(buf) {
   const sig = buf.subarray(0, 8);
   if (!sig.equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))) {
     throw new Error('not a PNG');
@@ -115,7 +115,7 @@ function chunk(type, data) {
   return out;
 }
 
-function encodePng(width, height, rgba) {
+export function encodePng(width, height, rgba) {
   const ihdr = Buffer.alloc(13);
   ihdr.writeUInt32BE(width, 0);
   ihdr.writeUInt32BE(height, 4);
@@ -142,7 +142,7 @@ function encodePng(width, height, rgba) {
 
 // ── Ресайз с premultiplied alpha (билинейный) ───────────────────────────────
 
-function resizeRGBA(src, dstW, dstH) {
+export function resizeRGBA(src, dstW, dstH) {
   const { width: sw, height: sh, rgba: s } = src;
   const out = Buffer.alloc(dstW * dstH * 4);
   const scaleX = sw / dstW;
@@ -187,7 +187,7 @@ function resizeRGBA(src, dstW, dstH) {
 }
 
 // Подложить opaque фон #17181d под прозрачные пиксели (maskable / apple-touch).
-function flattenOntoBackground(rgba) {
+export function flattenOntoBackground(rgba) {
   const out = Buffer.alloc(rgba.length);
   for (let i = 0; i < rgba.length; i += 4) {
     const a = rgba[i + 3] / 255;
@@ -201,7 +201,10 @@ function flattenOntoBackground(rgba) {
 
 // ── Сборка ─────────────────────────────────────────────────────────────────
 
-mkdirSync(OUT_DIR, { recursive: true });
+const isMain = process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href;
+
+if (isMain) {
+  mkdirSync(OUT_DIR, { recursive: true });
 
 const src = parsePng(readFileSync(ASSET));
 console.log(`source: ${src.width}x${src.height} RGBA`);
@@ -222,4 +225,5 @@ for (const spec of specs) {
   const png = encodePng(spec.size, spec.size, rgba);
   writeFileSync(join(OUT_DIR, spec.name), png);
   console.log(`${spec.name}: ${spec.size}x${spec.size}, ${png.length} байт`);
+}
 }
