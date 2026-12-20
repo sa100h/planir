@@ -12,7 +12,7 @@
 use teloxide::types::{InlineKeyboardButton, InlineKeyboardMarkup};
 
 use crate::bot::api::BotApi;
-use crate::bot::handlers::callbacks::CallbackAction;
+use crate::bot::callback_data::CallbackAction;
 use crate::error::AppError;
 use crate::feedback::dto::OwnerNotification;
 use crate::feedback::{FeedbackKind, Importance};
