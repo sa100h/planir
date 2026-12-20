@@ -2,47 +2,28 @@
 //!
 //! Состояние формы живёт здесь; views.js — рендер, logic.js — решения.
 //! Входы: «Обратная связь» в меню-шторке и кнопка в настройках (tma.js).
+//!
+//! 0.6.6-4: рендер формы, валидация и прикрепление скриншота вынесены в
+//! feedback/form.js — здесь только контроллер: состояние, действия, отправка.
 
-import { mount as mountInto } from '../../components/dom.js';
 import {
-  KINDS,
-  SCREENS,
-  ALLOWED_IMAGE_TYPES,
-  MAX_SCREENSHOT_BYTES,
-  validateForm,
   buildContext,
   serializeContext,
-  compressScreenshot,
   createActionBuffer,
   createApiErrorLog,
   detectPlatform,
 } from './logic.js';
-import { formView, confirmationView, BODY_PLACEHOLDERS } from './views.js';
+import {
+  isSubmittable,
+  attachScreenshot,
+  syncSubmitButton,
+  renderFeedbackForm,
+  safeCall,
+  applySubmitError,
+  buildFormHandlers,
+} from './form.js';
 
 export const FEEDBACK_SCREEN_ID = 'feedback';
-
-function findByRole(node, role) {
-  if (!node) {
-    return null;
-  }
-  if (node.attributes?.get?.('data-role') === role) {
-    return node;
-  }
-  for (const child of node.childNodes ?? []) {
-    const found = findByRole(child, role);
-    if (found) {
-      return found;
-    }
-  }
-  return null;
-}
-
-function setText(node, text) {
-  if (!node) {
-    return;
-  }
-  node.textContent = text;
-}
 
 export function createFeedbackScreen({
   client,
@@ -101,7 +82,7 @@ export function createFeedbackScreen({
   }
 
   function submittable() {
-    return !state.sending && !state.sent && validateForm(state).ok;
+    return isSubmittable(state);
   }
 
   function apiErrors() {
@@ -130,116 +111,25 @@ export function createFeedbackScreen({
     });
   }
 
-  function safeCall(fn, fallback = null) {
-    try {
-      const value = fn?.();
-      return value === undefined || value === null ? fallback : value;
-    } catch {
-      return fallback;
-    }
-  }
-
   function syncSubmitUI() {
-    const root = mountNode.querySelector ? mountNode.querySelector('.screen') : null;
-    // Фолбэк без querySelector (тестовые ноды): обновим по событию — там
-    // достаточно пересборки раскладки. Если root не найден (тесты), пропускаем.
-    if (!root) {
-      return;
-    }
-    const btn = findByRole(root, 'submit');
-    const disabled = !submittable();
-    if (btn) {
-      const classValue = String(btn.className || '');
-      btn.className = disabled
-        ? (classValue.includes('is-disabled') ? classValue : `${classValue} is-disabled`)
-        : classValue.replace(/\s*is-disabled\s*/g, ' ').trim();
-      if (typeof btn.setAttribute === 'function') {
-        btn.setAttribute('aria-disabled', disabled ? 'true' : 'false');
-      }
-    }
-    const titleHint = findByRole(root, 'title-hint');
-    const bodyHint = findByRole(root, 'body-hint');
-    if (titleHint) {
-      titleHint.textContent = `${state.title.length}/${120}`;
-    }
-    if (bodyHint) {
-      bodyHint.textContent = `${state.body.length}/${2000}`;
-    }
+    syncSubmitButton({ mountNode, state });
   }
 
   function render() {
-    state.submittable = submittable();
-    const view = state.sent
-      ? confirmationView(
-        { shortId: state.shortId, listHint: null },
-        { onBack: () => onBack?.(), onShowList: () => onShowList?.() },
-      )
-      : formView(state, {
-        onBack: () => onBack?.(),
-        onKind: (id) => {
-          state.kind = id;
-          state.errors = {};
-          logAction(`kind:${id}`);
-          render();
-        },
-        onScreenToggle: () => {
-          state.screenPickerOpen = !state.screenPickerOpen;
-          render();
-        },
-        onScreen: (id) => {
-          state.screen = id;
-          state.screenPickerOpen = false;
-          state.errors = {};
-          logAction(`screen:${id}`);
-          render();
-        },
-        onTitle: (value) => {
-          state.title = value;
-          logAction('field:title');
-          syncSubmitUI();
-        },
-        onBody: (value, el) => {
-          state.body = value;
-          logAction('field:body');
-          if (el) {
-            el.classList?.add('is-focused');
-          }
-          syncSubmitUI();
-        },
-        onBodyFocus: (el) => {
-          state.bodyPlaceholderIndex = 1;
-          if (el?.setAttribute) {
-            el.setAttribute('placeholder', BODY_PLACEHOLDERS[1]);
-          }
-        },
-        onBodyBlur: (el) => {
-          state.bodyPlaceholderIndex = 0;
-          if (el?.setAttribute) {
-            el.setAttribute('placeholder', BODY_PLACEHOLDERS[0]);
-          }
-        },
-        onImportance: (id) => {
-          state.importance = id;
-          logAction(`importance:${id}`);
-          render();
-        },
-        onScreenshotPick: (file) => handleScreenshotFile(file),
-        onScreenshotRemove: () => {
-          if (state.screenshot?.url && typeof URL.revokeObjectURL === 'function') {
-            try {
-              URL.revokeObjectURL(state.screenshot.url);
-            } catch {
-              // revoke — best-effort
-            }
-          }
-          state.screenshot = null;
-          state.screenshotError = null;
-          logAction('screenshot:removed');
-          render();
-        },
-        onSubmit: () => handleSubmit(),
-      });
-    mountInto(mountNode, view);
+    renderFeedbackForm({
+      mountNode,
+      state,
+      handlers: buildFormHandlers({
+        state,
+        render,
+        syncSubmitUI,
+        logAction,
+        handleScreenshotFile,
+        handleSubmit,
+        onBack,
+        onShowList,
+      }),
+    });
   }
 
   async function handleScreenshotFile(file) {
@@ -249,30 +139,9 @@ export function createFeedbackScreen({
       return;
     }
 
-    if (typeof file.type === 'string' && !ALLOWED_IMAGE_TYPES.includes(file.type)) {
-      state.screenshotError = 'JPEG, PNG или WebP — другие форматы не поддерживаются.';
-      render();
-      return;
-    }
-
-    try {
-      const compressed = await compressScreenshot(file);
-      if (compressed.size > MAX_SCREENSHOT_BYTES) {
-        state.screenshotError = 'Скриншот слишком большой (больше 5 МБ).';
-        render();
-        return;
-      }
-      const url = typeof URL.createObjectURL === 'function' ? URL.createObjectURL(compressed) : null;
-      state.screenshot = {
-        blob: compressed,
-        url,
-        name: file.name || 'screenshot.jpg',
-        size: compressed.size,
-      };
-      state.errors = {};
+    await attachScreenshot(file, state);
+    if (state.screenshot) {
       logAction('screenshot:attached');
-    } catch (error) {
-      state.screenshotError = error instanceof Error ? error.message : 'Не удалось сжать скриншот.';
     }
     render();
   }
@@ -319,42 +188,8 @@ export function createFeedbackScreen({
       render();
     } catch (error) {
       state.sending = false;
-      handleSubmitError(error);
+      applySubmitError(state, error);
       render();
-    }
-  }
-
-  function handleSubmitError(error) {
-    const status = error?.status ?? 0;
-    const code = error?.code ?? '';
-    if (status === 400 || status === 422) {
-      // Поля с ошибкой пришли в error.fields — покажем на месте.
-      const fields = error?.fields;
-      if (fields && typeof fields === 'object') {
-        state.errors = { ...state.errors };
-        for (const [key, message] of Object.entries(fields)) {
-          if (state.kind !== undefined && key === 'kind') {
-            state.errors.kind = message;
-          } else if (key === 'title') {
-            state.errors.title = message;
-          } else if (key === 'body') {
-            state.errors.body = message;
-          } else if (key === 'screen') {
-            state.errors.screen = message;
-          }
-        }
-      }
-      state.status = error?.message || 'Проверьте заполнение.';
-    } else if (status === 403) {
-      state.status = 'Нужно согласие на обработку данных. Проверьте настройки.';
-    } else if (status === 413) {
-      state.status = 'Скриншот слишком большой. Приложите изображение меньше 5 МБ.';
-    } else if (status === 429) {
-      state.status = 'Слишком много заявок за сегодня, попробуйте завтра.';
-    } else if (status === 0) {
-      state.status = 'Нет связи, попробуйте ещё раз.';
-    } else {
-      state.status = error?.message || 'Не удалось отправить заявку. Попробуйте ещё раз.';
     }
   }
 

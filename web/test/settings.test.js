@@ -79,3 +79,90 @@ test('shouldShowInstall: видна только вне standalone', async () =>
   assert.equal(shouldShowInstall({ standalone: true }), false);
   assert.equal(shouldShowInstall({}), true);
 });
+
+// --- Регресс-тест: экран монтируется при standalone=true -------------------------
+
+class TestNode {
+  constructor(tag) {
+    this.tag = tag;
+    this.className = '';
+    this.attributes = new Map();
+    this.listeners = new Map();
+    this.childNodes = [];
+    this._text = null;
+  }
+  get firstChild() {
+    return this.childNodes[0] ?? null;
+  }
+  append(...nodes) {
+    for (const node of nodes) {
+      if (node) {
+        node.parentNode = this;
+        this.childNodes.push(node);
+      }
+    }
+  }
+  removeChild(child) {
+    const index = this.childNodes.indexOf(child);
+    if (index !== -1) this.childNodes.splice(index, 1);
+    return child;
+  }
+  remove() {
+    const parent = this.parentNode;
+    if (parent) {
+      const i = parent.childNodes.indexOf(this);
+      if (i !== -1) parent.childNodes.splice(i, 1);
+    }
+  }
+  setAttribute(name, value) {
+    this.attributes.set(name, String(value));
+  }
+  getAttribute(name) {
+    return this.attributes.get(name);
+  }
+  addEventListener(type, handler) {
+    const handlers = this.listeners.get(type) ?? [];
+    handlers.push(handler);
+    this.listeners.set(type, handlers);
+  }
+  set textContent(value) {
+    this._text = String(value);
+    this.childNodes = [];
+  }
+  get textContent() {
+    let out = this._text ?? '';
+    for (const child of this.childNodes) out += child.textContent;
+    return out;
+  }
+}
+
+class TestDocument {
+  constructor() {
+    this.body = new TestNode('body');
+  }
+  createElement(tag) {
+    return new TestNode(tag);
+  }
+}
+
+function tick() {
+  return new Promise((resolve) => setTimeout(resolve, 0));
+}
+
+test('экран «Настройки» монтируется при standalone=true (регресс: ReferenceError message)', async () => {
+  const { createSettingsScreen } = await import('../src/screens/settings/index.js');
+  globalThis.document = new TestDocument();
+  const client = {
+    getMe: async () => ({ reminderOffsetMin: 30, notifyEnabled: true }),
+    listDevices: async () => ({ devices: [] }),
+    updateMe: async () => ({}),
+    deleteMe: async () => ({}),
+    deleteDevice: async () => ({}),
+    logoutPwa: async () => ({}),
+  };
+  const container = new TestNode('div');
+  const screen = createSettingsScreen({ client, container, standalone: true });
+  await screen.mount();
+  await tick();
+  assert.match(container.textContent, /Настройки/);
+});
