@@ -2,47 +2,26 @@
 //!
 //! Состояние формы живёт здесь; views.js — рендер, logic.js — решения.
 //! Входы: «Обратная связь» в меню-шторке и кнопка в настройках (tma.js).
+//!
+//! 0.6.6-4: рендер формы, валидация и прикрепление скриншота вынесены в
+//! feedback/form.js — здесь только контроллер: состояние, действия, отправка.
 
-import { mount as mountInto } from '../../components/dom.js';
 import {
-  KINDS,
-  SCREENS,
-  ALLOWED_IMAGE_TYPES,
-  MAX_SCREENSHOT_BYTES,
-  validateForm,
   buildContext,
   serializeContext,
-  compressScreenshot,
   createActionBuffer,
   createApiErrorLog,
   detectPlatform,
 } from './logic.js';
-import { formView, confirmationView, BODY_PLACEHOLDERS } from './views.js';
+import { BODY_PLACEHOLDERS } from './views.js';
+import {
+  isSubmittable,
+  attachScreenshot,
+  syncSubmitButton,
+  renderFeedbackForm,
+} from './form.js';
 
 export const FEEDBACK_SCREEN_ID = 'feedback';
-
-function findByRole(node, role) {
-  if (!node) {
-    return null;
-  }
-  if (node.attributes?.get?.('data-role') === role) {
-    return node;
-  }
-  for (const child of node.childNodes ?? []) {
-    const found = findByRole(child, role);
-    if (found) {
-      return found;
-    }
-  }
-  return null;
-}
-
-function setText(node, text) {
-  if (!node) {
-    return;
-  }
-  node.textContent = text;
-}
 
 export function createFeedbackScreen({
   client,
@@ -101,7 +80,7 @@ export function createFeedbackScreen({
   }
 
   function submittable() {
-    return !state.sending && !state.sent && validateForm(state).ok;
+    return isSubmittable(state);
   }
 
   function apiErrors() {
@@ -140,42 +119,17 @@ export function createFeedbackScreen({
   }
 
   function syncSubmitUI() {
-    const root = mountNode.querySelector ? mountNode.querySelector('.screen') : null;
-    // Фолбэк без querySelector (тестовые ноды): обновим по событию — там
-    // достаточно пересборки раскладки. Если root не найден (тесты), пропускаем.
-    if (!root) {
-      return;
-    }
-    const btn = findByRole(root, 'submit');
-    const disabled = !submittable();
-    if (btn) {
-      const classValue = String(btn.className || '');
-      btn.className = disabled
-        ? (classValue.includes('is-disabled') ? classValue : `${classValue} is-disabled`)
-        : classValue.replace(/\s*is-disabled\s*/g, ' ').trim();
-      if (typeof btn.setAttribute === 'function') {
-        btn.setAttribute('aria-disabled', disabled ? 'true' : 'false');
-      }
-    }
-    const titleHint = findByRole(root, 'title-hint');
-    const bodyHint = findByRole(root, 'body-hint');
-    if (titleHint) {
-      titleHint.textContent = `${state.title.length}/${120}`;
-    }
-    if (bodyHint) {
-      bodyHint.textContent = `${state.body.length}/${2000}`;
-    }
+    syncSubmitButton({ mountNode, state });
   }
 
   function render() {
-    state.submittable = submittable();
-    const view = state.sent
-      ? confirmationView(
-        { shortId: state.shortId, listHint: null },
-        { onBack: () => onBack?.(), onShowList: () => onShowList?.() },
-      )
-      : formView(state, {
+    renderFeedbackForm({
+      mountNode,
+      state,
+      handlers: {
+        isSubmittable: submittable,
         onBack: () => onBack?.(),
+        onShowList: () => onShowList?.(),
         onKind: (id) => {
           state.kind = id;
           state.errors = {};
@@ -238,8 +192,8 @@ export function createFeedbackScreen({
           render();
         },
         onSubmit: () => handleSubmit(),
-      });
-    mountInto(mountNode, view);
+      },
+    });
   }
 
   async function handleScreenshotFile(file) {
@@ -249,30 +203,9 @@ export function createFeedbackScreen({
       return;
     }
 
-    if (typeof file.type === 'string' && !ALLOWED_IMAGE_TYPES.includes(file.type)) {
-      state.screenshotError = 'JPEG, PNG или WebP — другие форматы не поддерживаются.';
-      render();
-      return;
-    }
-
-    try {
-      const compressed = await compressScreenshot(file);
-      if (compressed.size > MAX_SCREENSHOT_BYTES) {
-        state.screenshotError = 'Скриншот слишком большой (больше 5 МБ).';
-        render();
-        return;
-      }
-      const url = typeof URL.createObjectURL === 'function' ? URL.createObjectURL(compressed) : null;
-      state.screenshot = {
-        blob: compressed,
-        url,
-        name: file.name || 'screenshot.jpg',
-        size: compressed.size,
-      };
-      state.errors = {};
+    await attachScreenshot(file, state);
+    if (state.screenshot) {
       logAction('screenshot:attached');
-    } catch (error) {
-      state.screenshotError = error instanceof Error ? error.message : 'Не удалось сжать скриншот.';
     }
     render();
   }
