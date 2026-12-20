@@ -57,6 +57,11 @@ export {
   formatDeviceTime,
 };
 
+/** Текст ошибки для секций: userMessage если есть, иначе message, иначе заглушка. */
+function message(error) {
+  return error?.userMessage ?? error?.message ?? 'Неизвестная ошибка.';
+}
+
 /**
  * Создать экран настроек.
  *
