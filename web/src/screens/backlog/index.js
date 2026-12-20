@@ -33,15 +33,9 @@ import {
   visibleTasks,
 } from './logic.js';
 import { createDataLayer } from '../../offline/data.js';
-import {
-  doneTask,
-  editSelectedTask,
-  loadPage,
-  removeSelectedTask,
-  removeTask,
-  setSelectedStatus,
-  setTaskPriority,
-} from './flow.js';
+import { loadPage } from './flow.js';
+import { createBacklogHandlers } from './backlog-handlers.js';
+import { createBacklogRenderer } from './backlog-render.js';
 
 /** Допустимые представления экрана «Задачи» — единый источник правды (переключатель в tma.js/nav.js ссылается на этот список). */
 export const VIEW_IDS = ['list', 'gantt', 'cal', 'matrix'];
@@ -151,12 +145,6 @@ export function listView(state, { onOpen, onDone, onMenu, onDragAction, onMore, 
   return el('div', { children: [body, el('div', { className: 'list-tail', children: tail })] });
 }
 
-function focusSearchInput(container) {
-  // Stub-DOM в испытаниях не предоставляет focus — реальный DOM делает фокус.
-  const input = container.querySelector?.('input.search-input');
-  input?.focus?.();
-}
-
 /**
  * Создать экран задач.
  *
@@ -201,103 +189,27 @@ export function createBacklogScreen({ client, container, view = 'list', now = ()
     }
   }
 
-  const handlers = {
-    onOpen: (opened) => {
-      state.selected = opened;
-      state.editDraft = draftFromTask(opened);
-      state.cardError = null;
-      state.fieldErrors = {};
-      render();
-      loadCategories().then(() => {
-        if (state.selected) render();
-      });
-    },
-    onMore: () => loadPage(ctx, { reset: false }),
-    onRetry: () => loadPage(ctx, { reset: true }),
-    onRefresh: () => loadPage(ctx, { reset: true }),
-    onStatus: (status) => setSelectedStatus(ctx, status),
-    onDelete: () => removeSelectedTask(ctx),
-    onDone: (task) => doneTask(ctx, task),
-    onMenu: (task) => {
-      state.menuTask = task;
-      state.cardError = null;
-      render();
-    },
-    onDragAction: (task, action) => {
-      if (action === null) {
-        return; // отмена жеста (вне зон / Escape / отмена) — ничего не делаем
-      }
-      if (action.type === 'priority') {
-        setTaskPriority(ctx, task, action.priority);
-      } else if (action.type === 'delete') {
-        removeTask(ctx, task);
-      }
-    },
-    onMenuEdit: (task) => {
-      state.menuTask = null;
-      state.cardError = null;
-      state.selected = task;
-      state.editDraft = draftFromTask(task);
-      render();
-      loadCategories().then(() => {
-        if (state.selected) render();
-      });
-    },
-    onMenuPriority: (task, priority) => {
-      state.menuTask = null;
-      state.cardError = null;
-      setTaskPriority(ctx, task, priority);
-    },
-    onMenuDelete: (task) => {
-      state.menuTask = null;
-      state.cardError = null;
-      removeTask(ctx, task);
-    },
-    onMenuClose: () => {
-      if (state.menuTask) {
-        state.menuTask = null;
-        state.cardError = null;
-        render();
-      }
-    },
-    onSearchToggle: () => {
-      state.searchOpen = !state.searchOpen;
-      render();
-      if (state.searchOpen) {
-        focusSearchInput(container);
-      }
-    },
-    onSearchInput: (q) => {
-      state.filters = { ...state.filters, q };
-      renderList();
-    },
-    onFilters: (next) => {
-      const prev = state.filters;
-      state.filters = next;
-      if (prev.filter !== next.filter) {
-        // Фильтры-иконки — это перезагрузка списка с нового сырья.
-        loadPage(ctx, { reset: true });
-      } else {
-        renderList();
-      }
-    },
-    onSelectDay: (day) => {
-      state.calDay = day;
-      renderList();
-    },
-    onMonthChange: (delta) => {
-      const next = shiftMonth(state.calYear, state.calMonth, delta);
-      state.calYear = next.year;
-      state.calMonth = next.month;
-      const maxDay = daysInMonth(next.year, next.month);
-      const currentDay = Number.parseInt(String(state.calDay).slice(8, 10), 10) || 1;
-      const day = Math.min(currentDay, maxDay);
-      state.calDay = `${next.year}-${String(next.month + 1).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
-      renderList();
-    },
-  };
-
-  let listEl = null;
+  // Состояние рендерера доступно обработчикам (они зовут его на каждый рендер).
+  const renderer = { render: () => {}, renderList: () => {} };
+  const handlers = createBacklogHandlers({
+    state,
+    ctx,
+    container,
+    loadCategories,
+    render: () => renderer.render(),
+    renderList: () => renderer.renderList(),
+  });
+  const { render, renderList } = createBacklogRenderer({
+    container,
+    state,
+    handlers,
+    headerView,
+    listView,
+    now,
+    ctx,
+  });
+  renderer.render = render;
+  renderer.renderList = renderList;
 
   /** Смена представления; неподдерживаемые id — список. */
   function setView(id) {
@@ -307,81 +219,6 @@ export function createBacklogScreen({ client, container, view = 'list', now = ()
     }
     state.view = next;
     render();
-  }
-
-  function render() {
-    if (state.selected) {
-      listEl = null;
-      const sheet = createTaskEditSheet({
-        task: state.selected,
-        draft: state.editDraft ?? draftFromTask(state.selected),
-        categories: state.categories ?? [],
-        saving: state.busy,
-        errorMessage: state.cardError,
-        fieldErrors: state.fieldErrors ?? {},
-        onClose: () => {
-          state.selected = null;
-          state.editDraft = null;
-          state.cardError = null;
-          state.fieldErrors = {};
-          state.menuTask = null;
-          render();
-        },
-        onSave: (draft) => editSelectedTask(ctx, draft),
-        onStatus: (status) => setSelectedStatus(ctx, status),
-        onDelete: () => removeSelectedTask(ctx),
-        onDraftChange: (draft) => {
-          state.editDraft = draft;
-        },
-      });
-      mount(
-        container,
-        el('div', { className: 'screen', children: [sheet] }),
-      );
-      return;
-    }
-    const headerEl = headerView(state, handlers);
-    const filtersEl = createFilterBar({
-      value: state.filters,
-      onChange: handlers.onFilters,
-      // Цифры со сервера (0.3.0-2): агрегат по всем задачам, а не по странице.
-      counts: toBarCounts(state.counts),
-    });
-    listEl = listView(state, { ...handlers, now: now() });
-    const screenChildren = [headerEl, filtersEl, listEl];
-    if (state.menuTask) {
-      const menuSheet = createTaskMenuSheet({
-        task: state.menuTask,
-        errorMessage: state.cardError,
-        onEdit: handlers.onMenuEdit,
-        onPriority: handlers.onMenuPriority,
-        onDelete: handlers.onMenuDelete,
-        onClose: handlers.onMenuClose,
-      });
-      screenChildren.push(menuSheet.root);
-    } else if (state.cardError) {
-      screenChildren.push(
-        el('p', { className: 'list-error', text: state.cardError, attrs: { role: 'alert' } }),
-      );
-    }
-    const screen = el('div', {
-      className: 'screen',
-      children: screenChildren,
-    });
-    mount(container, screen);
-  }
-
-  function renderList() {
-    if (!listEl) {
-      return;
-    }
-    const next = listView(state, { ...handlers, now: now() });
-    const parent = listEl.parentNode;
-    if (!parent) {
-      return;
-    }
-    parent.replaceChild(next, listEl);
-    listEl = next;
   }
 
   return {
