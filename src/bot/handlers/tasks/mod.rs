@@ -29,24 +29,24 @@ use crate::voice::intake::{self, AudioMeta};
 pub(crate) const NOT_FOUND: &str = "Задача не найдена";
 
 /// Ответ на принятое голосовое/аудио сообщение (P4-T2).
-pub(crate) const VOICE_ACCEPTED: &str = "Принял аудио, скоро разберу.";
+pub const VOICE_ACCEPTED: &str = "Принял аудио, скоро разберу.";
 
 /// Подтверждение создано (P4-T5): «создать» создало задачу.
-pub(crate) const CONFIRM_CREATED: &str = "✅ Задача создана";
+pub const CONFIRM_CREATED: &str = "✅ Задача создана";
 /// «Уже создана»: повторное нажатие «✅ Создать», второй задачи нет (P4-T5).
-pub(crate) const CONFIRM_ALREADY: &str = "Задача уже создана — второй раз не создаю.";
+pub const CONFIRM_ALREADY: &str = "Задача уже создана — второй раз не создаю.";
 /// Подтверждение истекло (TTL 30 минут) — строка удалена, задача не создана.
-pub(crate) const CONFIRM_EXPIRED: &str = "Подтверждение устарело (30 минут) — пришлите голосовое заново.";
+pub const CONFIRM_EXPIRED: &str = "Подтверждение устарело (30 минут) — пришлите голосовое заново.";
 /// Чужая кнопка: право проверено по БД, пользователю говорим то же, что и при пропаже.
-pub(crate) const CONFIRM_NOT_FOUND: &str = "Подтверждение не найдено.";
+pub const CONFIRM_NOT_FOUND: &str = "Подтверждение не найдено.";
 /// Итог отмены: задача не создаётся.
-pub(crate) const CONFIRM_CANCELLED: &str = "🗑 Отменено: задача не создана.";
+pub const CONFIRM_CANCELLED: &str = "🗑 Отменено: задача не создана.";
 /// Приглашение прислать новую формулировку текстом (шаг 3, «✏️ Изменить»).
-pub(crate) const CONFIRM_EDIT_PROMPT: &str = "Пришлите новую формулировку текстом — пересоберу задачу.";
+pub const CONFIRM_EDIT_PROMPT: &str = "Пришлите новую формулировку текстом — пересоберу задачу.";
 /// Лимит повторных извлечений исчерпан: дальше ручной ввод (шаг 3).
-pub(crate) const CONFIRM_EDIT_LIMIT: &str = "Больше править не могу — создайте задачу вручную в Mini App.";
+pub const CONFIRM_EDIT_LIMIT: &str = "Больше править не могу — создайте задачу вручную в Mini App.";
 /// Не удалось создать задачу по подтверждению: причина в логе, пользователю ответ.
-pub(crate) const CONFIRM_FAILED: &str = "Не получилось создать задачу по этому подтверждению.";
+pub const CONFIRM_FAILED: &str = "Не получилось создать задачу по этому подтверждению.";
 
 impl Dispatcher {
     /// `/tasks`: пять ближайших задач.
@@ -275,22 +275,6 @@ impl Dispatcher {
             .await
             .map_err(repo_error)
     }
-}
-
-/// Ошибка репозитория в боте: сбой БД — как есть.
-///
-/// По контракту [`repo::list`] и [`repo::get`] доменных отказов у бота быть не
-/// может (курсор бот не передаёт, владелец проверен). Если такой отказ всё-таки
-/// пришёл — это рассинхрон кода и схемы: пишем в лог как внутреннюю ошибку,
-/// пользователю показывать нечего.
-fn repo_error(err: TaskRepoError) -> AppError {
-    match err {
-        TaskRepoError::Database(err) => AppError::Database(err),
-        TaskRepoError::Domain(err) => {
-            tracing::error!(error = %err, "бот: доменный отказ в операции без домена");
-            AppError::Internal
-        }
-    }
 
     /// Нажатие «✅ Создать»: создать задачу из подтверждения.
     ///
@@ -471,7 +455,7 @@ fn repo_error(err: TaskRepoError) -> AppError {
     }
 
     /// Текст пользователя, ждущего правку: пересобрать поля подтверждения.
-    async fn apply_pending_edit(
+    pub(crate) async fn apply_pending_edit(
         &self,
         chat_id: i64,
         profile: &UserProfile,
@@ -507,7 +491,7 @@ fn repo_error(err: TaskRepoError) -> AppError {
     /// Без сконфигурированного хранилища отвечает прежней подсказкой: тишины
     /// не бывает ни в одном режиме. Отказ по лимитам (размер/длительность/тип)
     /// приходит из приёмника и уходит пользователю понятным текстом.
-    async fn intake_voice(
+    pub(crate) async fn intake_voice(
         &self,
         chat_id: i64,
         tg_user_id: i64,
@@ -545,6 +529,23 @@ fn repo_error(err: TaskRepoError) -> AppError {
         }
     }
 }
+
+/// Ошибка репозитория в боте: сбой БД — как есть.
+///
+/// По контракту [`repo::list`] и [`repo::get`] доменных отказов у бота быть не
+/// может (курсор бот не передаёт, владелец проверен). Если такой отказ всё-таки
+/// пришёл — это рассинхрон кода и схемы: пишем в лог как внутреннюю ошибку,
+/// пользователю показывать нечего.
+fn repo_error(err: TaskRepoError) -> AppError {
+    match err {
+        TaskRepoError::Database(err) => AppError::Database(err),
+        TaskRepoError::Domain(err) => {
+            tracing::error!(error = %err, "бот: доменный отказ в операции без домена");
+            AppError::Internal
+        }
+    }
+}
+
 
 #[cfg(test)]
 mod tests {

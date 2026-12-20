@@ -39,6 +39,10 @@ use crate::voice::confirm;
 use crate::voice::intake::{AudioMeta, BotFileClient, BotFiles};
 
 pub use callbacks::{CallbackAction, Command, MAX_CALLBACK_DATA};
+pub use tasks::{
+    CONFIRM_ALREADY, CONFIRM_CANCELLED, CONFIRM_CREATED, CONFIRM_EDIT_LIMIT,
+    CONFIRM_EDIT_PROMPT, CONFIRM_EXPIRED, CONFIRM_FAILED, CONFIRM_NOT_FOUND, VOICE_ACCEPTED,
+};
 
 /// Сколько задач показывает `/tasks` (ТЗ §7: пять ближайших).
 pub const TASKS_IN_LIST: i64 = 5;
