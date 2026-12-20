@@ -93,7 +93,7 @@ export function isValidView(id) {
  * @returns {{show: Function, screens: object, actionBuffer: object,
  *   get view(): string, get screen(): object}}
  */
-export function createAppShell({ client, dataLayer, offlineStore, outbox, isStandalone, mode }) {
+export function createAppShell({ client, dataLayer, offlineStore, outbox, isStandalone, mode, refs = null }) {
   const app = document.querySelector('#app');
   if (!app) {
     return null;
@@ -275,6 +275,7 @@ export function createAppShell({ client, dataLayer, offlineStore, outbox, isStan
       }
     },
   });
+  if (refs && typeof refs === 'object') refs.syncRunner = syncRunner;
   syncRunner.start({ poll: true });
   void syncRunner.process();
 
