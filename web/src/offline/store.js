@@ -1,29 +1,31 @@
-// web/src/offline/store.js — офлайн-хранилище IndexedDB (0.6.0-3, ТЗ §5.1).
-//
-// БД `planir-pwa` (версия 1):
-//   - `tasks`     — keyPath `id`, задачи (включая локальные `_pending`);
-//   - `categories` — keyPath `id`, справочник категорий;
-//   - `profile`   — keyPath `id`, один профиль `{ id: 'me', ... }`;
-//   - `outbox`    — autoIncrement, keyPath `seq`, очередь неотправленных операций;
-//   - `meta`      — keyPath `key`, метаданные (`schema_version`, `last_sync_at`).
-//
-// Деградация: IndexedDB может отсутствовать (private mode) или открываться с
-// ошибкой — тогда все вызовы резолвятся "пустыми" значениями и `isReady()`
-// возвращает false. Падений здесь быть не должно: кэш — best effort, не
-// критичный путь.
+//! Офлайн-хранилище (PWA): IndexedDB-слой для кэша и outbox (ТЗ §5.3).
+//!
+//! Публичный API — единственный `createOfflineStore`, возвращающий объект с
+//! методами `readAll/put/putAll/delete/enqueue/outboxList/outboxRemove/metaGet/metaSet/isReady/close/clear`.
+//! Реализация разделена на ядро (`offline-core.js`) и реальные методы
+//! (`offline-real.js`); `disabled`-заглушки — здесь.
 
 export const DB_NAME = 'planir-pwa';
 export const DB_VERSION = 1;
 export const STORE_NAMES = ['tasks', 'categories', 'profile', 'outbox', 'meta'];
 
+import { createWarnOnce, createOpener, safe } from './offline-core.js';
+import { createRealStore } from './offline-real.js';
+
 /**
- * Создать офлайн-хранилище. Синхронный конструктор: открытие БД ленивое.
+ * Создать офлайн-хранилище.
  *
- * @param {{ name?: string, version?: number, warn?: (msg: string) => void }} [options]
+ * @param {object} [options]
+ * @param {string} [options.name] имя базы.
+ * @param {number} [options.version] версия базы.
+ * @param {Function} [options.warn] хук предупреждений (диагностика).
+ * @returns {object} хранилище с методами readAll/put/putAll/delete/enqueue/
+ *   outboxList/outboxRemove/metaGet/metaSet/isReady/close/clear.
  */
 export function createOfflineStore({ name = DB_NAME, version = DB_VERSION, warn = null } = {}) {
-  let dbPromise = null;
-  let resolvedDb = null;
+  const warnOnce = createWarnOnce(warn);
+  const { open, isReady, close } = createOpener({ name, version, warnOnce });
+
   const disabled = {
     open: () => Promise.resolve(null),
     readAll: () => Promise.resolve([]),
@@ -40,206 +42,13 @@ export function createOfflineStore({ name = DB_NAME, version = DB_VERSION, warn 
     close: () => {},
   };
 
-  function warnOnce(message) {
-    if (typeof warn === 'function') {
-      try {
-        warn(message);
-      } catch {
-        /* клиентский хук не должен ронять хранилище */
-      }
-    }
-  }
-
-  function open() {
-    if (typeof globalThis === 'undefined' || typeof globalThis.indexedDB === 'undefined' || !globalThis.indexedDB) {
-      warnOnce('IndexedDB недоступен — офлайн-кэш выключен.');
-      return Promise.resolve(null);
-    }
-    if (!dbPromise) {
-      dbPromise = new Promise((resolve) => {
-        let request;
-        try {
-          request = globalThis.indexedDB.open(name, version);
-        } catch (error) {
-          warnOnce(`IndexedDB открыть не удалось: ${error?.message ?? error}`);
-          resolve(null);
-          return;
-        }
-        request.onupgradeneeded = () => {
-          const db = request.result;
-          for (const storeName of STORE_NAMES) {
-            if (db.objectStoreNames.contains(storeName)) {
-              continue;
-            }
-            if (storeName === 'outbox') {
-              db.createObjectStore(storeName, { keyPath: 'seq', autoIncrement: true });
-            } else if (storeName === 'meta') {
-              db.createObjectStore(storeName, { keyPath: 'key' });
-            } else {
-              db.createObjectStore(storeName, { keyPath: 'id' });
-            }
-          }
-        };
-        request.onsuccess = () => resolve(request.result);
-        request.onerror = () => {
-          warnOnce(`IndexedDB открыть не удалось: ${request?.error?.message ?? request?.error ?? 'ошибка'}`);
-          resolve(null);
-        };
-        request.onblocked = () => resolve(null);
-      }).then((db) => {
-        resolvedDb = db;
-        return db;
-      });
-    }
-    return dbPromise;
-  }
-
-  function tx(db, storeName, mode, work) {
-    return new Promise((resolve, reject) => {
-      let transaction;
-      try {
-        transaction = db.transaction(storeName, mode);
-      } catch (error) {
-        reject(error);
-        return;
-      }
-      const store = transaction.objectStore(storeName);
-      let request;
-      try {
-        request = work(store);
-      } catch (error) {
-        reject(error);
-        return;
-      }
-      if (!request) {
-        transaction.oncomplete = () => resolve(undefined);
-        transaction.onerror = () => reject(transaction.error);
-        return;
-      }
-      const done = () => resolve(request.result);
-      request.onsuccess = done;
-      request.onerror = () => reject(request.error);
-    });
-  }
-
-  async function safe(fn, fallback, label) {
-    const db = await open();
-    if (!db) {
-      return fallback;
-    }
-    try {
-      return await fn(db);
-    } catch (error) {
-      warnOnce(`офлайн-хранилище: ${label} — ${error?.message ?? error}`);
-      return fallback;
-    }
-  }
-
-  const real = {
+  const real = createRealStore({
     open,
-    isReady: () => Boolean(resolvedDb),
-    close: () => {
-      if (dbPromise) {
-        dbPromise.then((db) => db?.close?.()).catch(() => {});
-        dbPromise = null;
-        resolvedDb = null;
-      }
-    },
-    readAll: (storeName) =>
-      safe(async (db) => {
-        const result = await tx(db, storeName, 'readonly', (store) => store.getAll());
-        return Array.isArray(result) ? result : [];
-      }, [], `readAll(${storeName})`),
-    put: (storeName, value) =>
-      safe(async (db) => {
-        const result = await tx(db, storeName, 'readwrite', (store) => store.put(value));
-        return result ?? value;
-      }, null, `put(${storeName})`),
-    putAll: (storeName, values) =>
-      safe(async (db) => {
-        if (!Array.isArray(values) || values.length === 0) {
-          return 0;
-        }
-        const done = await new Promise((resolve, reject) => {
-          let transaction;
-          try {
-            transaction = db.transaction(storeName, 'readwrite');
-          } catch (error) {
-            reject(error);
-            return;
-          }
-          const store = transaction.objectStore(storeName);
-          for (const value of values) {
-            store.put(value);
-          }
-          transaction.oncomplete = () => resolve(values.length);
-          transaction.onerror = () => reject(transaction.error);
-          transaction.onabort = () => reject(transaction.error);
-        });
-        return done;
-      }, 0, `putAll(${storeName})`),
-    delete: (storeName, key) =>
-      safe(async (db) => {
-        await tx(db, storeName, 'readwrite', (store) => store.delete(key));
-        return undefined;
-      }, undefined, `delete(${storeName})`),
-    enqueue: (op) =>
-      safe(async (db) => {
-        const payload = {
-          ...(op ?? {}),
-          createdAt: op?.createdAt ?? new Date().toISOString(),
-        };
-        const result = await tx(db, 'outbox', 'readwrite', (store) => store.add(payload));
-        return typeof result === 'number' ? result : -1;
-      }, -1, 'enqueue'),
-    outboxList: () =>
-      safe(async (db) => {
-        const result = await tx(db, 'outbox', 'readonly', (store) => store.getAll());
-        return Array.isArray(result) ? result : [];
-      }, [], 'outboxList'),
-    outboxRemove: (seq) =>
-      safe(async (db) => {
-        await tx(db, 'outbox', 'readwrite', (store) => store.delete(seq));
-        return undefined;
-      }, undefined, 'outboxRemove'),
-    metaGet: (key) =>
-      safe(async (db) => {
-        const result = await tx(db, 'meta', 'readonly', (store) => store.get(key));
-        return result?.value;
-      }, undefined, `metaGet(${key})`),
-    metaSet: (key, value) =>
-      safe(async (db) => {
-        await tx(db, 'meta', 'readwrite', (store) => store.put({ key, value }));
-        return undefined;
-      }, undefined, `metaSet(${key})`),
-    clear: async () => {
-      const db = await open();
-      if (!db) {
-        return;
-      }
-      try {
-        await new Promise((resolve, reject) => {
-          let transaction;
-          try {
-            transaction = db.transaction(STORE_NAMES, 'readwrite');
-          } catch (error) {
-            reject(error);
-            return;
-          }
-          for (const storeName of STORE_NAMES) {
-            transaction.objectStore(storeName).clear();
-          }
-          transaction.oncomplete = () => resolve();
-          transaction.onerror = () => reject(transaction.error);
-          transaction.onabort = () => reject(transaction.error);
-        });
-      } catch (error) {
-        warnOnce(`clear — ${error?.message ?? error}`);
-      } finally {
-        close();
-      }
-    },
-  };
+    isReady,
+    close,
+    safe: (fn, fallback, label, _warn, _open) => safe(fn, fallback, label, warnOnce, open),
+    warnOnce,
+  });
 
   return Object.assign(disabled, real);
 }
