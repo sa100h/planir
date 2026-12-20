@@ -21,10 +21,32 @@ use crate::reminders;
 use crate::tasks::repo::{self, TaskFilter, TaskRepoError};
 use crate::tasks::{Task, TaskStatus};
 use crate::users::UserProfile;
+use crate::voice::confirm::{self, ConfirmOutcome, EditOutcome};
+use crate::voice::intake::{self, AudioMeta};
 
 /// Отказ: задача не найдена **или** принадлежит другому пользователю — ответ
 /// один и тот же, чтобы по тексту нельзя было узнать о чужой задаче.
 pub(crate) const NOT_FOUND: &str = "Задача не найдена";
+
+/// Ответ на принятое голосовое/аудио сообщение (P4-T2).
+pub(crate) const VOICE_ACCEPTED: &str = "Принял аудио, скоро разберу.";
+
+/// Подтверждение создано (P4-T5): «создать» создало задачу.
+pub(crate) const CONFIRM_CREATED: &str = "✅ Задача создана";
+/// «Уже создана»: повторное нажатие «✅ Создать», второй задачи нет (P4-T5).
+pub(crate) const CONFIRM_ALREADY: &str = "Задача уже создана — второй раз не создаю.";
+/// Подтверждение истекло (TTL 30 минут) — строка удалена, задача не создана.
+pub(crate) const CONFIRM_EXPIRED: &str = "Подтверждение устарело (30 минут) — пришлите голосовое заново.";
+/// Чужая кнопка: право проверено по БД, пользователю говорим то же, что и при пропаже.
+pub(crate) const CONFIRM_NOT_FOUND: &str = "Подтверждение не найдено.";
+/// Итог отмены: задача не создаётся.
+pub(crate) const CONFIRM_CANCELLED: &str = "🗑 Отменено: задача не создана.";
+/// Приглашение прислать новую формулировку текстом (шаг 3, «✏️ Изменить»).
+pub(crate) const CONFIRM_EDIT_PROMPT: &str = "Пришлите новую формулировку текстом — пересоберу задачу.";
+/// Лимит повторных извлечений исчерпан: дальше ручной ввод (шаг 3).
+pub(crate) const CONFIRM_EDIT_LIMIT: &str = "Больше править не могу — создайте задачу вручную в Mini App.";
+/// Не удалось создать задачу по подтверждению: причина в логе, пользователю ответ.
+pub(crate) const CONFIRM_FAILED: &str = "Не получилось создать задачу по этому подтверждению.";
 
 impl Dispatcher {
     /// `/tasks`: пять ближайших задач.
@@ -267,6 +289,259 @@ fn repo_error(err: TaskRepoError) -> AppError {
         TaskRepoError::Domain(err) => {
             tracing::error!(error = %err, "бот: доменный отказ в операции без домена");
             AppError::Internal
+        }
+    }
+
+    /// Нажатие «✅ Создать»: создать задачу из подтверждения.
+    ///
+    /// Повторное нажатие не создаёт вторую задачу (ответ «уже создана»),
+    /// истёкшее подтверждение не подтверждается, чужое — не трогается.
+    pub(crate) async fn confirm_create(
+        &self,
+        callback_id: &str,
+        chat_id: i64,
+        position: Option<(i64, i32)>,
+        profile: &UserProfile,
+        pending_id: Uuid,
+    ) -> Result<(), AppError> {
+        let Some(pending) = confirm::load_pending(&self.pool, pending_id).await? else {
+            tracing::info!(%pending_id, "бот: подтверждение истекло или уже удалено");
+            return self
+                .api
+                .answer_callback_query(callback_id, Some(CONFIRM_EXPIRED), true)
+                .await;
+        };
+        if pending.tg_user_id != profile.tg_user_id {
+            tracing::warn!(
+                tg_user_id = profile.tg_user_id,
+                %pending_id,
+                "бот: нажата кнопка чужого подтверждения"
+            );
+            return self
+                .api
+                .answer_callback_query(callback_id, Some(CONFIRM_NOT_FOUND), true)
+                .await;
+        }
+
+        let title = pending
+            .payload
+            .get("title")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or_default()
+            .to_owned();
+
+        let outcome = confirm::confirm_pending(&self.pool, profile.id, pending_id).await?;
+        match outcome {
+            ConfirmOutcome::Created {
+                task_id,
+                calendar_sync,
+            } => {
+                tracing::info!(
+                    %task_id,
+                    calendar_sync,
+                    tg_user_id = profile.tg_user_id,
+                    "бот: голосовая задача подтверждена"
+                );
+                self.api
+                    .answer_callback_query(callback_id, None, false)
+                    .await?;
+                let text = format!("{CONFIRM_CREATED}: «{title}»");
+                match position {
+                    Some((chat_id, message_id)) => {
+                        self.api
+                            .edit_message_text(chat_id, message_id, &text, None)
+                            .await
+                    }
+                    None => self.api.send_message(chat_id, &text, None).await,
+                }
+            }
+            ConfirmOutcome::AlreadyConfirmed { task_id } => {
+                tracing::info!(
+                    %task_id,
+                    tg_user_id = profile.tg_user_id,
+                    "бот: повторное подтверждение — задача уже есть"
+                );
+                self.api
+                    .answer_callback_query(callback_id, Some(CONFIRM_ALREADY), false)
+                    .await
+            }
+            ConfirmOutcome::Expired => {
+                self.api
+                    .answer_callback_query(callback_id, Some(CONFIRM_EXPIRED), true)
+                    .await
+            }
+            ConfirmOutcome::NotFound => {
+                self.api
+                    .answer_callback_query(callback_id, Some(CONFIRM_NOT_FOUND), true)
+                    .await
+            }
+        }
+    }
+
+    /// Нажатие «✏️ Изменить»: следующий текст пользователя — новая формулировка.
+    pub(crate) async fn confirm_edit(
+        &self,
+        callback_id: &str,
+        chat_id: i64,
+        profile: &UserProfile,
+        pending_id: Uuid,
+    ) -> Result<(), AppError> {
+        let Some(pending) = confirm::load_pending(&self.pool, pending_id).await? else {
+            return self
+                .api
+                .answer_callback_query(callback_id, Some(CONFIRM_EXPIRED), true)
+                .await;
+        };
+        if pending.tg_user_id != profile.tg_user_id {
+            tracing::warn!(
+                tg_user_id = profile.tg_user_id,
+                %pending_id,
+                "бот: нажата кнопка чужого подтверждения"
+            );
+            return self
+                .api
+                .answer_callback_query(callback_id, Some(CONFIRM_NOT_FOUND), true)
+                .await;
+        }
+        if pending.edit_attempts() >= confirm::MAX_EDIT_ATTEMPTS {
+            return self
+                .api
+                .answer_callback_query(callback_id, Some(CONFIRM_EDIT_LIMIT), true)
+                .await;
+        }
+
+        confirm::mark_editing(&self.pool, pending_id, pending.edit_attempts()).await?;
+        self.api
+            .answer_callback_query(callback_id, None, false)
+            .await?;
+        self.api
+            .send_message(chat_id, CONFIRM_EDIT_PROMPT, None)
+            .await
+    }
+
+    /// Нажатие «🗑 Отменить»: подтверждение удаляется, задача не создаётся.
+    pub(crate) async fn confirm_cancel(
+        &self,
+        callback_id: &str,
+        chat_id: i64,
+        position: Option<(i64, i32)>,
+        profile: &UserProfile,
+        pending_id: Uuid,
+    ) -> Result<(), AppError> {
+        let Some(pending) = confirm::load_pending(&self.pool, pending_id).await? else {
+            return self
+                .api
+                .answer_callback_query(callback_id, Some(CONFIRM_EXPIRED), true)
+                .await;
+        };
+        if pending.tg_user_id != profile.tg_user_id {
+            tracing::warn!(
+                tg_user_id = profile.tg_user_id,
+                %pending_id,
+                "бот: нажата кнопка чужого подтверждения"
+            );
+            return self
+                .api
+                .answer_callback_query(callback_id, Some(CONFIRM_NOT_FOUND), true)
+                .await;
+        }
+
+        confirm::cancel_pending(&self.pool, profile.id, pending_id).await?;
+        tracing::info!(
+            %pending_id,
+            tg_user_id = profile.tg_user_id,
+            "бот: подтверждение отменено"
+        );
+        self.api
+            .answer_callback_query(callback_id, Some(CONFIRM_CANCELLED), false)
+            .await?;
+        match position {
+            Some((chat_id, message_id)) => {
+                self.api
+                    .edit_message_text(chat_id, message_id, CONFIRM_CANCELLED, None)
+                    .await
+            }
+            // Сообщение недоступно (старое) — отвечаем новым, тишины не бывает.
+            None => {
+                self.api
+                    .send_message(chat_id, CONFIRM_CANCELLED, None)
+                    .await
+            }
+        }
+    }
+
+    /// Текст пользователя, ждущего правку: пересобрать поля подтверждения.
+    async fn apply_pending_edit(
+        &self,
+        chat_id: i64,
+        profile: &UserProfile,
+        pending_id: Uuid,
+        phrase: &str,
+    ) -> Result<(), AppError> {
+        match confirm::apply_edit(&self.pool, &self.config, profile.id, pending_id, phrase).await? {
+            EditOutcome::Updated { attempt, title } => {
+                tracing::info!(%pending_id, attempt, "бот: поля подтверждения пересобраны");
+                let Some(updated) = confirm::load_pending(&self.pool, pending_id).await? else {
+                    return self.api.send_message(chat_id, CONFIRM_EXPIRED, None).await;
+                };
+                let text = format!(
+                    "{}\n\nПравка {attempt} из {}: «{title}»",
+                    confirm::preview_text(&updated.payload),
+                    confirm::MAX_EDIT_ATTEMPTS
+                );
+                self.api
+                    .send_message(chat_id, &text, Some(&confirm::confirm_keyboard(pending_id)))
+                    .await
+            }
+            EditOutcome::AttemptsExhausted => {
+                tracing::info!(%pending_id, "бот: лимит повторных извлечений исчерпан");
+                self.api
+                    .send_message(chat_id, CONFIRM_EDIT_LIMIT, None)
+                    .await
+            }
+            EditOutcome::NotFound => self.api.send_message(chat_id, CONFIRM_EXPIRED, None).await,
+        }
+    }
+    /// Голосовое/аудио сообщение: принять в приватное хранилище (P4-T2).
+    ///
+    /// Без сконфигурированного хранилища отвечает прежней подсказкой: тишины
+    /// не бывает ни в одном режиме. Отказ по лимитам (размер/длительность/тип)
+    /// приходит из приёмника и уходит пользователю понятным текстом.
+    async fn intake_voice(
+        &self,
+        chat_id: i64,
+        tg_user_id: i64,
+        meta: AudioMeta,
+    ) -> Result<(), AppError> {
+        let (Some(store), Some(files)) = (self.storage.as_ref(), self.files.as_ref()) else {
+            return self.cmd_voice(chat_id).await;
+        };
+
+        let profile = self.profile(tg_user_id).await?;
+        match intake::accept_bot(
+            &self.pool,
+            store.as_ref(),
+            files.as_ref(),
+            profile.id,
+            tg_user_id,
+            &meta,
+        )
+        .await
+        {
+            Ok(accepted) => {
+                let text = if accepted.duplicate {
+                    "Это аудио уже принято."
+                } else {
+                    VOICE_ACCEPTED
+                };
+                self.api.send_message(chat_id, text, None).await
+            }
+            Err(err) => {
+                tracing::warn!(error = %err, tg_user_id, "бот: голосовое сообщение не принято");
+                self.api
+                    .send_message(chat_id, err.user_message(), None)
+                    .await
+            }
         }
     }
 }

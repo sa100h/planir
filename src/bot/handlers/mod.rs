@@ -10,11 +10,7 @@
 //! * **Согласие гейтит данные.** `/start` его выдаёт, `/tasks`, `/settings` и
 //!   `/calendar` без согласия не отвечают данными, а просят согласие (ТЗ §3).
 //!   `/help` и `/voice` доступны всегда — они ничего не читают.
-//! * **Callback-данные не доверенны.** Строка из кнопки разбирается жёстко
-//!   ([`callbacks`]), а право на задачу проверяется по БД
-//!   (`repo::get` с `user_id` из апдейта), не по содержимому кнопки (ТЗ §12).
-//! * **Отказ — тоже ответ.** На каждое нажатие уходит `answerCallbackQuery`,
-//!   иначе у пользователя навсегда остаются «часики» на кнопке.
+
 pub mod calendar;
 pub mod callbacks;
 pub mod feedback;
@@ -110,7 +106,6 @@ pub fn classify(text: &str) -> Incoming<'_> {
     }
 }
 
-/// Группа fb-кнопок уведомления владельцу (§8).
 /// Диспетчер апдейтов: команды, ответы и инлайн-кнопки.
 pub struct Dispatcher {
     pool: PgPool,
@@ -329,7 +324,6 @@ impl Dispatcher {
             | CallbackAction::PwaRevoke { .. } => Ok(()),
         }
     }
-
     /// Обработать текстовое сообщение (команду или обычный текст).
     async fn on_message(&self, message: &Message) -> Result<(), AppError> {
         let chat_id = message.chat.id.0;
@@ -432,7 +426,6 @@ impl Dispatcher {
             },
         }
     }
-}
 
 impl UpdateHandler for Dispatcher {
     fn handle(&self, update: Update) -> Pin<Box<dyn Future<Output = ()> + Send + '_>> {
@@ -488,6 +481,7 @@ fn kind_name(kind: &UpdateKind) -> &'static str {
         _ => "other",
     }
 }
+
 
 #[cfg(test)]
 mod tests {
