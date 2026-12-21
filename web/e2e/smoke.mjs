@@ -148,7 +148,7 @@ async function serveStatic(req, res) {
   const file = path.join(DIST_DIR, p.replace(/^[/\\]+/, ''));
   if (!file.startsWith(DIST_DIR)) { res.writeHead(403); res.end('forbidden'); return; }
   let data;
-  try { data = await readFile(file); } catch { res.writeHead(404); res.end('not found'); return; }
+  try { data = await readFile(file); } catch { console.log('404:', p); res.writeHead(404); res.end('not found'); return; }
   res.writeHead(200, { 'Content-Type': MIME[path.extname(file)] ?? 'application/octet-stream' });
   res.end(data);
 }
