@@ -1000,6 +1000,32 @@ a {
   color: var(--danger);
 }
 
+/* Пустое состояние матрицы (категории не настроены): CTA вместо сетки. */
+.matrix-cta {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  padding: 28px 16px;
+  border: 1px dashed var(--border);
+  border-radius: var(--radius);
+  background: var(--bg-secondary);
+  text-align: center;
+}
+
+.matrix-cta-title {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.matrix-cta-text {
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: var(--hint);
+  max-width: 32ch;
+}
+
 /* Матрица Эйзенхауэра (R4, ТЗ §3.3): сетка 2×2 на область контента. */
 .matrix {
   display: grid;
