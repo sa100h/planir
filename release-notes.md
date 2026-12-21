@@ -3,7 +3,7 @@
 ## v0.7.2 (2026-12-21)
 
 ### По заявке #dc9ce16e: Не работает кнопка перезагрузить
-- `web/src/tma.js`: `triggerUpdateReload` — после клика перезагрузка через 800 мс независимо от `controllerchange` (iOS WKWebView его не гарантирует); баннер показывается и без `navigator.serviceWorker.controller`, если есть `registration.waiting`; повторный клик по заблокированной кнопке не перезагружает страницу.
+- `web/src/tma.js`: `triggerUpdateReload` — после клика перезагрузка через 800 мс независимо от `controllerchange` (iOS WKWebView его не гарантирует); баннер обновления показывается только при реальном обновлении (Chromium — `navigator.serviceWorker.controller`, iOS — воркер был активен при загрузке страницы, `registration.active`), а не при первой установке SW; повторный клик по заблокированной кнопке не перезагружает страницу.
 - Тесты: `web/test/pwa-update.test.js` (6 сценариев).
 
 ### По заявке #365aa349: Работа свайпа
