@@ -12,7 +12,7 @@
 import { el, formatDue, isOverdue } from './dom.js';
 import { renderIcon } from './icons.js';
 import { STATUS_LABELS, priorityLabel } from './statuses.js';
-import { swipeAction, swipeCommitThreshold } from './task-swipe.js';
+import { swipeAction, swipeCommitThreshold, swipeState } from './task-swipe.js';
 import { attachTaskDrag } from './drag-overlay.js';
 
 /** Порог сдвига для подавления клика: drag, не достигший порога свайпа,
@@ -93,6 +93,21 @@ export function createTaskItem(task, { onOpen, onDone, onMenu, onDragAction, now
 
   const commitThreshold = () => swipeCommitThreshold(typeof item !== 'undefined' ? item.offsetWidth : 0);
 
+  // Доступное состояние свайпа для UI: направление, прогресс, порог.
+  let currentSwipe = { direction: null, progress: 0, thresholdMet: false, threshold: 0 };
+
+  const setSwipeState = (state) => {
+    currentSwipe = state;
+    if (item && item.setAttribute) {
+      item.setAttribute('data-swipe-direction', state.direction ?? '');
+      item.setAttribute('data-swipe-progress', String(Number(state.progress.toFixed(3))));
+      item.setAttribute('data-swipe-threshold-met', state.thresholdMet ? 'true' : 'false');
+    }
+  };
+
+  // Публичное состояние свайпа карточки (для UI/тестов).
+  const getSwipeState = () => ({ ...currentSwipe });
+
   const setTransform = (dx) => {
     if (item.style) {
       item.style.transform = dx ? `translateX(${Math.round(dx)}px)` : '';
@@ -159,7 +174,9 @@ export function createTaskItem(task, { onOpen, onDone, onMenu, onDragAction, now
           item.classList.add('task-item-tracking');
           setTransform(dx);
           resetSwipe();
-          if (Math.abs(dx) >= commitThreshold()) {
+          const state = swipeState(dx, typeof item !== 'undefined' ? item.offsetWidth : 0);
+          setSwipeState(state);
+          if (state.thresholdMet) {
             item.classList.add(dx > 0 ? 'task-item-swipe-right' : 'task-item-swipe-left');
           }
         }
@@ -169,6 +186,7 @@ export function createTaskItem(task, { onOpen, onDone, onMenu, onDragAction, now
           // Drag-жест: свайп не использовать, карточка не откроется (click подавлен через consumeSuppress).
           stopTracking();
           resetSwipe();
+          setSwipeState({ direction: null, progress: 0, thresholdMet: false, threshold: 0 });
           startX = null;
           startY = null;
           return;
@@ -181,6 +199,7 @@ export function createTaskItem(task, { onOpen, onDone, onMenu, onDragAction, now
         const action = swipeAction(dx, dy, commitThreshold());
         stopTracking();
         resetSwipe();
+        setSwipeState({ direction: null, progress: 0, thresholdMet: false, threshold: 0 });
         startX = null;
         startY = null;
         const dragged = Math.abs(dx) > DRAG_SUPPRESS_PX || Math.abs(dy) > DRAG_SUPPRESS_PX;
@@ -196,6 +215,7 @@ export function createTaskItem(task, { onOpen, onDone, onMenu, onDragAction, now
       pointercancel: () => {
         stopTracking();
         resetSwipe();
+        setSwipeState({ direction: null, progress: 0, thresholdMet: false, threshold: 0 });
         startX = null;
         startY = null;
         suppressClick = false;
@@ -203,6 +223,7 @@ export function createTaskItem(task, { onOpen, onDone, onMenu, onDragAction, now
       pointerleave: () => {
         stopTracking();
         resetSwipe();
+        setSwipeState({ direction: null, progress: 0, thresholdMet: false, threshold: 0 });
         startX = null;
         startY = null;
       },
@@ -221,6 +242,8 @@ export function createTaskItem(task, { onOpen, onDone, onMenu, onDragAction, now
 
   // Long-press drag (0.4.5): оверлей с зонами P0–P3 + «Удалить».
   drag = attachTaskDrag(item, task, { onAction: onDragAction, draggingClass: 'task-item-dragging' });
+
+  item.swipeState = getSwipeState;
 
   return item;
 }
