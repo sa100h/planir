@@ -99,6 +99,20 @@ class TestNode {
     this.offsetWidth = 300;
   }
 
+  querySelector(sel) {
+    const isClass = sel.startsWith('.');
+    const needle = isClass ? sel.slice(1) : sel;
+    const matches = (node) => isClass
+      ? (node.className ?? '').split(' ').includes(needle)
+      : node.tag === needle;
+    for (const node of this.childNodes) {
+      if (matches(node)) return node;
+      const found = node.querySelector?.(sel);
+      if (found) return found;
+    }
+    return null;
+  }
+
   get firstChild() {
     return this.childNodes[0] ?? null;
   }
@@ -306,10 +320,10 @@ test('drag-follow: карточка следует за пальцем (translat
   });
   dispatch(item, 'pointerdown', { clientX: 0, clientY: 0 });
   dispatch(item, 'pointermove', { clientX: 40, clientY: 2 });
-  assert.equal(item.style.transform, 'translateX(40px)');
+  assert.equal(item.querySelector('.task-item-card').style.transform, 'translateX(40px)');
   assert.ok(item.className.includes('task-item-tracking'));
   dispatch(item, 'pointerup', { clientX: 40, clientY: 2 });
-  assert.equal(item.style.transform, '');
+  assert.equal(item.querySelector('.task-item-card').style.transform, '');
   assert.ok(!item.className.includes('task-item-tracking'));
 });
 
@@ -326,7 +340,7 @@ test('drag-follow: сдвиг < порога — без срабатывания
   dispatch(item, 'pointermove', { clientX: 40, clientY: 2 });
   dispatch(item, 'pointerup', { clientX: 40, clientY: 2 });
   assert.deepEqual(calls, { done: 0, menu: 0 });
-  assert.equal(item.style.transform, '');
+  assert.equal(item.querySelector('.task-item-card').style.transform, '');
 });
 
 test('доступное состояние свайпа: data-атрибуты и getSwipeState', () => {
@@ -349,4 +363,64 @@ test('доступное состояние свайпа: data-атрибуты 
   assert.equal(item.getAttribute('data-swipe-direction'), '');
   assert.equal(item.getAttribute('data-swipe-threshold-met'), 'false');
   assert.equal(item.swipeState().direction, null);
+});
+
+test('индикаторы: свайп вправо — слева зелёный (стрелка), справа скрыт', () => {
+  const item = createTaskItem(task, {
+    now: new Date('2026-12-12T00:00:00Z'),
+    onOpen: () => {},
+    onDone: () => {},
+    onMenu: () => {},
+  });
+  item.offsetWidth = 300; // порог = 99
+  dispatch(item, 'pointerdown', { clientX: 0, clientY: 0 });
+  dispatch(item, 'pointermove', { clientX: 60, clientY: 0 });
+  const left = item.querySelector('.task-swipe-indicator-left');
+  const right = item.querySelector('.task-swipe-indicator-right');
+  assert.ok(Number(left.style.opacity) > 0, 'слева индикатор виден');
+  assert.equal(right.style.opacity, '0', 'справа индикатор скрыт');
+  assert.ok(left.querySelector('svg'), 'зелёный индикатор содержит стрелку');
+  assert.ok(!right.querySelector('svg') || right.style.opacity === '0', 'справа скрыт');
+});
+
+test('индикаторы: свайп влево — справа голубой (три полоски), слева скрыт', () => {
+  const item = createTaskItem(task, {
+    now: new Date('2026-12-12T00:00:00Z'),
+    onOpen: () => {},
+    onDone: () => {},
+    onMenu: () => {},
+  });
+  item.offsetWidth = 300;
+  dispatch(item, 'pointerdown', { clientX: 0, clientY: 0 });
+  dispatch(item, 'pointermove', { clientX: -60, clientY: 0 });
+  const left = item.querySelector('.task-swipe-indicator-left');
+  const right = item.querySelector('.task-swipe-indicator-right');
+  assert.ok(Number(right.style.opacity) > 0, 'справа индикатор виден');
+  assert.equal(left.style.opacity, '0', 'слева индикатор скрыт');
+  assert.ok(right.querySelector('svg'), 'голубой индикатор содержит иконку');
+});
+
+test('индикаторы: исчезают при pointercancel и при сбросе при отпускании', () => {
+  const item = createTaskItem(task, {
+    now: new Date('2026-12-12T00:00:00Z'),
+    onOpen: () => {},
+    onDone: () => {},
+    onMenu: () => {},
+  });
+  item.offsetWidth = 300;
+  dispatch(item, 'pointerdown', { clientX: 0, clientY: 0 });
+  dispatch(item, 'pointermove', { clientX: 60, clientY: 0 });
+  dispatch(item, 'pointercancel', { clientX: 0, clientY: 0 });
+  const left = item.querySelector('.task-swipe-indicator-left');
+  const right = item.querySelector('.task-swipe-indicator-right');
+  assert.equal(left.style.opacity, '0');
+  assert.equal(right.style.opacity, '0');
+
+  dispatch(item, 'pointerdown', { clientX: 0, clientY: 0 });
+  dispatch(item, 'pointermove', { clientX: 60, clientY: 0 });
+  dispatch(item, 'pointerup', { clientX: 60, clientY: 0 });
+  const left2 = item.querySelector('.task-swipe-indicator-left');
+  const right2 = item.querySelector('.task-swipe-indicator-right');
+  assert.equal(left2.style.opacity, '0');
+  assert.equal(right2.style.opacity, '0');
 });
