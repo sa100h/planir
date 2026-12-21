@@ -317,16 +317,26 @@ export function registerServiceWorker() {
     navigator.serviceWorker
       .register('/sw.js')
       .then((registration) => {
+        // iOS: controller может отсутствовать даже при установленном воркере —
+        // в этом случае баннер показываем только если воркер был активен при
+        // загрузке страницы (обновление между релизами), а не при первой установке.
+        const hadActiveWorkerAtLoad = !!registration?.active;
         // Уже существует ожидающий SW (новый релиз пришёл раньше этой загрузки).
         if (registration?.waiting) showUpdateBanner();
         registration?.addEventListener?.('updatefound', () => {
           const worker = registration.installing;
           if (!worker) return;
           worker.addEventListener('statechange', () => {
-            if (worker.state === 'installed' && (navigator.serviceWorker.controller || registration.waiting)) {
-              // Новый SW установлен, старый ещё держит страницу — предложить обновление.
-              // На iOS WKWebView `controller` может отсутствовать даже при установленном
-              // воркере, поэтому проверяем и `registration.waiting`.
+            if (worker.state !== 'installed') return;
+            // Chromium: страница контролируется старым SW.
+            if (navigator.serviceWorker.controller) {
+              showUpdateBanner();
+              return;
+            }
+            // iOS: controller может отсутствовать даже при установленном воркере,
+            // поэтому баннер показываем только если воркер был активен при загрузке
+            // (обновление между релизами), а не при первой установке с нуля.
+            if (hadActiveWorkerAtLoad && registration.waiting) {
               showUpdateBanner();
             }
           });
