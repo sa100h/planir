@@ -20,6 +20,7 @@ import { createTaskItem } from '../../components/task-item.js';
 import { createTaskEditSheet, draftFromTask } from '../../components/task-edit.js';
 import { createTaskMenuSheet } from '../../components/task-menu-sheet.js';
 import { matrixView } from './matrix-view.js';
+import { loadUserPriorities } from '../../lib/user-priorities.js';
 import { ganttView } from './gantt-view.js';
 import { calendarView } from './calendar-view.js';
 import {
@@ -118,7 +119,7 @@ export function listView(state, { onOpen, onDone, onMenu, onDragAction, onMore, 
 
   const visible = visibleTasks(state);
   const body = state.view === 'matrix'
-    ? matrixView(state, { onOpen, onDragAction })
+    ? matrixView(state, { onOpen, onDragAction, priorities: loadUserPriorities() })
     : el('ul', {
         className: 'task-list',
         children: visible.map((task) => createTaskItem(task, { onOpen, onDone, onMenu, onDragAction })),

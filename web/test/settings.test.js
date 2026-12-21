@@ -166,3 +166,118 @@ test('экран «Настройки» монтируется при standalone
   await tick();
   assert.match(container.textContent, /Настройки/);
 });
+
+// --- Секция «Свои приоритеты» (0.7.3) ──────────────────────────────────────────
+
+function walk(node) {
+  const out = [];
+  (function visit(n) {
+    if (!n) return;
+    out.push(n);
+    for (const child of n.childNodes ?? []) visit(child);
+  })(node);
+  return out;
+}
+
+function findByRole(node, role) {
+  return walk(node).find((n) => n.attributes?.get?.('data-role') === role) ?? null;
+}
+
+function dispatch(node, type, event = {}) {
+  const handlers = node.listeners?.get?.(type) ?? [];
+  for (const handler of handlers) handler({ target: node, ...event });
+}
+
+function makeStorage() {
+  const map = new Map();
+  return {
+    getItem: (k) => (map.has(k) ? map.get(k) : null),
+    setItem: (k, v) => { map.set(k, String(v)); },
+    removeItem: (k) => { map.delete(k); },
+    _map: map,
+  };
+}
+
+test('секция «Свои приоритеты»: монтируется, сохраняется и сбрасывается', async () => {
+  const { STORAGE_KEY, DEFAULT_PRIORITIES } = await import('../src/lib/user-priorities.js');
+  const { createSettingsScreen } = await import('../src/screens/settings/index.js');
+  const storage = makeStorage();
+  globalThis.localStorage = storage;
+  globalThis.document = new TestDocument();
+
+  const client = {
+    getMe: async () => ({ reminderOffsetMin: 30, notifyEnabled: true }),
+    listDevices: async () => ({ devices: [] }),
+    updateMe: async () => ({}),
+    deleteMe: async () => ({}),
+    deleteDevice: async () => ({}),
+    logoutPwa: async () => ({}),
+  };
+  const container = new TestNode('div');
+  const screen = createSettingsScreen({ client, container, standalone: true });
+  await screen.mount();
+  await tick();
+
+  const section = findByRole(container, 'priorities-section');
+  assert.ok(section, 'секция «Свои приоритеты» не смонтирована');
+  assert.match(section.textContent, /Свои приоритеты/);
+
+  // Оба ввода категории 0 доступны.
+  const nameInput = findByRole(section, 'priority-name-0');
+  const negInput = findByRole(section, 'priority-negative-name-0');
+  assert.ok(nameInput, 'нет ввода названия категории 0');
+  assert.ok(negInput, 'нет ввода отрицательного названия категории 0');
+
+  // Пользователь правит название категории 0 и сохраняет.
+  nameInput.value = 'дорого';
+  dispatch(nameInput, 'input');
+  await tick();
+  const saveButton = findByRole(section, 'priorities-save');
+  assert.ok(saveButton, 'нет кнопки «Сохранить»');
+  dispatch(saveButton, 'click');
+  await tick();
+
+  const saved = JSON.parse(storage.getItem(STORAGE_KEY));
+  assert.equal(saved[0].name, 'дорого');
+  assert.equal(saved[1].name, 'важно');
+
+  // Сброс восстанавливает дефолты.
+  const resetButton = findByRole(section, 'priorities-reset');
+  assert.ok(resetButton, 'нет кнопки «Сбросить»');
+  dispatch(resetButton, 'click');
+  await tick();
+  const afterReset = JSON.parse(storage.getItem(STORAGE_KEY));
+  assert.deepEqual(afterReset, DEFAULT_PRIORITIES);
+});
+
+test('секция «Свои приоритеты»: пустые названия отклоняются и не сохраняются', async () => {
+  const { STORAGE_KEY } = await import('../src/lib/user-priorities.js');
+  const { createSettingsScreen } = await import('../src/screens/settings/index.js');
+  const storage = makeStorage();
+  globalThis.localStorage = storage;
+  globalThis.document = new TestDocument();
+
+  const client = {
+    getMe: async () => ({ reminderOffsetMin: 30, notifyEnabled: true }),
+    listDevices: async () => ({ devices: [] }),
+    updateMe: async () => ({}),
+    deleteMe: async () => ({}),
+    deleteDevice: async () => ({}),
+    logoutPwa: async () => ({}),
+  };
+  const container = new TestNode('div');
+  const screen = createSettingsScreen({ client, container, standalone: true });
+  await screen.mount();
+  await tick();
+
+  const nameInput = findByRole(container, 'priority-name-0');
+  nameInput.value = '   ';
+  dispatch(nameInput, 'input');
+  await tick();
+  dispatch(findByRole(container, 'priorities-save'), 'click');
+  await tick();
+
+  assert.equal(storage.getItem(STORAGE_KEY), null, 'пустые названия не должны сохраняться');
+  const section = findByRole(container, 'priorities-section');
+  assert.match(section.textContent, /нельзя|не пуст|не должно|не длиннее|пуст/i);
+});

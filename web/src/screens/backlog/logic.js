@@ -4,6 +4,7 @@
 // страницы, что показать вместо списка. Проверяется юнит-тестами в Node.
 
 import { buildQuery, defaultFilters, hasActiveFilters, filterTasks } from '../../components/filters.js';
+import { DEFAULT_PRIORITIES } from '../../lib/user-priorities.js';
 
 /** Размер страницы списка задач. */
 export const PAGE_LIMIT = 50;
@@ -126,6 +127,41 @@ export const MATRIX_QUADRANTS = [
   { id: '2', icon: 'arrow-up', title: 'Срочно, менее' },
   { id: '3', icon: 'hourglass', title: 'Позже / Делег.' },
 ];
+
+/**
+ * Заголовки квадрантов матрицы с учётом пользовательских категорий.
+ *
+ * Если категории не заданы или равны дефолтам — возвращает эталонные подписи
+ * `MATRIX_QUADRANTS` (как раньше). Иначе — заголовки из двух категорий:
+ *   0 = A + B, 1 = ¬A + B, 2 = A + ¬B, 3 = ¬A + ¬B.
+ *
+ * @param {Array|null} priorities две категории [{name, negativeName}] или null.
+ * @returns {Array<{id: string, icon: string, title: string}>}
+ */
+export function matrixQuadrants(priorities = null) {
+  if (!Array.isArray(priorities) || priorities.length !== 2) {
+    return MATRIX_QUADRANTS;
+  }
+  const cat0 = priorities.find((c) => c?.position === 0);
+  const cat1 = priorities.find((c) => c?.position === 1);
+  if (!cat0 || !cat1) {
+    return MATRIX_QUADRANTS;
+  }
+  const isDefault =
+    cat0.name === DEFAULT_PRIORITIES[0].name &&
+    cat0.negativeName === DEFAULT_PRIORITIES[0].negativeName &&
+    cat1.name === DEFAULT_PRIORITIES[1].name &&
+    cat1.negativeName === DEFAULT_PRIORITIES[1].negativeName;
+  if (isDefault) {
+    return MATRIX_QUADRANTS;
+  }
+  return [
+    { id: '0', icon: 'flame', title: `${cat0.name} + ${cat1.name}` },
+    { id: '1', icon: 'bolt', title: `${cat1.name}, ${cat0.negativeName}` },
+    { id: '2', icon: 'arrow-up', title: `${cat0.name}, ${cat1.negativeName}` },
+    { id: '3', icon: 'hourglass', title: `${cat0.negativeName} + ${cat1.negativeName}` },
+  ];
+}
 
 /**
  * Собрать задачи в квадранты матрицы по приоритету (P0..P3).
