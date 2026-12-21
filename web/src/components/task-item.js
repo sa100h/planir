@@ -8,6 +8,12 @@
 //! порога → `onMenu(task)` (меню действий); иначе — обычный тап, `onOpen(task)`.
 //! Движение по вертикали или сдвиг < порога — свайпом не считается и ничего
 //! не запускает (вертикальный скролл списка не ломается).
+//!
+//! Индикаторы (0.7.2): на свободной стороне от карточки, против движения —
+//! свайп влево → справа голубой квадрат со тремя полосками (меню); свайп вправо
+//! → слева зелёный квадрат со стрелкой (выполнить). Индикатор обновляется в
+//! реальном времени по прогрессу смещения, плавно появляется/исчезает и не
+//! перекрывает карточку (она движется над ним, без layout shift).
 
 import { el, formatDue, isOverdue } from './dom.js';
 import { renderIcon } from './icons.js';
@@ -18,6 +24,9 @@ import { attachTaskDrag } from './drag-overlay.js';
 /** Порог сдвига для подавления клика: drag, не достигший порога свайпа,
  *  всё равно не должен раскрывать карточку (тап без сдвига — это `onOpen`). */
 const DRAG_SUPPRESS_PX = 12;
+
+/** Минимальный горизонтальный сдвиг, при котором показываем индикатор. */
+const INDICATOR_MIN_PX = 4;
 
 /**
  * Собрать строку списка.
@@ -74,15 +83,24 @@ export function createTaskItem(task, { onOpen, onDone, onMenu, onDragAction, now
       ? `task-item-p${priority}`
       : '';
 
+  // Индикатор справа: голубой квадрат со тремя полосками (меню) — свайп влево.
   const indicatorRight = el('span', {
     className: 'task-swipe-indicator task-swipe-indicator-right',
     attrs: { 'aria-hidden': 'true' },
-    children: [renderIcon('check')],
+    children: [renderIcon('menu')],
   });
+  // Индикатор слева: зелёный квадрат со стрелкой (выполнить) — свайп вправо.
   const indicatorLeft = el('span', {
     className: 'task-swipe-indicator task-swipe-indicator-left',
     attrs: { 'aria-hidden': 'true' },
-    children: [renderIcon('menu')],
+    children: [renderIcon('arrow-right')],
+  });
+
+  // Внутренний карточный контейнер — именно он движется за пальцем,
+  // поэтому индикаторы (абсолютные, на обёртке) остаются на свободной стороне.
+  const card = el('div', {
+    className: 'task-item-card',
+    children: [row, meta],
   });
 
   let startX = null;
@@ -96,6 +114,20 @@ export function createTaskItem(task, { onOpen, onDone, onMenu, onDragAction, now
   // Доступное состояние свайпа для UI: направление, прогресс, порог.
   let currentSwipe = { direction: null, progress: 0, thresholdMet: false, threshold: 0 };
 
+  // Показать/скрыть индикатор по прогрессу смещения (0..1).
+  const setIndicator = (node, progress) => {
+    if (!node) return;
+    const p = Number(progress);
+    if (!Number.isFinite(p) || p <= 0) {
+      node.style.opacity = '0';
+      node.style.transform = 'translateY(-50%) scale(0.55)';
+      return;
+    }
+    const clamped = Math.min(p, 1);
+    node.style.opacity = String(Math.min(0.2 + clamped, 1).toFixed(3));
+    node.style.transform = `translateY(-50%) scale(${(0.55 + 0.45 * clamped).toFixed(3)})`;
+  };
+
   const setSwipeState = (state) => {
     currentSwipe = state;
     if (item && item.setAttribute) {
@@ -103,14 +135,24 @@ export function createTaskItem(task, { onOpen, onDone, onMenu, onDragAction, now
       item.setAttribute('data-swipe-progress', String(Number(state.progress.toFixed(3))));
       item.setAttribute('data-swipe-threshold-met', state.thresholdMet ? 'true' : 'false');
     }
+    if (state.direction === 'right') {
+      setIndicator(indicatorLeft, state.progress);
+      setIndicator(indicatorRight, 0);
+    } else if (state.direction === 'left') {
+      setIndicator(indicatorRight, state.progress);
+      setIndicator(indicatorLeft, 0);
+    } else {
+      setIndicator(indicatorLeft, 0);
+      setIndicator(indicatorRight, 0);
+    }
   };
 
   // Публичное состояние свайпа карточки (для UI/тестов).
   const getSwipeState = () => ({ ...currentSwipe });
 
   const setTransform = (dx) => {
-    if (item.style) {
-      item.style.transform = dx ? `translateX(${Math.round(dx)}px)` : '';
+    if (card && card.style) {
+      card.style.transform = dx ? `translateX(${Math.round(dx)}px)` : '';
     }
   };
 
@@ -169,7 +211,7 @@ export function createTaskItem(task, { onOpen, onDone, onMenu, onDragAction, now
         const dx = event.clientX - startX;
         const dy = event.clientY - startY;
         // Горизонтальный жест: карточка следует за пальцем в реальном времени.
-        if (Math.abs(dx) > 4 && Math.abs(dx) > Math.abs(dy)) {
+        if (Math.abs(dx) > INDICATOR_MIN_PX && Math.abs(dx) > Math.abs(dy)) {
           tracking = true;
           item.classList.add('task-item-tracking');
           setTransform(dx);
@@ -228,7 +270,7 @@ export function createTaskItem(task, { onOpen, onDone, onMenu, onDragAction, now
         startY = null;
       },
     },
-    children: [indicatorRight, indicatorLeft, row, meta],
+    children: [indicatorRight, indicatorLeft, card],
   });
 
   if (overdue) {
