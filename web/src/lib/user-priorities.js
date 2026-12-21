@@ -20,6 +20,20 @@ export const DEFAULT_PRIORITIES = [
   { position: 1, name: 'важно', negativeName: 'не важно', isActive: true },
 ];
 
+/** Событие, диспатчаемое при смене настроек приоритетов (для перестроения матрицы). */
+export const PRIORITIES_CHANGED_EVENT = 'plannir:user-priorities-changed';
+
+/** Уведомить экраны о смене категорий приоритетов. Безопасно, если окружение не поддерживает события. */
+function notifyPrioritiesChanged() {
+  try {
+    if (typeof globalThis.CustomEvent === 'function' && typeof globalThis.dispatchEvent === 'function') {
+      globalThis.dispatchEvent(new globalThis.CustomEvent(PRIORITIES_CHANGED_EVENT));
+    }
+  } catch {
+    // Глобальные события не обязаны существовать в тестовом окружении.
+  }
+}
+
 /** Взять хранилище: переданное явно или глобальный localStorage (если доступен). */
 function defaultStorage() {
   try {
@@ -156,6 +170,7 @@ export function saveUserPriorities(storage, priorities) {
   } catch {
     return { ok: false, message: 'Хранилище недоступно — настройки не сохранены.' };
   }
+  notifyPrioritiesChanged();
   return { ok: true, priorities: validated.priorities };
 }
 
