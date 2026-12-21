@@ -109,7 +109,7 @@ body.compact .task-list {
   gap: 4px;
 }
 
-body.compact .task-item {
+body.compact .task-item-card {
   padding: 6px 10px;
 }
 
@@ -413,11 +413,11 @@ body.theme-light .chip-ico-blue {
 }
 
 /* Строка задачи: цветная подложка по категории (R3). */
-.task-item {
+.task-item-card {
   border: 1px solid transparent;
 }
 
-.task-item-p0 {
+.task-item-p0 .task-item-card {
   background: var(--p0-bg);
   border-color: var(--p0-bd);
 }
@@ -425,7 +425,7 @@ body.theme-light .chip-ico-blue {
 .task-item-p0 .task-title { color: var(--p0-tx); }
 .task-item-p0 .task-due { color: var(--p0-tx); opacity: 0.85; }
 
-.task-item-p1 {
+.task-item-p1 .task-item-card {
   background: var(--p1-bg);
   border-color: var(--p1-bd);
 }
@@ -433,7 +433,7 @@ body.theme-light .chip-ico-blue {
 .task-item-p1 .task-title { color: var(--p1-tx); }
 .task-item-p1 .task-due { color: var(--p1-tx); opacity: 0.85; }
 
-.task-item-p2 {
+.task-item-p2 .task-item-card {
   background: var(--p2-bg);
   border-color: var(--p2-bd);
 }
@@ -441,7 +441,7 @@ body.theme-light .chip-ico-blue {
 .task-item-p2 .task-title { color: var(--p2-tx); }
 .task-item-p2 .task-due { color: var(--p2-tx); opacity: 0.85; }
 
-.task-item-p3 {
+.task-item-p3 .task-item-card {
   background: var(--p3-bg);
   border-color: var(--p3-bd);
 }
@@ -449,7 +449,7 @@ body.theme-light .chip-ico-blue {
 .task-item-p3 .task-title { color: var(--p3-tx); }
 .task-item-p3 .task-due { color: var(--p3-tx); opacity: 0.85; }
 
-.task-item-done {
+.task-item-done .task-item-card {
   background: var(--done-bg);
   border-color: var(--done-bd);
 }
@@ -504,18 +504,27 @@ body.theme-light .chip-ico-blue {
   gap: 8px;
 }
 
+/* Обёртка строки: относительная, без визуальных стилей. Видимая карточка
+   — .task-item-card (двигается за пальцем); индикаторы — абсолютные на обёртке. */
 .task-item {
+  position: relative;
+  overflow: visible;
+}
+
+.task-item-card {
   padding: 10px 12px;
   border-radius: var(--radius);
   background: var(--bg-secondary);
   cursor: pointer;
+  transition: transform 220ms cubic-bezier(0.22, 0.9, 0.32, 1.1);
+  will-change: transform;
 }
 
 .task-item:focus-visible {
   outline: 2px solid var(--accent);
 }
 
-.task-item-overdue {
+.task-item-overdue .task-item-card {
   border-left: 3px solid var(--p0);
 }
 
@@ -1716,29 +1725,30 @@ body.compact .cancel-btn {
   width: 100%;
 }
 
-/* ── Быстрые свайпы карточки (0.3.0-10) ───────────────────────────────────── */
-.task-item {
+/* ── Быстрые свайпы карточки (0.3.0-10, индикаторы 0.7.2) ─────────────────────
+   Обёртка .task-item (relative, overflow: visible) держит индикаторы;
+   видимая карточка — .task-item-card (двигается за пальцем). */
+.task-item-card {
   position: relative;
-  overflow: hidden;
-  /* Отдача с snap-back при отпускании: трансформацию драйвит JS (translateX за пальцем),
-     а при сбросе — плавная анимация назад. */
-  transition: transform 220ms cubic-bezier(0.22, 0.9, 0.32, 1.1);
-  will-change: transform;
+  z-index: 1;
 }
 
-.task-item.task-item-tracking {
+.task-item.task-item-tracking .task-item-card {
   transition: none;
 }
 
 .task-swipe-indicator {
   position: absolute;
   top: 50%;
-  transform: translateY(-50%);
+  transform: translateY(-50%) scale(0.55);
   display: flex;
   align-items: center;
   justify-content: center;
+  width: 46px;
+  height: 46px;
+  border-radius: 13px;
   opacity: 0;
-  transition: opacity 140ms ease;
+  transition: opacity 140ms ease, transform 140ms ease;
   pointer-events: none;
   z-index: 0;
 }
@@ -1748,26 +1758,46 @@ body.compact .cancel-btn {
   height: 22px;
 }
 
-.task-swipe-indicator-right {
-  right: 14px;
-  color: #4ade80;
-}
-
+/* Свайп вправо → слева зелёный квадрат со стрелкой (выполнить). */
 .task-swipe-indicator-left {
-  left: 14px;
-  color: var(--accent);
+  left: 10px;
+  color: #4ade80;
+  background: rgba(74, 222, 128, 0.16);
+  border: 1px solid rgba(74, 222, 128, 0.45);
 }
 
-body.theme-light .task-swipe-indicator-right { color: #16a34a; }
+/* Свайп влево → справа голубой квадрат со тремя полосками (меню). */
+.task-swipe-indicator-right {
+  right: 10px;
+  color: #38bdf8;
+  background: rgba(56, 189, 248, 0.16);
+  border: 1px solid rgba(56, 189, 248, 0.45);
+}
 
-.task-item-swipe-right .task-swipe-indicator-right { opacity: 1; }
-.task-item-swipe-left .task-swipe-indicator-left { opacity: 1; }
-.task-item-swipe-right { border-color: #4ade80; }
-.task-item-swipe-left { border-color: var(--accent); }
-body.theme-light .task-item-swipe-right { border-color: #16a34a; }
+body.theme-light .task-swipe-indicator-left {
+  color: #16a34a;
+  background: rgba(22, 163, 74, 0.12);
+  border-color: rgba(22, 163, 74, 0.4);
+}
 
-.task-item > .task-item-row,
-.task-item > .task-meta {
+body.theme-light .task-swipe-indicator-right {
+  color: #0284c7;
+  background: rgba(2, 132, 199, 0.1);
+  border-color: rgba(2, 132, 199, 0.4);
+}
+
+/* Во время отслеживания карточки индикатор обновляется мгновенно (без transition). */
+.task-item.task-item-tracking .task-swipe-indicator {
+  transition: none;
+}
+
+.task-item-swipe-right .task-item-card { border-color: #4ade80; }
+.task-item-swipe-left .task-item-card { border-color: #38bdf8; }
+body.theme-light .task-item-swipe-right .task-item-card { border-color: #16a34a; }
+body.theme-light .task-item-swipe-left .task-item-card { border-color: #0284c7; }
+
+.task-item-card .task-item-row,
+.task-item-card .task-meta {
   position: relative;
   z-index: 1;
 }
