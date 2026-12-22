@@ -236,3 +236,32 @@ test('nav.js VIEWS id-м совпадают с VIEW_IDS из экрана (кн�
   const { VIEW_IDS } = await import('../src/screens/backlog/index.js');
   assert.deepEqual([...VIEWS.map((v) => v.id)].sort(), [...VIEW_IDS].sort());
 });
+
+// --- Пользовательские приоритеты: заголовки квадрантов ────────────────────────
+
+test('матрица: пользовательские категории → заголовки квадрантов из них', async () => {
+  const { STORAGE_KEY } = await import('../src/lib/user-priorities.js');
+  const map = new Map();
+  globalThis.localStorage = {
+    getItem: (k) => (map.has(k) ? map.get(k) : null),
+    setItem: (k, v) => { map.set(k, String(v)); },
+    removeItem: (k) => { map.delete(k); },
+  };
+  map.set(STORAGE_KEY, JSON.stringify([
+    { position: 0, name: 'дорого', negativeName: 'не дорого', isActive: true },
+    { position: 1, name: 'рискованно', negativeName: 'не рискованно', isActive: true },
+  ]));
+
+  const tasks = [makeTask('task-p0', 0)];
+  const { container } = await makeScreen(tasks, { view: 'matrix' });
+  const quads = findAllByClass(container, 'quad');
+  assert.equal(quads.length, 4);
+  const titles = quads.map((q) => findByClass(q, 'quad-ico')?.textContent?.replace(/\s+/g, ' ').trim() ?? '');
+  assert.match(titles[0], /дорого \+ рискованно/);
+  assert.match(titles[1], /рискованно, не дорого/);
+  assert.match(titles[2], /дорого, не рискованно/);
+  assert.match(titles[3], /не дорого \+ не рискованно/);
+
+  map.delete(STORAGE_KEY);
+  delete globalThis.localStorage;
+});
