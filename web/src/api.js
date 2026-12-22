@@ -370,6 +370,8 @@ export function createApiClient({
     deleteDevice: (id, options) => request('DELETE', `/auth/pwa/devices/${encodeURIComponent(id)}`, options),
     /** Справочник категорий пользователя (0.4.1). */
     listCategories: (options) => request('GET', '/categories', options),
+    /** Справочник пользовательских приоритетов (две оси) — 0.7.3. */
+    listPriorities: (options) => request('GET', '/priorities', options),
 
     /**
      * Последние ≤3 ошибок транспорта/API (§4): только статус, путь, время.

@@ -3,6 +3,7 @@
 // Один слой чтения данных для экранов:
 //   - `loadTasks`      — кэш → сеть; при ошибке сети — кэш + `offline: true`;
 //   - `loadCategories` — кэш → сеть; при ошибке сети — кэш + `offline: true`;
+//   - `loadPriorities` — кэш → сеть; при ошибке сети — кэш + `offline: true`;
 //   - `loadProfile`    — кэш → сеть; при ошибке сети — кэш + `offline: true`;
 //   - `loadCalendars`  — напрямую через клиент (сетевая сущность);
 //
@@ -81,6 +82,29 @@ export function createDataLayer({ api, store = null, onWarning = null }) {
       await store.putAll('categories', [...byId.values()]);
     } catch (error) {
       warn(`кэш категорий — ${error?.message ?? error}`);
+    }
+  }
+
+  async function readPriorities() {
+    if (!store) return [];
+    try {
+      return await store.readAll('priorities');
+    } catch {
+      return [];
+    }
+  }
+
+  async function savePriorities(fresh) {
+    if (!store) return;
+    try {
+      const existing = await readPriorities();
+      const byId = new Map((existing || []).map((c) => [c.id, c]));
+      for (const c of Array.isArray(fresh) ? fresh : []) {
+        if (c && c.id != null) byId.set(c.id, c);
+      }
+      await store.putAll('priorities', [...byId.values()]);
+    } catch (error) {
+      warn(`кэш приоритетов — ${error?.message ?? error}`);
     }
   }
 
@@ -177,6 +201,31 @@ export function createDataLayer({ api, store = null, onWarning = null }) {
   }
 
   /**
+   * Загрузить категории приоритетов с read-through кэшем (0.7.3).
+   *
+   * @param {{ onCache?: (snapshot: { priorities: Array }) => void }} [options]
+   * @returns {Promise<{ priorities: Array, offline: boolean, error?: unknown }>}
+   */
+  async function loadPriorities({ onCache = null } = {}) {
+    const cached = await readPriorities();
+    if (onCache && cached.length > 0) {
+      try {
+        onCache({ priorities: cached });
+      } catch {
+        /* хук не должен ронять загрузку */
+      }
+    }
+    try {
+      const data = await api.listPriorities();
+      const fresh = Array.isArray(data?.priorities) ? data.priorities : Array.isArray(data) ? data : [];
+      await savePriorities(fresh);
+      return { priorities: fresh, offline: false };
+    } catch (error) {
+      return { priorities: cached, offline: true, error };
+    }
+  }
+
+  /**
    * Список календарей — требует сети (не кэшируется, ТЗ §5.1: кэшируются
    * tasks/categories/profile). Экран всё же читает через слой.
    */
@@ -185,5 +234,5 @@ export function createDataLayer({ api, store = null, onWarning = null }) {
     return { calendars: res?.calendars ?? [] };
   }
 
-  return { loadTasks, loadCategories, loadProfile, loadCalendars };
+  return { loadTasks, loadCategories, loadPriorities, loadProfile, loadCalendars };
 }
