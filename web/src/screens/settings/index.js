@@ -45,8 +45,16 @@ import {
   formatDeviceTime,
   loadDevicesList,
 } from './devices-section.js';
+import { renderPrioritiesSection } from './priorities-section.js';
+import {
+  loadUserPriorities,
+  saveUserPriorities,
+  resetUserPriorities,
+  STORAGE_KEY,
+} from '../../lib/user-priorities.js';
 
 export {
+  STORAGE_KEY,
   OFFSET_MIN,
   OFFSET_MAX,
   isIOSUserAgent,
@@ -102,6 +110,10 @@ export function createSettingsScreen({
     devices: [],
     devicesNotice: null,
     installOpen: false,
+    priorities: loadUserPriorities(),
+    prioritiesErrors: {},
+    prioritiesSaving: false,
+    prioritiesNotice: null,
   };
 
   function isIOS() {
@@ -135,6 +147,48 @@ export function createSettingsScreen({
 
   function save() {
     return saveReminders({ state, client, render });
+  }
+
+  function priorityFieldChange(position, field, value) {
+    const next = state.priorities.map((cat) => {
+      if (cat.position !== position) return cat;
+      return { ...cat, [field]: value };
+    });
+    state.priorities = next;
+    state.prioritiesErrors = {};
+    state.prioritiesNotice = null;
+    render();
+  }
+
+  function savePriorities() {
+    const result = saveUserPriorities(state.priorities);
+    if (!result.ok) {
+      if (result.errors) {
+        state.prioritiesErrors = result.errors;
+        state.prioritiesNotice = null;
+      } else {
+        state.prioritiesNotice = { kind: 'error', text: result.message ?? 'Не удалось сохранить настройки.' };
+      }
+      render();
+      return;
+    }
+    state.priorities = result.priorities;
+    state.prioritiesErrors = {};
+    state.prioritiesNotice = { kind: 'success', text: 'Настройки приоритетов сохранены.' };
+    render();
+  }
+
+  function resetPriorities() {
+    const result = resetUserPriorities();
+    if (!result.ok) {
+      state.prioritiesNotice = { kind: 'error', text: result.message ?? 'Не удалось сбросить настройки.' };
+      render();
+      return;
+    }
+    state.priorities = result.priorities;
+    state.prioritiesErrors = {};
+    state.prioritiesNotice = { kind: 'info', text: 'Восстановлены значения по умолчанию.' };
+    render();
   }
 
   async function removeAll() {
@@ -249,6 +303,17 @@ export function createSettingsScreen({
             onSave: () => save(),
           }),
           renderNotice({ state }),
+          renderPrioritiesSection({
+            state: {
+              priorities: state.priorities,
+              errors: state.prioritiesErrors,
+              saving: state.prioritiesSaving,
+              notice: state.prioritiesNotice,
+            },
+            onFieldChange: (position, field, value) => priorityFieldChange(position, field, value),
+            onSave: () => savePriorities(),
+            onReset: () => resetPriorities(),
+          }),
           renderInstallSection({
             state,
             standalone,

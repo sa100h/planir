@@ -266,7 +266,19 @@ export function createAppShell({ client, dataLayer, offlineStore, outbox, isStan
       view = id;
       savePref(VIEW_KEY, id);
       dock.refresh(id);
-      screens.backlog.setView?.(id);
+      const backlog = screens.backlog;
+      if (currentScreenId === 'backlog') {
+        // Уже на backlog: переключить вид внутри экрана (no-op, если вид прежний).
+        backlog?.setView?.(id);
+        return;
+      }
+      // Экран backlog не активен (например, «Настройки»): синхронизируем вид
+      // внутри экрана, если он отличается, затем показываем его — он отрисуется
+      // с актуальным state.view.
+      if (backlog && backlog.view !== id) {
+        backlog.setView?.(id);
+      }
+      show('backlog').catch(() => {});
     },
     // Кнопка «+» открывается жестом (onText → show('create')), а НЕ через
     // dock-onAdd: нативный click по кнопке после записи/отмены открывать
