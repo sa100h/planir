@@ -4,6 +4,7 @@
 // страницы, что показать вместо списка. Проверяется юнит-тестами в Node.
 
 import { buildQuery, defaultFilters, hasActiveFilters, filterTasks } from '../../components/filters.js';
+import { DEFAULT_PRIORITIES } from '../../lib/user-priorities.js';
 
 /** Размер страницы списка задач. */
 export const PAGE_LIMIT = 50;
@@ -128,23 +129,157 @@ export const MATRIX_QUADRANTS = [
 ];
 
 /**
- * Собрать задачи в квадранты матрицы по приоритету (P0..P3).
+ * Старый маппинг приоритета 0..3 → значения осей (позиция 0 = A, позиция 1 = B).
+ * Совпадает с миграцией 0.7.3 (priority 0→t/t, 1→f/t, 2→t/f, 3→f/f).
+ */
+const LEGACY_AXIS = {
+  0: { a: true, b: true },
+  1: { a: false, b: true },
+  2: { a: true, b: false },
+  3: { a: false, b: false },
+};
+
+/**
+ * Маппинг старого целого приоритета (0..3) → значения осей. Неизвестное
+ * значение — null (задача уйдёт в `other` и не попадёт в матрицу).
+ */
+export function priorityToAxis(priority) {
+  if (priority === null || priority === undefined) {
+    return null;
+  }
+  if (typeof priority === 'string' && !priority.trim()) {
+    return null;
+  }
+  const p = Number(priority);
+  if (!Number.isInteger(p)) {
+    return null;
+  }
+  return LEGACY_AXIS[p] ?? null;
+}
+
+/**
+ * Значения осей задачи: {a, b} по двум пользовательским категориям.
  *
- * Задачи с приоритетом вне 0..3 (или без приоритета) попадают в `other` —
- * рендер матрицы их не показывает (список при этом их покажет).
+ * Если у задачи есть `priorities` (массив `{position, isSet}` либо
+ * `{categoryId, isSet}` — формат API 0.7.3), они читаются приоритетом;
+ * иначе — по старому полю `priority`. Отсутствующие строки читаются как
+ * `false` (в четвёртый квадрант).
+ *
+ * @param {object} task
+ * @param {Array|null} [priorities] две категории (для разрешения categoryId).
+ * @returns {{a: boolean, b: boolean}|null}
+ */
+export function taskAxisValues(task, priorities = null) {
+  const raw = task?.priorities;
+  if (Array.isArray(raw) && raw.length > 0) {
+    const byPosition = new Map();
+    for (const item of raw) {
+      if (!item || typeof item !== 'object') {
+        continue;
+      }
+      if (typeof item.position === 'number') {
+        byPosition.set(item.position, Boolean(item.isSet));
+        continue;
+      }
+      if (typeof item.categoryId === 'string' && Array.isArray(priorities)) {
+        const cat = priorities.find((c) => c?.id === item.categoryId);
+        if (cat && typeof cat.position === 'number') {
+          byPosition.set(cat.position, Boolean(item.isSet));
+        }
+      }
+    }
+    if (byPosition.size > 0) {
+      return { a: byPosition.get(0) === true, b: byPosition.get(1) === true };
+    }
+  }
+  return priorityToAxis(task?.priority);
+}
+
+/**
+ * Готовность матрицы к показу: ровно две активные категории с заполненными
+ * названиями и отрицательными названиями. Иначе — CTA вместо сетки.
+ *
+ * @param {Array|null} priorities две категории.
+ * @returns {{ok: boolean, reason: string|null}}
+ */
+export function matrixReadiness(priorities) {
+  if (!Array.isArray(priorities) || priorities.length !== 2) {
+    return { ok: false, reason: 'missing' };
+  }
+  const cat0 = priorities.find((c) => c?.position === 0);
+  const cat1 = priorities.find((c) => c?.position === 1);
+  if (!cat0 || !cat1) {
+    return { ok: false, reason: 'missing' };
+  }
+  for (const cat of [cat0, cat1]) {
+    if (cat.isActive === false) {
+      return { ok: false, reason: 'inactive' };
+    }
+    if (!String(cat.name ?? '').trim() || !String(cat.negativeName ?? '').trim()) {
+      return { ok: false, reason: 'invalid' };
+    }
+  }
+  return { ok: true, reason: null };
+}
+
+/**
+ * Заголовки квадрантов матрицы с учётом пользовательских категорий.
+ *
+ * Если категории не заданы или равны дефолтам — возвращает эталонные подписи
+ * `MATRIX_QUADRANTS` (как раньше). Иначе — заголовки из двух категорий:
+ *   0 = A + B, 1 = ¬A + B, 2 = A + ¬B, 3 = ¬A + ¬B.
+ *
+ * @param {Array|null} priorities две категории [{name, negativeName}] или null.
+ * @returns {Array<{id: string, icon: string, title: string}>}
+ */
+export function matrixQuadrants(priorities = null) {
+  if (!Array.isArray(priorities) || priorities.length !== 2) {
+    return MATRIX_QUADRANTS;
+  }
+  const cat0 = priorities.find((c) => c?.position === 0);
+  const cat1 = priorities.find((c) => c?.position === 1);
+  if (!cat0 || !cat1) {
+    return MATRIX_QUADRANTS;
+  }
+  const isDefault =
+    cat0.name === DEFAULT_PRIORITIES[0].name &&
+    cat0.negativeName === DEFAULT_PRIORITIES[0].negativeName &&
+    cat1.name === DEFAULT_PRIORITIES[1].name &&
+    cat1.negativeName === DEFAULT_PRIORITIES[1].negativeName;
+  if (isDefault) {
+    return MATRIX_QUADRANTS;
+  }
+  return [
+    { id: '0', icon: 'flame', title: `${cat0.name} + ${cat1.name}` },
+    { id: '1', icon: 'bolt', title: `${cat1.name}, ${cat0.negativeName}` },
+    { id: '2', icon: 'arrow-up', title: `${cat0.name}, ${cat1.negativeName}` },
+    { id: '3', icon: 'hourglass', title: `${cat0.negativeName} + ${cat1.negativeName}` },
+  ];
+}
+
+/**
+ * Собрать задачи в квадранты матрицы по значениям осей пользовательских
+ * категорий (позиция 0 = A, позиция 1 = B). Квадранты:
+ *   0 = A + B, 1 = ¬A + B, 2 = A + ¬B, 3 = ¬A + ¬B.
+ *
+ * Задачи, у которых нет ни значений осей, ни старого приоритета, попадают в
+ * `other` — рендер матрицы их не показывает (список при этом их покажет).
  *
  * @param {Array} tasks задачи (обычно `visibleTasks(state)`).
+ * @param {Array|null} [priorities] две пользовательские категории (для
+ *   разрешения `categoryId` в `task.priorities`).
  * @returns {{'0': Array, '1': Array, '2': Array, '3': Array, other: Array}}
  */
-export function groupMatrix(tasks) {
+export function groupMatrix(tasks, priorities = null) {
   const groups = { '0': [], '1': [], '2': [], '3': [], other: [] };
   for (const task of tasks ?? []) {
-    const priority = String(task?.priority ?? '');
-    if (MATRIX_QUADRANTS.some((quad) => quad.id === priority)) {
-      groups[priority].push(task);
-    } else {
+    const values = taskAxisValues(task, priorities);
+    if (!values) {
       groups.other.push(task);
+      continue;
     }
+    const quadrant = values.a ? (values.b ? '0' : '2') : (values.b ? '1' : '3');
+    groups[quadrant].push(task);
   }
   return groups;
 }

@@ -9,7 +9,7 @@
 import { el, formatDue } from '../../components/dom.js';
 import { renderIcon } from '../../components/icons.js';
 import { attachTaskDrag } from '../../components/drag-overlay.js';
-import { MATRIX_QUADRANTS, groupMatrix, visibleTasks } from './logic.js';
+import { matrixQuadrants, matrixReadiness, groupMatrix, visibleTasks } from './logic.js';
 
 /** Одна мини-карточка задачи в квадранте. */
 function quadItem(task, { onOpen, onDragAction, now }) {
@@ -90,15 +90,31 @@ function quad(quadDef, items, { onOpen, onDragAction, now }) {
  * @param {(task: object, action: object) => void} [options.onDragAction]
  *   long-press drag: `{ type: 'priority', priority }` | `{ type: 'delete' }` | null (отмена).
  * @param {Date} [options.now] текущее время (для испытаний).
+ * @param {Array|null} [options.priorities] две пользовательские категории
+ *   (из `lib/user-priorities.js`); по умолчанию — дефолтные подписи квадрантов.
  * @returns {HTMLElement}
  */
-export function matrixView(state, { onOpen, onDragAction, now = new Date() } = {}) {
-  const groups = groupMatrix(visibleTasks(state));
+export function matrixView(state, { onOpen, onDragAction, now = new Date(), priorities = null } = {}) {
+  const readiness = matrixReadiness(priorities);
+  if (!readiness.ok) {
+    return el('div', {
+      className: 'matrix-cta',
+      attrs: { role: 'status' },
+      children: [
+        el('div', { className: 'matrix-cta-title', text: 'Настройте категории приоритетов' }),
+        el('div', {
+          className: 'matrix-cta-text',
+          text: 'Задайте две категории «Свои приоритеты» в настройках — матрица перестроит подписи и распределение задач.',
+        }),
+      ],
+    });
+  }
+  const groups = groupMatrix(visibleTasks(state), priorities);
   return el('div', {
     className: 'matrix',
     attrs: { 'aria-label': 'Матрица Эйзенхауэра' },
-    children: MATRIX_QUADRANTS.map((quadDef) =>
-      quad(quadDef, groups[quadDef.id], { onOpen, onDragAction, now }),
+    children: matrixQuadrants(priorities).map((quadDef) =>
+      quad(quadDef, groups[quadDef.id] ?? [], { onOpen, onDragAction, now }),
     ),
   });
 }

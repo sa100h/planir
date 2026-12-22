@@ -8,4 +8,5 @@
 
 pub mod calendar;
 pub mod category;
+pub mod priority;
 pub mod task;

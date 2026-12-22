@@ -1,3 +1,20 @@
+# Планир 0.7.3 — «Свои приоритеты»: пользовательские категории, матрица 4 квадранта, P1 фикс дока
+
+## v0.7.3 (2026-12-22)
+
+### По заявке #17126e11: Свои приоритеты
+- **Экран «Свои приоритеты»** (`web/src/screens/settings/priorities-section.js` + `web/src/lib/user-priorities.js`): две пользовательские категории (срочно/важно по умолчанию), правка названий с валидацией (пустые/дубликаты/>40 символов), localStorage, сброс к дефолтам; `web/src/screens/settings/index.js` подключён к секции.
+- **Матрица 4 квадранта** (`web/src/screens/backlog/matrix-view.js` + `logic.js`): квадранты фильтруют задачи по значениям пользовательских осей `task.priorities` ({a,b}) с legacy-фолбэком из `task.priority` (срочно→a, важно→b); пустые состояния с CTA («Заполните оси в карточке»/«Задач по выбранной оси нет»); `web/test/matrix-quadrants.test.js` (297 строк), `matrix-view.test.js`.
+- **Backend оси приоритетов** (`src/priorities/`, `migrations/20261221000000_user_priorities.sql`): миграция `user_priorities` + `task_priority_values` (backfill из `tasks.priority`), модуль `priorities` (`list_or_seed`), GET `/api/v1/priorities` (см. `src/http/routes/priorities.rs`), `Task.priorities` (`src/tasks/domain.rs` + DTO), PATCH-обработчик сохраняет `priorities`.
+- **P1-фикс дока активного вида** (`web/src/components/app-shell.js`): `onSelectView` из не-backlog экрана (settings) синхронизирует вид внутри backlog и вызывает `show('backlog')`.
+- **Frontend-склейка backend** (`web/src/api.js` `listPriorities`, `web/src/offline/data.js` `loadPriorities`, `web/src/components/task-edit.js` оси в edit-sheet с legacy-fallback, `web/src/screens/backlog/flow.js` optimistic-patch `priorities`) — экран настроек и матрица остаются localStorage-based в этом релизе (backend-читающий флоу — follow-up).
+
+### Раскатка
+Образ публикуется по тегу `v0.7.3` в `ghcr.io/sa100h/planir` (`release.yml`); прод обновляется `podman auto-update`.
+Откат — тег `v0.7.2`.
+
+---
+
 # Планир 0.7.2 — фикс кнопки «Перезагрузить» + работа свайпа карточек
 
 ## v0.7.2 (2026-12-21)

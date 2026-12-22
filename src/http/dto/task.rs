@@ -31,7 +31,7 @@ use uuid::Uuid;
 use crate::error::AppError;
 use crate::tasks::domain::{
     DEFAULT_PRIORITY, NewTask, PRIORITY_MAX, PRIORITY_MIN, TAGS_MAX_COUNT, Task, TaskClear,
-    TaskPatch, TaskStatus,
+    TaskPatch, TaskPriorityValue, TaskStatus,
 };
 use crate::tasks::repo::{MAX_LIST_LIMIT, TaskCounts, TaskFilter, TaskSlice};
 
@@ -79,6 +79,9 @@ pub struct CreateTaskRequest {
     /// 200 без дубля. Невалидный UUID — 422 (слоёв разбора тела).
     #[serde(default)]
     pub id: Option<Uuid>,
+    /// Значения по пользовательским осям (по одной строке на категорию).
+    #[serde(default)]
+    pub priorities: Vec<TaskPriorityValue>,
 }
 
 impl CreateTaskRequest {
@@ -92,6 +95,7 @@ impl CreateTaskRequest {
             start_at: self.start_at,
             remind_at: self.remind_at,
             priority: self.priority,
+            priorities: self.priorities,
             tags: self.tags,
             status: self.status,
         }
@@ -133,6 +137,9 @@ pub struct UpdateTaskRequest {
     /// Новый статус (проверяется машиной переходов).
     #[serde(default)]
     pub status: Option<TaskStatus>,
+    /// Новые значения осей (полная замена набора; отсутствие поля — не трогать).
+    #[serde(default)]
+    pub priorities: Option<Vec<TaskPriorityValue>>,
     /// База "изменена после" (ТЗ §5.2): если `task.updatedAt > base_updated_at` —
     /// 409. Приоритет над заголовком `If-Unmodified-Since` ниже обработчика (там
     /// заголовок приоритетнее).
@@ -179,6 +186,7 @@ impl UpdateTaskRequest {
             start_at,
             remind_at: self.remind_at,
             priority: self.priority,
+            priorities: self.priorities,
             tags: self.tags,
             status: self.status,
         };
@@ -629,6 +637,7 @@ mod tests {
             status: TaskStatus::Backlog,
             priority: DEFAULT_PRIORITY,
             tags: Vec::new(),
+            priorities: Vec::new(),
             created_at: Utc::now(),
             updated_at: Utc::now(),
         };
@@ -675,6 +684,7 @@ mod tests {
             status: TaskStatus::Backlog,
             priority: DEFAULT_PRIORITY,
             tags: Vec::new(),
+            priorities: Vec::new(),
             created_at: Utc::now(),
             updated_at: Utc::now(),
         };

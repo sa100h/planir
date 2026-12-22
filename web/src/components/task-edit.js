@@ -56,8 +56,15 @@ export function cleanTags(tags) {
   return out;
 }
 
-/** Собрать черновик из задачи (все поля, которые правит экран). */
-export function draftFromTask(task) {
+/**
+ * Собрать черновик из задачи (все поля, которые правит экран).
+ *
+ * @param {object} task задача.
+ * @param {Array|null} [priorities] две категории (из GET /priorities) — для
+ *   разрешения `task.priorities` в per-position значения.
+ */
+export function draftFromTask(task, priorities = null) {
+  const axisValues = resolveAxisValues(task, priorities);
   return {
     title: task.title ?? '',
     description: task.description ?? '',
@@ -66,8 +73,44 @@ export function draftFromTask(task) {
     noTime: Boolean(task.dueAt) && !task.dueHasTime,
     startDate: task.startAt ? toLocalDateString(new Date(task.startAt)) : '',
     priority: Number.isInteger(task.priority) ? task.priority : DEFAULT_PRIORITY,
+    priorities: axisValues,
     tags: cleanTags(task.tags),
   };
+}
+
+/**
+ * Разрешить значения осей задачи: `{0: bool, 1: bool}`.
+ *
+ * Источник — `task.priorities` (массив `{categoryId, isSet}`), привязанный к
+ * стабильным id категорий. Если нет значений — legacy `task.priority` (0..3):
+ * 0→{0:true,1:true}, 1→{0:false,1:true}, 2→{0:true,1:false}, 3→{0:false,1:false}.
+ * Если и legacy нет — дефолт {0:false, 1:false}.
+ */
+export function resolveAxisValues(task, priorities = null) {
+  const values = Array.isArray(task?.priorities) ? task.priorities : null;
+  if (values && values.length > 0) {
+    const result = { 0: false, 1: false };
+    for (const value of values) {
+      if (!value || typeof value !== 'object') continue;
+      const position = categoryPosition(priorities, value.categoryId);
+      if (position === 0 || position === 1) {
+        result[position] = Boolean(value.isSet);
+      }
+    }
+    return result;
+  }
+  const legacy = Number(task?.priority);
+  if (legacy === 0) return { 0: true, 1: true };
+  if (legacy === 1) return { 0: false, 1: true };
+  if (legacy === 2) return { 0: true, 1: false };
+  if (legacy === 3) return { 0: false, 1: false };
+  return { 0: false, 1: false };
+}
+
+function categoryPosition(priorities, categoryId) {
+  if (!Array.isArray(priorities) || !categoryId) return null;
+  const cat = priorities.find((c) => c?.id === categoryId);
+  return cat && Number.isInteger(cat.position) ? cat.position : null;
 }
 
 /** Реальное время задачи из составного ввода (или `null`). */
@@ -92,7 +135,7 @@ function parseDateInput(date, time = '') {
  * @returns {{valid: boolean, errors: Object<string, string>, payload: object|null}}
  * payload — тело PATCH: `null` у поля означает «очистить».
  */
-export function checkEditDraft(draft, now = new Date()) {
+export function checkEditDraft(draft, now = new Date(), prioritiesList = null) {
   const errors = {};
   const title = String(draft.title ?? '').trim();
   if (title.length < TITLE_MIN_LEN || title.length > TITLE_MAX_LEN) {
@@ -146,6 +189,18 @@ export function checkEditDraft(draft, now = new Date()) {
     payload.startAt = null;
   }
   payload.priority = Number(draft.priority);
+  // Значения осей — сериализуются в {categoryId, isSet} для бэкенда (0.7.3).
+  if (draft.priorities && typeof draft.priorities === 'object') {
+    const axes = [];
+    for (const [position, isSet] of Object.entries(draft.priorities)) {
+      const cat = Array.isArray(prioritiesList) ? prioritiesList.find((c) => c?.position === Number(position)) : null;
+      if (!cat) continue;
+      axes.push({ categoryId: cat.id, isSet: Boolean(isSet) });
+    }
+    if (axes.length > 0) {
+      payload.priorities = axes;
+    }
+  }
   return { valid: true, errors: {}, payload };
 }
 
@@ -158,6 +213,9 @@ export function checkEditDraft(draft, now = new Date()) {
  * @param {Array<{id: string, name: string}>} [options.categories] категории
  *   справочника `GET /categories` (человекочитаемые имена). Теги задачи без
  *   категории в справочнике показываются тоже — чтобы их можно было снять.
+ * @param {Array<{id: string, position: number, name: string, negativeName: string, isActive: boolean}>|null} [options.priorities]
+ *   две категории приоритетов (из `GET /priorities`) — для переключателей
+ *   значений задач (0.7.3). Если не переданы — показывается legacy-приоритет.
  * @param {boolean} [options.saving] идут дозапросы.
  * @param {string|null} [options.errorMessage] общая ошибка действия.
  * @param {Object<string, string>} [options.fieldErrors] ошибки по полям.
@@ -172,6 +230,7 @@ export function createTaskEditSheet({
   task,
   draft,
   categories = [],
+  priorities = null,
   saving = false,
   errorMessage = null,
   fieldErrors = {},
@@ -243,19 +302,58 @@ export function createTaskEditSheet({
     on: { input: (event) => setField('startDate', event.target.value) },
   });
 
-  // Приоритет — 4 кнопки P0..P3.
-  const priorityRow = el('div', {
-    className: 'sheet-segmented',
-    attrs: { role: 'group', 'aria-label': 'Приоритет' },
-    children: [0, 1, 2, 3].map((priority) =>
-      el('button', {
-        className: `sheet-segment${values.priority === priority ? ' selected' : ''}`,
-        text: `P${priority}`,
-        attrs: { type: 'button', 'aria-pressed': values.priority === priority ? 'true' : 'false' },
-        on: { click: () => setField('priority', priority) },
+  // Значения по пользовательским осям (0.7.3): по одному переключателю на
+  // категорию. Если категории не загружены — fallback на legacy P0..P3.
+  const activePriorities = Array.isArray(priorities)
+    ? priorities.filter((c) => c && c.isActive !== false)
+    : [];
+  const axisValues = (values.priorities && typeof values.priorities === 'object')
+    ? { 0: Boolean(values.priorities[0]), 1: Boolean(values.priorities[1]) }
+    : { 0: false, 1: false };
+
+  let priorityRow;
+  if (activePriorities.length >= 2) {
+    priorityRow = el('div', {
+      className: 'sheet-axes',
+      attrs: { role: 'group', 'aria-label': 'Значения по категориям' },
+      children: activePriorities.map((cat) => {
+        const position = cat.position;
+        const checked = Boolean(axisValues[position]);
+        const checkbox = el('input', {
+          className: 'sheet-axis-checkbox',
+          attrs: { type: 'checkbox', name: `axis-${position}`, 'aria-label': cat.name },
+          on: {
+            change: (event) => {
+              const next = { ...axisValues, [position]: event.target.checked };
+              setField('priorities', next);
+            },
+          },
+        });
+        checkbox.checked = checked;
+        return el('label', {
+          className: 'sheet-axis',
+          children: [
+            checkbox,
+            el('span', { className: 'sheet-axis-text', text: cat.name }),
+          ],
+        });
       }),
-    ),
-  });
+    });
+  } else {
+    // Fallback: legacy 4 кнопки P0..P3.
+    priorityRow = el('div', {
+      className: 'sheet-segmented',
+      attrs: { role: 'group', 'aria-label': 'Приоритет' },
+      children: [0, 1, 2, 3].map((priority) =>
+        el('button', {
+          className: `sheet-segment${values.priority === priority ? ' selected' : ''}`,
+          text: `P${priority}`,
+          attrs: { type: 'button', 'aria-pressed': values.priority === priority ? 'true' : 'false' },
+          on: { click: () => setField('priority', priority) },
+        }),
+      ),
+    });
+  }
 
   // Статус: только разрешённые переходы (зеркало домена — как в statuses.js).
   const statusButtons = statusChoices(task.status).map((choice) =>
@@ -382,7 +480,7 @@ export function createTaskEditSheet({
           el('div', {
             className: 'sheet-field',
             children: [
-              el('span', { className: 'sheet-field-label', text: 'Приоритет' }),
+              el('span', { className: 'sheet-field-label', text: 'Значения' }),
               priorityRow,
               fieldError('priority'),
             ],
@@ -416,7 +514,7 @@ export function createTaskEditSheet({
                 className: 'button button-primary',
                 text: saving ? 'Сохраняю…' : 'Сохранить',
                 attrs: { type: 'button', disabled: saving ? 'disabled' : null },
-                on: { click: () => onSave?.({ ...values }) },
+                on: { click: () => onSave?.({ ...values, priorities: values.priorities ?? null }) },
               }),
             ],
           }),

@@ -147,7 +147,7 @@ export async function editSelectedTask(ctx, draft) {
   if (!task || state.busy) {
     return;
   }
-  const { valid, errors, payload } = checkEditDraft(draft);
+  const { valid, errors, payload } = checkEditDraft(draft, new Date(), state.priorities ?? null);
   if (!valid) {
     state.fieldErrors = errors;
     state.cardError = null;
@@ -164,6 +164,7 @@ export async function editSelectedTask(ctx, draft) {
   if (payload.dueHasTime !== undefined) optimisticPatch.dueHasTime = payload.dueHasTime;
   if (payload.startAt !== (task.startAt ?? null)) optimisticPatch.startAt = payload.startAt;
   if (payload.priority !== task.priority) optimisticPatch.priority = payload.priority;
+  if (payload.priorities !== undefined) optimisticPatch.priorities = payload.priorities;
   const originalTags = Array.isArray(task.tags) ? task.tags : [];
   const newTags = Array.isArray(payload.tags) ? payload.tags : null;
   if (newTags && JSON.stringify(newTags) !== JSON.stringify(originalTags)) {

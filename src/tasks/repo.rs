@@ -11,7 +11,7 @@
 //!
 //! `updated_at` пишет приложение (`now()` в `UPDATE`) — триггеров в схеме нет.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
 use chrono::{DateTime, Utc};
 use sqlx::postgres::PgRow;
@@ -19,7 +19,8 @@ use sqlx::{PgPool, Row as _};
 use uuid::Uuid;
 
 use crate::tasks::domain::{
-    DomainError, NewTask, Task, TaskClear, TaskPatch, TaskStatus, check_start_at, default_remind_at,
+    DomainError, NewTask, Task, TaskClear, TaskPatch, TaskPriorityValue, TaskStatus,
+    check_start_at, default_remind_at,
 };
 
 /// Максимальный размер страницы списка (ТЗ §6: `limit ≤ 100`).
@@ -78,6 +79,7 @@ pub async fn insert_with_id(
         .remind_at
         .or_else(|| default_remind_at(task.due_at, remind_offset_min));
 
+    let input_priorities = task.priorities.clone();
     let row = if let Some(id) = id {
         sqlx::query(
             "INSERT INTO tasks (id, user_id, title, description, due_at, due_has_time, start_at, remind_at, status, priority, tags) \
@@ -119,7 +121,13 @@ pub async fn insert_with_id(
         .await?
     };
 
-    task_from_row(&row)
+    let task = task_from_row(&row)?;
+    if !input_priorities.is_empty() {
+        insert_priority_values(pool, task.id, &input_priorities).await?;
+    }
+    let mut tasks = vec![task];
+    attach_priorities(pool, &mut tasks).await?;
+    Ok(tasks.pop().unwrap())
 }
 
 /// Найти задачу по id независимо от пользователя (для проверки «чужой id»).
@@ -136,7 +144,12 @@ pub async fn get_any_user(pool: &PgPool, task_id: Uuid) -> Result<Option<Task>, 
     .fetch_optional(pool)
     .await?;
 
-    row.as_ref().map(task_from_row).transpose()
+    let mut tasks: Vec<Task> = match row {
+        Some(row) => vec![task_from_row(&row)?],
+        None => return Ok(None),
+    };
+    attach_priorities(pool, &mut tasks).await?;
+    Ok(tasks.pop())
 }
 
 /// Найти задачу пользователя по id.
@@ -158,7 +171,12 @@ pub async fn get(
     .fetch_optional(pool)
     .await?;
 
-    row.as_ref().map(task_from_row).transpose()
+    let mut tasks: Vec<Task> = match row {
+        Some(row) => vec![task_from_row(&row)?],
+        None => return Ok(None),
+    };
+    attach_priorities(pool, &mut tasks).await?;
+    Ok(tasks.pop())
 }
 
 /// Все задачи пользователя в порядке отображения в Mini App.
@@ -181,7 +199,9 @@ pub async fn list_by_user(pool: &PgPool, user_id: Uuid) -> Result<Vec<Task>, Tas
     .fetch_all(pool)
     .await?;
 
-    rows.iter().map(task_from_row).collect()
+    let mut tasks: Vec<Task> = rows.iter().map(task_from_row).collect::<Result<_, _>>()?;
+    attach_priorities(pool, &mut tasks).await?;
+    Ok(tasks)
 }
 
 /// Страница выборки списка задач (P2-T2).
@@ -357,6 +377,7 @@ pub async fn list(
     if has_more {
         tasks.truncate(limit as usize);
     }
+    attach_priorities(pool, &mut tasks).await?;
 
     Ok(TaskSlice { tasks, has_more })
 }
@@ -558,15 +579,25 @@ pub async fn update_with_clear(
     .fetch_optional(pool)
     .await?;
 
-    match row {
-        Some(row) => Ok(Some(task_from_row(&row)?)),
+    let task = match row {
+        Some(row) => task_from_row(&row)?,
         // Статус изменился между чтением и записью — переход считаем неавторизованным.
-        None => Err(DomainError::BadTransition {
-            from: current.status,
-            to: patch.status.unwrap_or(current.status),
+        None => {
+            return Err(DomainError::BadTransition {
+                from: current.status,
+                to: patch.status.unwrap_or(current.status),
+            }
+            .into());
         }
-        .into()),
+    };
+
+    if let Some(values) = &patch.priorities {
+        replace_priority_values(pool, task_id, values).await?;
     }
+
+    let mut tasks = vec![task];
+    attach_priorities(pool, &mut tasks).await?;
+    Ok(tasks.pop())
 }
 
 /// Сменить статус задачи по машине [`TaskStatus::can_move_to`].
@@ -679,6 +710,49 @@ fn to_db(ts: DateTime<Utc>) -> DateTime<Utc> {
     DateTime::from_timestamp_micros(ts.timestamp_micros()).unwrap_or(ts)
 }
 
+/// Вставить строки значений осей задачи (идемпотентно: PK (task_id, category_id)).
+async fn insert_priority_values(
+    pool: &PgPool,
+    task_id: Uuid,
+    values: &[TaskPriorityValue],
+) -> Result<(), TaskRepoError> {
+    for value in values {
+        sqlx::query(
+            "INSERT INTO task_priority_values (task_id, category_id, is_set)              VALUES ($1, $2, $3) ON CONFLICT (task_id, category_id) DO NOTHING",
+        )
+        .bind(task_id)
+        .bind(value.category_id)
+        .bind(value.is_set)
+        .execute(pool)
+        .await?;
+    }
+    Ok(())
+}
+
+/// Заменить набор значений осей задачи целиком (матрица считает квадрант
+/// из обоих значений, поэтому частичная правка не имеет смысла).
+async fn replace_priority_values(
+    pool: &PgPool,
+    task_id: Uuid,
+    values: &[TaskPriorityValue],
+) -> Result<(), TaskRepoError> {
+    sqlx::query("DELETE FROM task_priority_values WHERE task_id = $1")
+        .bind(task_id)
+        .execute(pool)
+        .await?;
+    for value in values {
+        sqlx::query(
+            "INSERT INTO task_priority_values (task_id, category_id, is_set) VALUES ($1, $2, $3)              ON CONFLICT (task_id, category_id) DO NOTHING",
+        )
+        .bind(task_id)
+        .bind(value.category_id)
+        .bind(value.is_set)
+        .execute(pool)
+        .await?;
+    }
+    Ok(())
+}
+
 /// Отобразить строку выборки в [`Task`].
 fn task_from_row(row: &PgRow) -> Result<Task, TaskRepoError> {
     let status: String = row.try_get("status")?;
@@ -694,9 +768,50 @@ fn task_from_row(row: &PgRow) -> Result<Task, TaskRepoError> {
         status: status.parse()?,
         priority: row.try_get("priority")?,
         tags: row.try_get("tags")?,
+        priorities: Vec::new(),
         created_at: row.try_get("created_at")?,
         updated_at: row.try_get("updated_at")?,
     })
+}
+
+/// Загрузить значения осей задач по их id. Задачи без строки в
+/// `task_priority_values` получают пустой вектор (читаются как `false`).
+async fn load_priorities(
+    pool: &PgPool,
+    task_ids: &[Uuid],
+) -> Result<HashMap<Uuid, Vec<TaskPriorityValue>>, TaskRepoError> {
+    if task_ids.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let rows = sqlx::query(
+        "SELECT task_id, category_id, is_set FROM task_priority_values WHERE task_id = ANY($1)",
+    )
+    .bind(task_ids)
+    .fetch_all(pool)
+    .await?;
+    let mut map: HashMap<Uuid, Vec<TaskPriorityValue>> = HashMap::new();
+    for row in &rows {
+        let task_id: Uuid = row.try_get("task_id")?;
+        let category_id: Uuid = row.try_get("category_id")?;
+        let is_set: bool = row.try_get("is_set")?;
+        map.entry(task_id).or_default().push(TaskPriorityValue {
+            category_id,
+            is_set,
+        });
+    }
+    Ok(map)
+}
+
+/// Прикрепить значения осей к списку задач (запрос по всем id разом, без N+1).
+async fn attach_priorities(pool: &PgPool, tasks: &mut [Task]) -> Result<(), TaskRepoError> {
+    let ids: Vec<Uuid> = tasks.iter().map(|t| t.id).collect();
+    let map = load_priorities(pool, &ids).await?;
+    for task in tasks.iter_mut() {
+        if let Some(values) = map.get(&task.id) {
+            task.priorities = values.clone();
+        }
+    }
+    Ok(())
 }
 
 /// Тип даты-времени, которым оперирует репозиторий (для удобства вызывающих).

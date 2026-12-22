@@ -291,6 +291,7 @@ fn task_json_uses_camel_case() {
         status: TaskStatus::Backlog,
         priority: DEFAULT_PRIORITY,
         tags: vec!["дом".to_owned()],
+        priorities: Vec::new(),
         created_at: now,
         updated_at: now,
     };
