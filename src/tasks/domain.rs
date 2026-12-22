@@ -168,6 +168,26 @@ impl FromStr for TaskStatus {
     }
 }
 
+/// Значение задачи по одной категории (ось) приоритетов.
+///
+/// Привязана к стабильному `category_id`, а не к имени/порядку: переименование
+/// категории ничего не меняет. `is_set = false` — «не отмечено» (значение по
+/// умолчанию); отсутствие строки в `task_priority_values` читается как `false`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TaskPriorityValue {
+    /// Стабильный идентификатор категории (user_priorities.id).
+    pub category_id: Uuid,
+    /// Отметка «значение отмечено» (true) или «не отмечено» (false).
+    pub is_set: bool,
+}
+
+/// Сериализуемый вид множества значений осей задачи для контракта API
+/// (`priorities: [{categoryId, isSet}, …]`, по одной строке на категорию).
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TaskPriorities(pub Vec<TaskPriorityValue>);
+
 /// Задача, как она лежит в БД и уходит в JSON Mini App.
 ///
 /// Поля сериализуются в camelCase (`userId`, `dueAt`, `remindAt`, `createdAt`,
@@ -193,8 +213,11 @@ pub struct Task {
     pub remind_at: Option<DateTime<Utc>>,
     /// Статус.
     pub status: TaskStatus,
-    /// Приоритет 0..=3.
+    /// Приоритет 0..=3 (deprecated заглушка, см. §2.4 модели данных).
     pub priority: i32,
+    /// Значения по пользовательским осям (по одной строке на категорию).
+    #[serde(default)]
+    pub priorities: Vec<TaskPriorityValue>,
     /// Теги.
     pub tags: Vec<String>,
     /// Создана.
@@ -235,6 +258,10 @@ pub struct NewTask {
     /// Приоритет.
     #[validate(custom(function = validate_priority))]
     pub priority: i32,
+    /// Значения по пользовательским осям (по одной строке на категорию).
+    /// Пустой вектор — значения не заданы (читаются как `false`).
+    #[serde(default)]
+    pub priorities: Vec<TaskPriorityValue>,
     /// Теги.
     #[validate(custom(function = validate_tags))]
     pub tags: Vec<String>,
@@ -254,6 +281,7 @@ impl NewTask {
             start_at: None,
             remind_at: None,
             priority: DEFAULT_PRIORITY,
+            priorities: Vec::new(),
             tags: Vec::new(),
             status: TaskStatus::Backlog,
         }
@@ -304,6 +332,9 @@ pub struct TaskPatch {
     /// Новый приоритет.
     #[validate(custom(function = validate_optional_priority))]
     pub priority: Option<i32>,
+    /// Новые значения осей (полная замена набора; `None` — не трогать).
+    #[serde(default)]
+    pub priorities: Option<Vec<TaskPriorityValue>>,
     /// Новые теги (полная замена списка).
     #[validate(custom(function = validate_optional_tags))]
     pub tags: Option<Vec<String>>,
@@ -321,6 +352,7 @@ impl TaskPatch {
             && self.start_at.is_none()
             && self.remind_at.is_none()
             && self.priority.is_none()
+            && self.priorities.is_none()
             && self.tags.is_none()
             && self.status.is_none()
     }

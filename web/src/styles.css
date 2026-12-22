@@ -2493,3 +2493,33 @@ body.theme-light .drag-overlay {
     outline-offset: 0;
   }
 }
+
+.edit-screen .sheet-axes {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.edit-screen .sheet-axis {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  background: var(--bg-secondary);
+  cursor: pointer;
+  font-size: 14px;
+}
+
+.edit-screen .sheet-axis-checkbox {
+  width: 20px;
+  height: 20px;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+
+.edit-screen .sheet-axis-text {
+  color: var(--text);
+  font-weight: 600;
+}
