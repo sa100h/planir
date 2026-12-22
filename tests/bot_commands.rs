@@ -148,6 +148,7 @@ impl Stand {
             priority: 0,
             tags: Vec::new(),
             status,
+            priorities: Vec::new(),
         };
         repo::insert(&self.pool, user_id, &new, 60)
             .await

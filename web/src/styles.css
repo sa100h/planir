@@ -1000,6 +1000,32 @@ a {
   color: var(--danger);
 }
 
+/* Пустое состояние матрицы (категории не настроены): CTA вместо сетки. */
+.matrix-cta {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  padding: 28px 16px;
+  border: 1px dashed var(--border);
+  border-radius: var(--radius);
+  background: var(--bg-secondary);
+  text-align: center;
+}
+
+.matrix-cta-title {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.matrix-cta-text {
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: var(--hint);
+  max-width: 32ch;
+}
+
 /* Матрица Эйзенхауэра (R4, ТЗ §3.3): сетка 2×2 на область контента. */
 .matrix {
   display: grid;
@@ -2380,4 +2406,120 @@ body.theme-light .drag-overlay {
   font-size: 12px;
   background: var(--bg-secondary);
   border: 1px solid var(--border);
+}
+
+/* ── Секция «Свои приоритеты» (0.7.3) ──────────────────────────────────── */
+.priority-cat-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 0;
+  border-top: 1px solid var(--border-head);
+}
+
+.priority-cat-wrap:first-of-type {
+  border-top: 0;
+  padding-top: 0;
+}
+
+.priority-cat-wrap h4 {
+  margin: 0;
+  font-size: 14px;
+  color: var(--hint);
+  font-weight: 600;
+}
+
+.priority-cat-wrap .field {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 4px;
+}
+
+.priority-cat-wrap .field span {
+  font-size: 13px;
+  color: var(--hint);
+}
+
+.priority-cat-wrap input {
+  width: 100%;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--bg-secondary);
+  color: var(--text);
+  font: inherit;
+  min-height: 44px;
+  box-sizing: border-box;
+}
+
+.priority-cat-wrap input:focus {
+  outline: 2px solid var(--accent);
+  outline-offset: -1px;
+  border-color: var(--accent);
+}
+
+.priority-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-top: 12px;
+}
+
+.priority-actions .button {
+  min-height: 44px;
+  width: 100%;
+}
+
+.priority-actions .button-secondary {
+  background: transparent;
+  color: var(--hint);
+  border-color: var(--border);
+}
+
+@media (min-width: 480px) {
+  .priority-actions {
+    flex-direction: row;
+    justify-content: flex-end;
+  }
+
+  .priority-actions .button {
+    width: auto;
+    min-width: 180px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .priority-cat-wrap input:focus {
+    outline-offset: 0;
+  }
+}
+
+.edit-screen .sheet-axes {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.edit-screen .sheet-axis {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  background: var(--bg-secondary);
+  cursor: pointer;
+  font-size: 14px;
+}
+
+.edit-screen .sheet-axis-checkbox {
+  width: 20px;
+  height: 20px;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+
+.edit-screen .sheet-axis-text {
+  color: var(--text);
+  font-weight: 600;
 }

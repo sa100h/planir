@@ -273,6 +273,7 @@ pub(super) fn task_from_payload(payload: &Value) -> Result<NewTask, AppError> {
         start_at: None,
         remind_at: None,
         priority,
+        priorities: Vec::new(),
         tags,
         status: TaskStatus::Backlog,
     })

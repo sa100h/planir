@@ -567,6 +567,7 @@ mod tests {
             status,
             priority: 1,
             tags: Vec::new(),
+            priorities: Vec::new(),
             created_at: Utc.with_ymd_and_hms(2026, 10, 1, 9, 0, 0).unwrap(),
             updated_at: Utc.with_ymd_and_hms(2026, 10, 1, 9, 0, 0).unwrap(),
         }

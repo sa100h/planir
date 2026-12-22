@@ -20,6 +20,7 @@ import { createTaskItem } from '../../components/task-item.js';
 import { createTaskEditSheet, draftFromTask } from '../../components/task-edit.js';
 import { createTaskMenuSheet } from '../../components/task-menu-sheet.js';
 import { matrixView } from './matrix-view.js';
+import { loadUserPriorities, PRIORITIES_CHANGED_EVENT } from '../../lib/user-priorities.js';
 import { ganttView } from './gantt-view.js';
 import { calendarView } from './calendar-view.js';
 import {
@@ -118,7 +119,7 @@ export function listView(state, { onOpen, onDone, onMenu, onDragAction, onMore, 
 
   const visible = visibleTasks(state);
   const body = state.view === 'matrix'
-    ? matrixView(state, { onOpen, onDragAction })
+    ? matrixView(state, { onOpen, onDragAction, priorities: loadUserPriorities() })
     : el('ul', {
         className: 'task-list',
         children: visible.map((task) => createTaskItem(task, { onOpen, onDone, onMenu, onDragAction })),
@@ -168,6 +169,11 @@ function focusSearchInput(container) {
  */
 export function createBacklogScreen({ client, container, view = 'list', now = () => new Date(), data = null, outbox = null } = {}) {
   const state = initialState();
+  // Перестроить матрицу (подписи + распределение задач) при смене категорий
+  // в настройках: экран «Настройки» пишет localStorage и диспатчит событие.
+  if (typeof globalThis.addEventListener === 'function') {
+    globalThis.addEventListener(PRIORITIES_CHANGED_EVENT, () => render());
+  }
   // Офлайн-слой данных: read-through кэш над API (ТЗ §5.3). Если не передан —
   // деградированный (без IndexedDB) слой над тем же клиентом.
   const dataLayer = data ?? createDataLayer({ api: client });

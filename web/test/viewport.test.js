@@ -89,3 +89,27 @@ test('styles.css: top shell padding and gantt sticky header clear the iOS notch'
   assert.ok(compactBody, 'нет правила body.compact');
   assert.match(compactBody[1], /padding:\s*calc\(\s*8px\s*\+\s*env\(\s*safe-area-inset-top/i, 'body.compact padding-top не учитывает safe-area-inset-top');
 });
+
+test('styles.css: секция «Свои приоритеты» — 44px+ таргеты и без жёсткой ширины', () => {
+  // iOS 390x844 @3: тап-таргеты не меньше 44px, контейнер не шире вьюпорта.
+  const wrap = css.match(/\.priority-cat-wrap\s*\{([^}]*)\}/);
+  assert.ok(wrap, 'нет правила .priority-cat-wrap');
+  assert.doesNotMatch(wrap[1], /width:\s*\d+px/i, '.priority-cat-wrap — жёсткая ширина');
+
+  const input = css.match(/\.priority-cat-wrap\s+input\s*\{([^}]*)\}/);
+  assert.ok(input, 'нет правила .priority-cat-wrap input');
+  assert.match(input[1], /min-height:\s*44px/i, 'input не имеет min-height: 44px');
+
+  const btn = css.match(/\.priority-actions\s+\.button\s*\{([^}]*)\}/);
+  assert.ok(btn, 'нет правила .priority-actions .button');
+  assert.match(btn[1], /min-height:\s*44px/i, 'кнопка не имеет min-height: 44px');
+});
+
+test('styles.css: тема через CSS-переменные (тёмная тема без хардкода)', () => {
+  // Все цвета секции «Свои приоритеты» — через var(--...): тёмная тема задаётся
+  // классом body / prefers-color-scheme, а не инлайн-цветами.
+  const wrap = css.match(/\.priority-cat-wrap[\s\S]*?\.priority-cat-wrap\s+h4\s*\{[^}]*\}/);
+  assert.ok(wrap, 'нет блока .priority-cat-wrap');
+  assert.doesNotMatch(wrap[0], /#[0-9a-fA-F]{3,8}\b/i, 'в секции «Свои приоритеты» есть хардкодный hex-цвет');
+  assert.match(wrap[0], /var\(--/, 'секция «Свои приоритеты» не использует CSS-переменные');
+});

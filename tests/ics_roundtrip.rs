@@ -39,6 +39,7 @@ fn task() -> Task {
             .with_ymd_and_hms(2026, 10, 10, 9, 30, 0)
             .single()
             .expect("создание образца существует"),
+        priorities: Vec::new(),
         updated_at: Utc
             .with_ymd_and_hms(2026, 10, 11, 8, 15, 0)
             .single()
