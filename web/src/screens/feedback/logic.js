@@ -4,8 +4,25 @@
 //! сборка автоконтекста (§4), буферы действий и ошибок. DOM и canvas
 //! — в index.js/views.js; всё, что тестируется в Node, живёт здесь.
 
-/** Версия приложения для автоконтекста (§4). Обновляется в релизе 0.5.0. */
-export const APP_VERSION = '0.6.2';
+/**
+ * Версия приложения для автоконтекста (§4).
+ * В сборке Vite подставляется из ../Cargo.toml через `__APP_VERSION__`.
+ * В Node-тестах (`node --test`) глобала нет — читаем версию напрямую из Cargo.toml.
+ */
+async function resolveNodeAppVersion() {
+  try {
+    if (typeof process === 'undefined' || !process.versions?.node) return '0.0.0';
+    const { readFileSync } = await import('node:fs');
+    const raw = readFileSync(new URL('../../../Cargo.toml', import.meta.url), 'utf8');
+    const m = raw.match(/^\s*version\s*=\s*"([^"]+)"/m);
+    return m ? m[1] : '0.0.0';
+  } catch {
+    return '0.0.0';
+  }
+}
+
+export const APP_VERSION =
+  typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : await resolveNodeAppVersion();
 
 /** Типы заявок (§2.2, шаг 1). */
 export const KINDS = [

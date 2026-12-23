@@ -25,9 +25,26 @@
 //    уходит на сторонний домен.
 
 import { defineConfig } from 'vite';
-import { writeFileSync } from 'node:fs';
+import { readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { buildSw, collectPrecacheAssets, buildVersionFromAssets } from './scripts/build-sw.mjs';
+
+/**
+ * Прочитать версию пакета из ../Cargo.toml, чтобы автоконтекст Mini App
+ * всегда совпадал с версией релиза без ручного дублирования.
+ */
+function readCargoVersion() {
+  try {
+    const raw = readFileSync(new URL('../Cargo.toml', import.meta.url), 'utf8');
+    const m = raw.match(/^\s*version\s*=\s*"([^"]+)"/m);
+    if (m) return m[1];
+  } catch {
+    // в изолированном контексте без Cargo.toml — безопасный фолбэк
+  }
+  return '0.0.0';
+}
+
+const APP_VERSION = readCargoVersion();
 
 /**
  * Плагин PWA-оболочки (0.6.0-2): после сборки генерирует dist/sw.js.
@@ -110,6 +127,9 @@ const shared = {
 export default defineConfig({
   plugins: [pwaPlugin()],
   base: './',
+  define: {
+    __APP_VERSION__: JSON.stringify(APP_VERSION),
+  },
   server: {
     // Только loopback: dev-сервер не должен светиться в локальную сеть.
     host: '127.0.0.1',
