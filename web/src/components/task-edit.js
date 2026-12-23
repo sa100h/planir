@@ -90,14 +90,23 @@ export function resolveAxisValues(task, priorities = null) {
   const values = Array.isArray(task?.priorities) ? task.priorities : null;
   if (values && values.length > 0) {
     const result = { 0: false, 1: false };
+    let resolved = 0;
     for (const value of values) {
       if (!value || typeof value !== 'object') continue;
-      const position = categoryPosition(priorities, value.categoryId);
+      let position = null;
+      if (Number.isInteger(value.position)) {
+        position = value.position;
+      } else {
+        position = categoryPosition(priorities, value.categoryId);
+      }
       if (position === 0 || position === 1) {
         result[position] = Boolean(value.isSet);
+        resolved += 1;
       }
     }
-    return result;
+    if (resolved > 0) {
+      return result;
+    }
   }
   const legacy = Number(task?.priority);
   if (legacy === 0) return { 0: true, 1: true };

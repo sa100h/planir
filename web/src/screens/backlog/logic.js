@@ -26,6 +26,14 @@ export function initialState() {
     menuTask: null,
     // Категории справочника для формы редактирования (0.4.1).
     categories: [],
+    // Сырые категории приоритетов из бэкенда (GET /priorities, 0.7.3).
+    // null — бэкенд недоступен; итоговые категории считаются в index.js
+    // через resolvePriorities() (localStorage → бэкенд → дефолты).
+    backendPriorities: null,
+    // Категории для формы редактирования и валидации (0.7.3): только бэкенд;
+    // null — legacy P0..P3. Матрица читает localStorage→бэкенд через
+    // resolvePriorities() в index.js.
+    priorities: null,
   };
 }
 
