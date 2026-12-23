@@ -47,9 +47,9 @@ import {
 } from './devices-section.js';
 import { renderPrioritiesSection } from './priorities-section.js';
 import {
-  loadUserPriorities,
   saveUserPriorities,
   resetUserPriorities,
+  resolvePriorities,
   STORAGE_KEY,
 } from '../../lib/user-priorities.js';
 
@@ -110,7 +110,8 @@ export function createSettingsScreen({
     devices: [],
     devicesNotice: null,
     installOpen: false,
-    priorities: loadUserPriorities(),
+    priorities: resolvePriorities(null),
+    prioritiesDirty: false,
     prioritiesErrors: {},
     prioritiesSaving: false,
     prioritiesNotice: null,
@@ -120,11 +121,22 @@ export function createSettingsScreen({
     return isIOSUserAgent(typeof navigator === 'undefined' ? '' : navigator.userAgent);
   }
 
+  async function loadBackendPriorities() {
+    try {
+      const result = await dataLayer.loadPriorities();
+      const list = Array.isArray(result?.priorities) ? result.priorities : [];
+      return list.length > 0 ? list : null;
+    } catch {
+      return null;
+    }
+  }
+
   async function load() {
     state.loading = true;
     state.error = null;
     render();
     const devicesPromise = loadDevices();
+    const prioritiesPromise = loadBackendPriorities();
     try {
       const { profile, offline, error } = await dataLayer.loadProfile();
       state.offline = Boolean(offline);
@@ -141,6 +153,11 @@ export function createSettingsScreen({
     } finally {
       state.loading = false;
       await devicesPromise.catch(() => {});
+      const backendPriorities = await prioritiesPromise.catch(() => null);
+      // Не затираем незавершённый ввод пользователя при фоновой перезагрузке.
+      if (!state.prioritiesDirty) {
+        state.priorities = resolvePriorities(backendPriorities);
+      }
       render();
     }
   }
@@ -150,14 +167,14 @@ export function createSettingsScreen({
   }
 
   function priorityFieldChange(position, field, value) {
-    const next = state.priorities.map((cat) => {
+    // Не перерисовываем экран на каждом нажатии: полная пересборка секции
+    // сносит инпут и убирает фокус/клавиатуру на iOS. Обновляем только состояние;
+    // ошибки валидации показываются на сохранении.
+    state.priorities = state.priorities.map((cat) => {
       if (cat.position !== position) return cat;
       return { ...cat, [field]: value };
     });
-    state.priorities = next;
-    state.prioritiesErrors = {};
-    state.prioritiesNotice = null;
-    render();
+    state.prioritiesDirty = true;
   }
 
   function savePriorities() {
@@ -173,6 +190,7 @@ export function createSettingsScreen({
       return;
     }
     state.priorities = result.priorities;
+    state.prioritiesDirty = false;
     state.prioritiesErrors = {};
     state.prioritiesNotice = { kind: 'success', text: 'Настройки приоритетов сохранены.' };
     render();
@@ -186,6 +204,7 @@ export function createSettingsScreen({
       return;
     }
     state.priorities = result.priorities;
+    state.prioritiesDirty = false;
     state.prioritiesErrors = {};
     state.prioritiesNotice = { kind: 'info', text: 'Восстановлены значения по умолчанию.' };
     render();

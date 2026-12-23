@@ -181,3 +181,42 @@ export function resetUserPriorities(storage) {
   }
   return saveUserPriorities(storage, DEFAULT_PRIORITIES);
 }
+
+/**
+ * Итоговые категории приоритетов для отображения (0.7.4).
+ *
+ * Источники, по убыванию приоритета:
+ *   1. сохранённые пользователем в localStorage — фронт пишет настройки
+ *      только туда (бэкенд-запись пока не реализована);
+ *   2. категории из бэкенда (GET /api/v1/priorities, 0.7.3) — сид/резерв;
+ *   3. дефолты «срочно»/«важно».
+ *
+ * @param {Array|null} backendList список категорий из бэкенда (или null).
+ * @param {object|null} storage хранилище (по умолчанию глобальный localStorage).
+ * @returns {Array} две категории с полями position/name/negativeName/isActive.
+ */
+export function resolvePriorities(backendList, storage = defaultStorage()) {
+  let local = null;
+  try {
+    const raw = storage?.getItem?.(STORAGE_KEY);
+    if (raw) {
+      const validated = validatePriorities(JSON.parse(raw));
+      if (validated.ok) {
+        local = validated.priorities;
+      }
+    }
+  } catch {
+    local = null;
+  }
+  if (local) {
+    return local;
+  }
+  const backend = Array.isArray(backendList) ? backendList : [];
+  const normalized = backend
+    .map((cat, index) => normalizeCategory(cat, Number.isInteger(cat?.position) ? cat.position : index))
+    .filter((cat) => cat && cat.name && cat.negativeName);
+  if (normalized.length === 2) {
+    return normalized;
+  }
+  return DEFAULT_PRIORITIES.map((cat) => ({ ...cat }));
+}
