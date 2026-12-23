@@ -1,3 +1,20 @@
+# Планир 0.7.4 — фикс ввода категорий (заявка #585703bf) + 0.7.3 follow-up
+
+## v0.7.4 (2026-12-23)
+
+### По заявке #585703bf: Невозможно записать категорию
+- **Фокус клавиатуры (iOS)**: `web/src/screens/settings/index.js` — `priorityFieldChange` больше не вызывает `render()` на каждый символ; изменения состояния + `prioritiesDirty`-флаг, input не перемонтируется, клавиатура не закрывается; фоновое backend-обновление не перезаписывает незавершённый ввод.
+- **Матрица квадрантов**: `resolvePriorities` (localStorage → backend → дефолты) в рендере матрицы и в настройках; слушатель `PRIORITIES_CHANGED_EVENT` вызывает `render()` — квадранты пересчитываются после сохранения категорий.
+- Регрессионные тесты `web/test/priorities-fix.test.js` (6 тестов: фокус при multi-keystroke insert/delete, сохранение незавершённого ввода при перезагрузке, стабильность offset/notify, обновление квадрантов после save и по событию) + QA-документ `docs/qa/settings-category-editing.md` (сценарии A–D, iOS 390x844 @3). 515/515 проходят.
+- **Включён 0.7.3 follow-up (backend-читающий frontend приоритетов)**: `web/src/components/task-edit.js` (`resolveAxisValues`) + backend-wiring в `web/src/screens/backlog/index.js` (`loadPriorities`, `prioritiesForSheet`, `editDraft`) и `web/src/screens/backlog/logic.js` (initialState) — видно, что edit-sheet и backlog читают приоритеты из backend с legacy-фолбэком. Это осознанное решение координатора: не разделённое на отдельный релиз, поэтому указано здесь явно, а не как часть фикса 0.7.4.
+- Известное ограничение: on-device iOS-верификация клавиатуры (сценарии A/C QA-документа) не выполнялась — desktop-тесты проверяют идентичность узлов, не on-screen клавиатуру.
+
+### Раскатка
+Образ публикуется по тегу `v0.7.4` в `ghcr.io/sa100h/planir` (`release.yml`); прод обновляется `podman auto-update`.
+Откат — тег `v0.7.3`.
+
+---
+
 # Планир 0.7.3 — «Свои приоритеты»: пользовательские категории, матрица 4 квадранта, P1 фикс дока
 
 ## v0.7.3 (2026-12-22)
