@@ -20,7 +20,7 @@ import { createTaskItem } from '../../components/task-item.js';
 import { createTaskEditSheet, draftFromTask } from '../../components/task-edit.js';
 import { createTaskMenuSheet } from '../../components/task-menu-sheet.js';
 import { matrixView } from './matrix-view.js';
-import { loadUserPriorities, PRIORITIES_CHANGED_EVENT } from '../../lib/user-priorities.js';
+import { loadUserPriorities, resolvePriorities, PRIORITIES_CHANGED_EVENT } from '../../lib/user-priorities.js';
 import { ganttView } from './gantt-view.js';
 import { calendarView } from './calendar-view.js';
 import {
@@ -98,7 +98,7 @@ export function headerView(state, { onSearchToggle, onSearchInput }) {
 }
 
 /** Список задач (или заглушка вместо него). */
-export function listView(state, { onOpen, onDone, onMenu, onDragAction, onMore, onRetry, onSelectDay, onMonthChange, now }) {
+export function listView(state, { onOpen, onDone, onMenu, onDragAction, onMore, onRetry, onSelectDay, onMonthChange, now, priorities = null }) {
   const placeholder = listPlaceholder(state);
   if (placeholder === 'loading') {
     return loadingBlock('Загружаю задачи…');
@@ -119,7 +119,7 @@ export function listView(state, { onOpen, onDone, onMenu, onDragAction, onMore, 
 
   const visible = visibleTasks(state);
   const body = state.view === 'matrix'
-    ? matrixView(state, { onOpen, onDragAction, priorities: loadUserPriorities() })
+    ? matrixView(state, { onOpen, onDragAction, priorities: priorities ?? loadUserPriorities() })
     : el('ul', {
         className: 'task-list',
         children: visible.map((task) => createTaskItem(task, { onOpen, onDone, onMenu, onDragAction })),
@@ -172,11 +172,34 @@ export function createBacklogScreen({ client, container, view = 'list', now = ()
   // Перестроить матрицу (подписи + распределение задач) при смене категорий
   // в настройках: экран «Настройки» пишет localStorage и диспатчит событие.
   if (typeof globalThis.addEventListener === 'function') {
-    globalThis.addEventListener(PRIORITIES_CHANGED_EVENT, () => render());
+    globalThis.addEventListener(PRIORITIES_CHANGED_EVENT, () => {
+      // Настройки пишут localStorage; матрица пересчитывает итоговые категории
+      // при перерисовке (localStorage → бэкенд → дефолты) и показывает новые.
+      render();
+    });
   }
   // Офлайн-слой данных: read-through кэш над API (ТЗ §5.3). Если не передан —
   // деградированный (без IndexedDB) слой над тем же клиентом.
   const dataLayer = data ?? createDataLayer({ api: client });
+
+  // Матрица: localStorage (сохранённые настройки) → бэкенд → дефолты.
+  // Форма редактирования: только бэкенд, с legacy P0..P3 как фолбэком
+  // (localStorage в форму не попадает, как в 0.7.3).
+  const prioritiesForMatrix = () => resolvePriorities(state.backendPriorities);
+  const prioritiesForSheet = () => state.backendPriorities ?? null;
+
+  // Загрузить категории приоритетов из бэкенда; при ошибке сети — фолбэк.
+  async function loadPriorities() {
+    try {
+      const result = await dataLayer.loadPriorities();
+      const list = Array.isArray(result?.priorities) ? result.priorities : [];
+      state.backendPriorities = list.length > 0 ? list : null;
+    } catch {
+      state.backendPriorities = null;
+    }
+    // Форма редактирования: только бэкенд (0.7.3); null → legacy P0..P3.
+    state.priorities = state.backendPriorities;
+  }
   // Поддерживаемые экраном раскладки — VIEW_IDS; любой другой id
   // (например сохранённый ещё не реализованный) — список.
   state.view = normalizeView(view);
@@ -210,7 +233,7 @@ export function createBacklogScreen({ client, container, view = 'list', now = ()
   const handlers = {
     onOpen: (opened) => {
       state.selected = opened;
-      state.editDraft = draftFromTask(opened);
+      state.editDraft = draftFromTask(opened, prioritiesForSheet());
       state.cardError = null;
       state.fieldErrors = {};
       render();
@@ -243,7 +266,7 @@ export function createBacklogScreen({ client, container, view = 'list', now = ()
       state.menuTask = null;
       state.cardError = null;
       state.selected = task;
-      state.editDraft = draftFromTask(task);
+      state.editDraft = draftFromTask(task, prioritiesForSheet());
       render();
       loadCategories().then(() => {
         if (state.selected) render();
@@ -320,8 +343,9 @@ export function createBacklogScreen({ client, container, view = 'list', now = ()
       listEl = null;
       const sheet = createTaskEditSheet({
         task: state.selected,
-        draft: state.editDraft ?? draftFromTask(state.selected),
+        draft: state.editDraft ?? draftFromTask(state.selected, prioritiesForSheet()),
         categories: state.categories ?? [],
+        priorities: prioritiesForSheet(),
         saving: state.busy,
         errorMessage: state.cardError,
         fieldErrors: state.fieldErrors ?? {},
@@ -353,7 +377,7 @@ export function createBacklogScreen({ client, container, view = 'list', now = ()
       // Цифры со сервера (0.3.0-2): агрегат по всем задачам, а не по странице.
       counts: toBarCounts(state.counts),
     });
-    listEl = listView(state, { ...handlers, now: now() });
+    listEl = listView(state, { ...handlers, now: now(), priorities: prioritiesForMatrix() });
     const screenChildren = [headerEl, filtersEl, listEl];
     if (state.menuTask) {
       const menuSheet = createTaskMenuSheet({
@@ -381,7 +405,7 @@ export function createBacklogScreen({ client, container, view = 'list', now = ()
     if (!listEl) {
       return;
     }
-    const next = listView(state, { ...handlers, now: now() });
+    const next = listView(state, { ...handlers, now: now(), priorities: prioritiesForMatrix() });
     const parent = listEl.parentNode;
     if (!parent) {
       return;
@@ -396,11 +420,24 @@ export function createBacklogScreen({ client, container, view = 'list', now = ()
     /** Показать экран и загрузить первую страницу. */
     async mount() {
       render();
+      // Приоритеты грузятся параллельно со списком: матрица и форма редактирования
+      // читают их при рендере (0.7.3).
+      const prioritiesPromise = loadPriorities();
       await loadPage(ctx, { reset: true });
+      await prioritiesPromise;
+      // Форма редактирования, открытая до прихода категорий, пересобирает черновик.
+      if (state.selected) {
+        state.editDraft = draftFromTask(state.selected, prioritiesForSheet());
+      }
+      render();
     },
     /** Перезагрузить список с теми же фильтрами. */
     async reload() {
-      await loadPage(ctx, { reset: true });
+      await Promise.all([loadPage(ctx, { reset: true }), loadPriorities()]);
+      if (state.selected) {
+        state.editDraft = draftFromTask(state.selected, prioritiesForSheet());
+      }
+      render();
     },
     /** Текущий календарный отчёт (для тестов). */
     get view() { return state.view; },
