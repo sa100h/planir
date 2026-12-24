@@ -119,7 +119,7 @@ export function renderRemindersSection({ state, onOffsetChange, onNotifyChange, 
         ],
       }),
       el('label', {
-        className: 'field',
+        className: 'field field-inline',
         children: [
           el('input', {
             attrs: { type: 'checkbox', checked: state.notify ? '' : false, 'data-role': 'notify' },

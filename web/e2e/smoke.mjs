@@ -21,7 +21,7 @@ const todayIso = new Date().toISOString().slice(0, 10);
 const tomorrowIso = new Date(Date.now() + 86400000).toISOString().slice(0, 10);
 
 const MOCK_TASKS = [
-  { id: 't-1', title: 'Подготовить презентацию', status: 'active', priority: 1, dueAt: todayIso, tags: ['work'] },
+  { id: 't-1', title: 'Подготовить презентацию', status: 'active', priority: 1, dueAt: `${todayIso}T18:00:00`, dueHasTime: true, tags: ['work'] },
   { id: 't-2', title: 'Зарегистрировать демо', status: 'active', priority: 2, dueAt: tomorrowIso, tags: [] },
   { id: 't-3', title: 'Закрыть тикет поддержки', status: 'done', priority: 3, dueAt: null, tags: ['ops'] },
 ];
@@ -271,6 +271,18 @@ try {
     if (!title.includes('Редактировать')) throw new Error(`заголовок карточки: ${title}`);
     const inputTitle = await page.locator('.edit-screen.sheet-edit input[name="title"]').inputValue();
     if (!inputTitle.includes('Подготовить')) throw new Error(`поле заголовка: ${inputTitle}`);
+    const editLayout = await page.evaluate(() => {
+      const rect = (sel) => {
+        const node = document.querySelector(sel);
+        if (!node) return null;
+        const r = node.getBoundingClientRect();
+        return { left: r.left, right: r.right, top: r.top, bottom: r.bottom, width: r.width, height: r.height };
+      };
+      return { vw: innerWidth, vh: innerHeight, time: rect('.sheet-input-time'), actions: rect('.edit-actions'), del: rect('.edit-delete') };
+    });
+    if (!editLayout.time || editLayout.time.width < 120) throw new Error(`поле времени слишком узкое: ${JSON.stringify(editLayout.time)}`);
+    if (editLayout.time.right > editLayout.vw + 1) throw new Error(`поле времени выходит за экран: ${JSON.stringify(editLayout.time)}`);
+    if (!editLayout.del || editLayout.del.bottom > editLayout.vh + 1) throw new Error(`кнопка «Удалить» обрезана: ${JSON.stringify(editLayout.del)}`);
     await page.locator('.sheet-close').click();
     await page.waitForFunction(() => !document.querySelector('.edit-screen'), { timeout: 8000 });
   });
@@ -346,6 +358,41 @@ try {
     const h2 = await page.locator('form.screen h2').innerText();
     if (!h2.includes('Новая задача')) throw new Error(`заголовок: ${h2}`);
     await page.locator('form.screen input[name="title"]').waitFor({ timeout: 4000 });
+    const createLayout = await page.evaluate(() => {
+      const rect = (name) => {
+        const node = document.querySelector(`form.screen input[name="${name}"]`);
+        if (!node) return null;
+        const r = node.getBoundingClientRect();
+        return { left: r.left, right: r.right, width: r.width };
+      };
+      return { vw: innerWidth, date: rect('dueDate'), time: rect('dueTime') };
+    });
+    if (!createLayout.date || !createLayout.time) throw new Error('поля срока/времени не найдены');
+    if (createLayout.time.right > createLayout.vw + 1 || createLayout.date.right > createLayout.vw + 1) {
+      throw new Error(`поля срока/времени выходят за экран: ${JSON.stringify(createLayout)}`);
+    }
+  });
+
+  await step('check 4b: календарь — поля ввода тёмные, одной ширины, без переполнения', async () => {
+    await page.evaluate(() => window.plannir.show('calendar'));
+    await page.waitForSelector('.connection-form input[data-role="address"]', { timeout: 8000 });
+    const calendarLayout = await page.evaluate(() => {
+      const inputs = [...document.querySelectorAll('.connection-form input')];
+      const rects = inputs.map((node) => node.getBoundingClientRect());
+      const style = getComputedStyle(inputs[0]);
+      return {
+        vw: innerWidth,
+        bg: style.backgroundColor,
+        radius: style.borderRadius,
+        widths: rects.map((r) => Math.round(r.width)),
+        right: Math.max(...rects.map((r) => r.right)),
+      };
+    });
+    if (calendarLayout.bg === 'rgba(0, 0, 0, 0)' || calendarLayout.radius === '0px') {
+      throw new Error(`поле календаря не оформлено: bg=${calendarLayout.bg}, radius=${calendarLayout.radius}`);
+    }
+    if (new Set(calendarLayout.widths).size !== 1) throw new Error(`разная ширина полей: ${calendarLayout.widths}`);
+    if (calendarLayout.right > calendarLayout.vw + 1) throw new Error(`поле календаря выходит за экран: ${calendarLayout.right}`);
   });
 
   await step('check 8: no zoom / no horizontal overflow (0.4.6)', async () => {
