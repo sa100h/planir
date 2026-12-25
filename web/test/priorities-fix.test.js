@@ -213,7 +213,7 @@ test('матрица сразу отражает сохранённые кате
   await waitFor(() => findByRole(container, 'matrix') !== null || walk(container).some((n) => n.className?.split(' ').includes('matrix')));
 
   const matrixTextBefore = walk(container).map((n) => n.textContent).join(' ');
-  assert.match(matrixTextBefore, /Срочно/, 'матрица на старте показывает дефолтные подписи');
+  assert.match(matrixTextBefore, /срочно/i, 'матрица на старте показывает дефолтные подписи');
 
   // Сохраняем категории через тот же путь, что и экран настроек:
   // localStorage + глобальное событие PRIORITIES_CHANGED_EVENT.
@@ -226,7 +226,7 @@ test('матрица сразу отражает сохранённые кате
   await waitFor(() => walk(container).some((n) => n.textContent && n.textContent.includes('дорого')));
   const matrixTextAfter = walk(container).map((n) => n.textContent).join(' ');
   assert.match(matrixTextAfter, /дорого/, 'матрица не показала новые категории после сохранения');
-  assert.doesNotMatch(matrixTextAfter, /Срочно \+ Важно/, 'матрица не обновилась (дефолтные подписи остались)');
+  assert.doesNotMatch(matrixTextAfter, /срочно \+ важно/, 'матрица не обновилась (дефолтные подписи остались)');
 });
 
 // --- Регрессии 0.7.4: внедрение, удаление и фокус (iOS 390x844 @3) ─────────────
@@ -387,7 +387,7 @@ test('матрица обновляет подписи квадрантов по
 
   const screen = createBacklogScreen({ client, container, view: 'matrix' });
   await screen.mount();
-  await waitFor(() => walk(container).some((n) => n.textContent && n.textContent.includes('Срочно')));
+  await waitFor(() => walk(container).some((n) => n.textContent && /срочно/i.test(n.textContent)));
 
   const saved = saveUserPriorities([
     { position: 0, name: 'дорого', negativeName: 'не дорого', isActive: true },
@@ -399,5 +399,5 @@ test('матрица обновляет подписи квадрантов по
   const matrixText = walk(container).map((n) => n.textContent).join(' ');
   assert.match(matrixText, /дорого \+ важно-два/, 'матрица не показала новую подпись квадранта');
   assert.match(matrixText, /важно-два, не дорого/, 'матрица не показала вторую подпись квадранта');
-  assert.doesNotMatch(matrixText, /Срочно \+ Важно/, 'матрица не обновилась (дефолтные подписи остались)');
+  assert.doesNotMatch(matrixText, /срочно \+ важно/, 'матрица не обновилась (дефолтные подписи остались)');
 });
