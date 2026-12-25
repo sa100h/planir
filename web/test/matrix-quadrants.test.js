@@ -274,7 +274,7 @@ test('матрица перестраивает подписи и распред
   assert.equal(quads.length, 4);
   const afterTitles = quads.map((q) => findByClass(q, 'quad-ico')?.textContent ?? '');
   // Дефолтные подписи (через MATRIX_QUADRANTS): матрица отрисовалась снова.
-  assert.match(afterTitles[0], /Срочно \+ Важно/);
+  assert.match(afterTitles[0], /срочно \+ важно/);
   // Задачи не потеряны: p0 → quadrant 0.
   const quad0 = quads.find((q) => q.attrs['data-quad'] === '0');
   assert.ok(findByClass(quad0, 'q-item'));
