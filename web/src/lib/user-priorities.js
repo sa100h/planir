@@ -48,12 +48,54 @@ function normalizeCategory(raw, position) {
   if (!raw || typeof raw !== 'object') {
     return null;
   }
-  return {
+  const cat = {
     position,
     name: String(raw.name ?? '').trim(),
     negativeName: String(raw.negativeName ?? '').trim(),
     isActive: raw.isActive !== false,
   };
+  if (typeof raw.id === 'string' && raw.id.trim()) {
+    cat.id = raw.id.trim();
+  }
+  return cat;
+}
+
+/**
+ * Приоритет 0..3 из значений осей. Принимает {a, b} или {0, 1}:
+ * a=true,b=true → 0; a=false,b=true → 1; a=true,b=false → 2; a=false,b=false → 3.
+ * Неизвестное значение — null.
+ */
+export function priorityFromAxes(axis) {
+  if (!axis || typeof axis !== 'object') {
+    return null;
+  }
+  const a = axis.a ?? axis[0];
+  const b = axis.b ?? axis[1];
+  if (typeof a !== 'boolean' || typeof b !== 'boolean') {
+    return null;
+  }
+  if (a && b) return 0;
+  if (!a && b) return 1;
+  if (a && !b) return 2;
+  return 3;
+}
+
+/**
+ * Значения осей из приоритета 0..3. Неизвестное значение — null.
+ * Возвращает {a, b} (совпадает с LEGACY_AXIS / миграцией 0.7.3).
+ */
+export function axesFromPriority(priority) {
+  const p = Number(priority);
+  if (!Number.isInteger(p)) {
+    return null;
+  }
+  switch (p) {
+    case 0: return { a: true, b: true };
+    case 1: return { a: false, b: true };
+    case 2: return { a: true, b: false };
+    case 3: return { a: false, b: false };
+    default: return null;
+  }
 }
 
 /**

@@ -602,3 +602,61 @@ fn format_fields(fields: &BTreeMap<String, String>) -> String {
         .collect::<Vec<_>>()
         .join("; ")
 }
+
+/// Приоритет по значениям двух осей (позиция 0 = A, позиция 1 = B):
+/// A+B → 0, ¬A+B → 1, A+¬B → 2, ¬A+¬B → 3. Совпадает с legacy-маппингом 0.7.3.
+pub fn priority_from_axis_values(a: bool, b: bool) -> i32 {
+    match (a, b) {
+        (true, true) => 0,
+        (false, true) => 1,
+        (true, false) => 2,
+        (false, false) => 3,
+    }
+}
+
+/// Значения осей по приоритету 0..=3. Неизвестное значение — `None`.
+pub fn axis_values_from_priority(priority: i32) -> Option<(bool, bool)> {
+    match priority {
+        0 => Some((true, true)),
+        1 => Some((false, true)),
+        2 => Some((true, false)),
+        3 => Some((false, false)),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn priority_from_axis_values_maps_all_combinations() {
+        assert_eq!(priority_from_axis_values(true, true), 0);
+        assert_eq!(priority_from_axis_values(false, true), 1);
+        assert_eq!(priority_from_axis_values(true, false), 2);
+        assert_eq!(priority_from_axis_values(false, false), 3);
+    }
+
+    #[test]
+    fn axis_values_from_priority_maps_all_combinations() {
+        assert_eq!(axis_values_from_priority(0), Some((true, true)));
+        assert_eq!(axis_values_from_priority(1), Some((false, true)));
+        assert_eq!(axis_values_from_priority(2), Some((true, false)));
+        assert_eq!(axis_values_from_priority(3), Some((false, false)));
+    }
+
+    #[test]
+    fn axis_values_from_priority_unknown_returns_none() {
+        assert_eq!(axis_values_from_priority(-1), None);
+        assert_eq!(axis_values_from_priority(4), None);
+        assert_eq!(axis_values_from_priority(100), None);
+    }
+
+    #[test]
+    fn roundtrip_priority_axis() {
+        for p in 0..=3 {
+            let (a, b) = axis_values_from_priority(p).unwrap();
+            assert_eq!(priority_from_axis_values(a, b), p);
+        }
+    }
+}
