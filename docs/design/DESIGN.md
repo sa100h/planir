@@ -167,8 +167,10 @@ CSS и документ вместе, а не наоборот.
 
 ## 8. Живой UI-кит (`npm run kit`)
 
-- Запуск: `cd web && npm run kit` → `http://127.0.0.1:5179/kit`. Порт задаётся
-  `KIT_PORT`. Нужны `node_modules` (`npm ci`) и Chromium только для `npm run test:kit`.
+- Запуск: `cd web && npm ci && npm run kit` → `http://127.0.0.1:5179/kit`.
+  `npm ci` нужен один раз (и после смены `package-lock.json`): без него `vite`
+  не установлен и `npm run kit` скажет об этом одной строкой. Порт задаётся
+  `KIT_PORT`. Chromium нужен только для `npm run test:kit`.
 - Состав доски (`web/kit/`):
   - **Токены** — 13 цветовых свотчей читаются из `styles.css` через
     `getComputedStyle`, типографика — 4 образца (`20/600`, `16/600`, `15/400`, `12/600`).
