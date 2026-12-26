@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="ru">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Планир — живой UI-кит</title>
+    <link rel="stylesheet" href="/src/styles.css" />
+    <link rel="stylesheet" href="/kit/kit.css" />
+  </head>
+  <body class="kit-board">
+    <header class="kit-topbar">
+      <div class="kit-topbar-main">
+        <h1>Планир · живой UI-кит</h1>
+        <p>
+          Источник правды: <code>web/src/styles.css</code> и живые компоненты из <code>web/src/</code>.
+          Контракт: <code>docs/design/DESIGN.md</code>.
+        </p>
+      </div>
+      <div class="kit-controls" role="group" aria-label="Настройки предпросмотра">
+        <div class="kit-seg-group">
+          <button class="kit-pill active" type="button" data-kit-theme="dark">Тёмная</button>
+          <button class="kit-pill" type="button" data-kit-theme="light">Светлая</button>
+        </div>
+        <div class="kit-seg-group">
+          <button class="kit-pill active" type="button" data-kit-density="normal">Обычная</button>
+          <button class="kit-pill" type="button" data-kit-density="compact">Компактная</button>
+        </div>
+        <nav class="kit-nav" aria-label="Разделы">
+          <a href="#tokens">Токены</a>
+          <a href="#components">Компоненты</a>
+          <a href="#screens">Экраны (6)</a>
+        </nav>
+      </div>
+    </header>
+
+    <main class="kit-main">
+      <section class="kit-section" id="tokens">
+        <h2>1. Токены и типографика</h2>
+        <div class="kit-tokens" id="kit-tokens"></div>
+        <div class="kit-type-grid" id="kit-typography"></div>
+      </section>
+
+      <section class="kit-section" id="components">
+        <h2>2. Компоненты и состояния</h2>
+        <div class="kit-grid" id="kit-components"></div>
+      </section>
+
+      <section class="kit-section" id="screens">
+        <h2>3. Живые экраны (390 × 844)</h2>
+        <p class="kit-section-hint">
+          Экраны монтируются реальным кодом приложения поверх локального мок-API — можно кликать, вводить текст и проверять состояния.
+        </p>
+        <div class="kit-screens" id="kit-screens"></div>
+      </section>
+    </main>
+
+    <script type="module" src="/kit/kit.js"></script>
+  </body>
+</html>

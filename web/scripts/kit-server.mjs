@@ -1,0 +1,176 @@
+// Локальный сервер живого UI-кита («Планир»).
+// Запуск: `npm run kit` (из web/). Отдаёт /kit (доску кита), /src (исходные
+// стили/модули без пересборки) и мок /api/v1/* для всех 6 экранов.
+import { createServer as createViteServer } from 'vite';
+import { createServer } from 'node:http';
+import { readFile } from 'node:fs/promises';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const WEB_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const PORT = Number(process.env.KIT_PORT || 5179);
+
+const MIME = {
+  '.html': 'text/html; charset=utf-8',
+  '.js': 'text/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.svg': 'image/svg+xml',
+  '.png': 'image/png',
+  '.ico': 'image/x-icon',
+  '.json': 'application/json',
+  '.webmanifest': 'application/manifest+json',
+};
+
+const today = new Date().toISOString().slice(0, 10);
+
+const MOCK_PRIORITIES = [
+  { position: 0, name: 'срочно', negativeName: 'не срочно', isActive: true },
+  { position: 1, name: 'важно', negativeName: 'не важно', isActive: true },
+];
+
+const MOCK_TASKS = [
+  {
+    id: 't-1',
+    title: 'Подготовить презентацию',
+    description: 'Собрать слайды по архитектуре и метрикам релиза',
+    status: 'active',
+    priority: 0,
+    dueAt: `${today}T18:00:00`,
+    dueHasTime: true,
+    startAt: `${today}T09:00:00`,
+    tags: ['работа', 'релиз'],
+    priorities: [{ position: 0, isSet: true }, { position: 1, isSet: true }],
+  },
+  {
+    id: 't-2',
+    title: 'Проверить уведомления календаря',
+    description: '',
+    status: 'active',
+    priority: 1,
+    dueAt: `${today}T00:00:00`,
+    dueHasTime: false,
+    tags: ['дом'],
+    priorities: [{ position: 0, isSet: false }, { position: 1, isSet: true }],
+  },
+  {
+    id: 't-3',
+    title: 'Обновить сертификат прокси',
+    description: '',
+    status: 'active',
+    priority: 2,
+    dueAt: null,
+    tags: ['ops'],
+    priorities: [{ position: 0, isSet: true }, { position: 1, isSet: false }],
+  },
+  {
+    id: 't-4',
+    title: 'Закрыть тикет поддержки',
+    description: '',
+    status: 'done',
+    priority: 3,
+    dueAt: null,
+    tags: ['ops'],
+    priorities: [{ position: 0, isSet: false }, { position: 1, isSet: false }],
+  },
+];
+
+const MOCK_PROFILE = {
+  id: 'u1',
+  tgUserId: 100000001,
+  firstName: 'Owner',
+  consentAt: '2026-12-01T10:00:00Z',
+  crossBorderConsentAt: '2026-12-01T10:00:00Z',
+  reminderOffsetMin: 30,
+  notifyEnabled: true,
+  tzOffsetMinutes: 180,
+};
+
+function json(res, status, body) {
+  const text = JSON.stringify(body);
+  res.writeHead(status, {
+    'Content-Type': 'application/json; charset=utf-8',
+    'Content-Length': Buffer.byteLength(text),
+  });
+  res.end(text);
+}
+
+function handleApi(req, res) {
+  const url = new URL(req.url, 'http://127.0.0.1');
+  const p = url.pathname;
+  if (req.method === 'POST' && p === '/api/v1/auth/whoami') return json(res, 200, MOCK_PROFILE);
+  if (req.method === 'GET' && p === '/api/v1/me') return json(res, 200, MOCK_PROFILE);
+  if (req.method === 'PATCH' && p === '/api/v1/me') return json(res, 200, MOCK_PROFILE);
+  if (req.method === 'GET' && p === '/api/v1/tasks') {
+    return json(res, 200, { tasks: MOCK_TASKS, hasMore: false, cursor: null });
+  }
+  if (req.method === 'GET' && p === '/api/v1/tasks/counts') {
+    return json(res, 200, { all: 3, done: 1, p0: 1, p1: 1, p2: 1, p3: 0 });
+  }
+  if (req.method === 'GET' && p === '/api/v1/priorities') {
+    return json(res, 200, { priorities: MOCK_PRIORITIES });
+  }
+  if (req.method === 'GET' && p === '/api/v1/categories') {
+    return json(res, 200, [{ id: 'c1', name: 'работа' }, { id: 'c2', name: 'релиз' }]);
+  }
+  if (req.method === 'GET' && p === '/api/v1/me/feedback') {
+    return json(res, 200, { data: { items: [], total: 0 } });
+  }
+  if (req.method === 'GET' && p === '/api/v1/calendars') return json(res, 200, []);
+  if (req.method === 'GET' && p === '/api/v1/auth/pwa/devices') return json(res, 200, { devices: [] });
+  return json(res, 404, { error: { code: 'not_found', message: p } });
+}
+
+export async function startKitServer({ port = PORT, host = '127.0.0.1' } = {}) {
+  const vite = await createViteServer({
+    root: WEB_DIR,
+    server: { middlewareMode: true, hmr: false },
+    appType: 'custom',
+  });
+
+  const server = createServer(async (req, res) => {
+    const url = new URL(req.url, `http://${host}`);
+    const p = decodeURIComponent(url.pathname);
+
+    if (p.startsWith('/api/v1/')) return handleApi(req, res);
+    if (p === '/favicon.ico') { res.writeHead(204); res.end(); return; }
+
+    if (p === '/kit' || p === '/kit/') {
+      const rawHtml = await readFile(path.join(WEB_DIR, 'kit/index.html'), 'utf8');
+      const html = await vite.transformIndexHtml('/kit/index.html', rawHtml);
+      res.writeHead(200, { 'Content-Type': MIME['.html'] });
+      res.end(html);
+      return;
+    }
+
+    if (p === '/' || p === '/index.html') {
+      let rawHtml = await readFile(path.join(WEB_DIR, 'index.html'), 'utf8');
+      if (url.searchParams.has('kitScreen')) {
+        rawHtml = rawHtml.replace('</body>', '<script src="/kit/screen-boot.js"></script></body>');
+      }
+      const html = await vite.transformIndexHtml('/', rawHtml);
+      res.writeHead(200, { 'Content-Type': MIME['.html'] });
+      res.end(html);
+      return;
+    }
+
+    vite.middlewares(req, res, () => {
+      res.writeHead(404);
+      res.end('not found');
+    });
+  });
+
+  server.on('close', () => {
+    vite.close().catch(() => {});
+  });
+
+  return new Promise((resolve) => {
+    server.listen(port, host, () => resolve(server));
+  });
+}
+
+const isMain = process.argv[1] && path.resolve(process.argv[1]) === path.resolve(fileURLToPath(import.meta.url));
+if (isMain) {
+  const server = await startKitServer();
+  const { port } = server.address();
+  console.log(`Живой UI-кит «Планир»: http://127.0.0.1:${port}/kit`);
+}
