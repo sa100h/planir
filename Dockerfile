@@ -46,13 +46,24 @@ WORKDIR /app
 COPY web/package.json web/package-lock.json ./
 # Кэш пакетов между прогонами Docker: `npm ci` читает зависимости из кэша.
 RUN --mount=type=cache,target=/root/.npm npm ci --prefer-offline --no-fund --no-audit
+# `web/vite.config.js` подставляет `__APP_VERSION__` из `../Cargo.toml`
+# (автоконтекст заявок обратной связи). Без этого файла сборка молча уходила
+# с фолбэком `0.0.0`, поэтому манифест обязан лежать на /app/Cargo.toml.
+COPY Cargo.toml ./Cargo.toml
 # Настоящие исходники статики — поверх package-lock (npm ci уже прочитал lock).
 COPY web/ ./web/
 # `--prefix web` обязателен: cwd этой строки — /app, а vite считает корнем
 # именно cwd, поэтому голый `npm run build` искал index.html/vite.config.js
 # в /app и падал с UNRESOLVED_ENTRY (блокирующая находка 1 ревью t_0cf6af12),
 # из-за чего COPY --from=web-builder /app/web/dist не находил каталог.
-RUN npm --prefix web run build
+# Проверка версии в бандле ловит регресс «Cargo.toml не попал в стадию».
+RUN npm --prefix web run build \
+    && version="$(sed -n 's/^version *= *"\([^"]*\)".*/\1/p' Cargo.toml | head -n1)" \
+    && test -n "$version" \
+    && if ! grep -qF "${version}" web/dist/assets/*.js; then \
+         echo "в web/dist нет версии ${version}: __APP_VERSION__ ушёл фолбэком 0.0.0"; \
+         exit 1; \
+       fi
 
 # ══ STAGE 2: builder — релизная сборка ════════════════════════
 FROM rust:1.99.0 AS builder
