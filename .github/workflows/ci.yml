@@ -238,6 +238,11 @@ jobs:
       - name: E2E smoke (headless Chromium)
         working-directory: web
         run: npm run test:e2e
+      # Живой UI-кит (`npm run kit`): доска + 6 живых экранов в iframe поверх мок-API.
+      # Ловит поломки `web/kit/*` и `scripts/kit-server.mjs` до релиза.
+      - name: E2E живого UI-кита
+        working-directory: web
+        run: npm run test:kit
       # Проверки статики: без них «сборка проходит» ничего не говорит о CSP.
       - name: Статика без инлайновых скриптов и dev-ветки
         working-directory: web

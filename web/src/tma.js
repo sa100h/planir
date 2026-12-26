@@ -538,6 +538,10 @@ export async function bootstrapPage({ fetchImpl = undefined } = {}) {
         refs,
       });
       if (shell) {
+        // Публикуем `plannir` после первичного показа списка: иначе внешний код
+        // (кит, автотесты) успевает вызвать `show('…')` раньше, и поздний mount
+        // списка перетирает открытый экран.
+        await shell.show('backlog');
         globalThis.plannir = {
           diag,
           client,
@@ -546,7 +550,6 @@ export async function bootstrapPage({ fetchImpl = undefined } = {}) {
           get screen() { return shell.screen; },
           get view() { return shell.view; },
         };
-        await shell.show('backlog');
       }
     }
   } catch (error) {
