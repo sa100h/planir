@@ -1,7 +1,6 @@
 // Локальный сервер живого UI-кита («Планир»).
 // Запуск: `npm run kit` (из web/). Отдаёт /kit (доску кита), /src (исходные
 // стили/модули без пересборки) и мок /api/v1/* для всех 6 экранов.
-import { createServer as createViteServer } from 'vite';
 import { createServer } from 'node:http';
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
@@ -121,6 +120,17 @@ function handleApi(req, res) {
 }
 
 export async function startKitServer({ port = PORT, host = '127.0.0.1' } = {}) {
+  // Vite — devDependency: без `npm ci`/`npm install` в web/ пакета нет, и
+  // статический import упал бы стектрейсом ERR_MODULE_NOT_FOUND. Грузим
+  // динамически и говорим, что делать.
+  let createViteServer;
+  try {
+    ({ createServer: createViteServer } = await import('vite'));
+  } catch {
+    throw new Error(
+      'Не установлены зависимости web/ (нет пакета vite). Выполните `npm ci` (или `npm install`) в каталоге web/ и повторите `npm run kit`.',
+    );
+  }
   const vite = await createViteServer({
     root: WEB_DIR,
     server: { middlewareMode: true, hmr: false },
@@ -170,7 +180,12 @@ export async function startKitServer({ port = PORT, host = '127.0.0.1' } = {}) {
 
 const isMain = process.argv[1] && path.resolve(process.argv[1]) === path.resolve(fileURLToPath(import.meta.url));
 if (isMain) {
-  const server = await startKitServer();
-  const { port } = server.address();
-  console.log(`Живой UI-кит «Планир»: http://127.0.0.1:${port}/kit`);
+  try {
+    const server = await startKitServer();
+    const { port } = server.address();
+    console.log(`Живой UI-кит «Планир»: http://127.0.0.1:${port}/kit`);
+  } catch (error) {
+    console.error(error?.message ?? String(error));
+    process.exit(1);
+  }
 }
