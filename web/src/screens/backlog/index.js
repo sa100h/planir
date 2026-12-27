@@ -144,7 +144,7 @@ function sectionsView(state, visible, { onOpen, onDone, onMenu, onDragAction, on
 }
 
 /** Список задач (или заглушка вместо него). */
-export function listView(state, { onOpen, onDone, onMenu, onDragAction, onMoveTo, onMore, onRetry, onSelectDay, onMonthChange, onToggleSection, now, priorities = null }) {
+export function listView(state, { onOpen, onDone, onMenu, onDragAction, onMoveTo, onCalendarView, onMonthPicker, onMore, onRetry, onSelectDay, onMonthChange, onToggleSection, now, priorities = null }) {
   const placeholder = listPlaceholder(state);
   if (placeholder === 'loading') {
     return loadingBlock('Загружаю задачи…');
@@ -160,7 +160,7 @@ export function listView(state, { onOpen, onDone, onMenu, onDragAction, onMoveTo
     return ganttView(state, { onOpen, now, priorities });
   }
   if (state.view === 'cal') {
-    return calendarView(state, { onOpen, onSelectDay, onMonthChange, now, priorities });
+    return calendarView(state, { onOpen, onSelectDay, onMonthChange, onCalendarView, onMonthPicker, now, priorities });
   }
 
   const visible = visibleTasks(state);
@@ -237,6 +237,7 @@ export function createBacklogScreen({ client, container, view = 'list', now = ()
     state.calYear = today.getFullYear();
     state.calMonth = today.getMonth();
     state.calDay = toLocalDay(today.toISOString());
+    state.calendarView = 'month'; // 0.7.11: сегментированный переключатель «Месяц / Неделя».
   }
   const ctx = {
     client,
@@ -404,6 +405,19 @@ export function createBacklogScreen({ client, container, view = 'list', now = ()
       const currentDay = Number.parseInt(String(state.calDay).slice(8, 10), 10) || 1;
       const day = Math.min(currentDay, maxDay);
       state.calDay = `${next.year}-${String(next.month + 1).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+      renderList();
+    },
+    // 0.7.11: сегментированный переключатель «Месяц / Неделя».
+    onCalendarView: (view) => {
+      state.calendarView = view;
+      renderList();
+    },
+    // 0.7.11: шторка выбора месяца/года (пока — открываем меню даты).
+    onMonthPicker: (year, month) => {
+      // TODO: bottom sheet с сегментами «Месяц / Год», свайп между ними, выбор года/месяца.
+      // Пока — сразу переходим к выбранному месяцу.
+      state.calYear = year;
+      state.calMonth = month;
       renderList();
     },
   };

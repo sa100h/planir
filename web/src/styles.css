@@ -2355,6 +2355,128 @@ body.theme-light .drag-overlay {
   }
 }
 
+/* Calendar segmented toggle (0.7.11): «Месяц / Неделя». */
+.cal-seg-toggle {
+  display: flex;
+  gap: 2px;
+  padding: 4px;
+  background: var(--surface-raised, #1e1e22);
+  border-radius: 12px;
+  margin-bottom: 12px;
+}
+
+.cal-seg-btn {
+  flex: 1;
+  min-height: 44px;
+  border: none;
+  border-radius: 10px;
+  background: transparent;
+  color: var(--fg-muted, #888);
+  font-size: 14px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 0.15s ease, color 0.15s ease;
+}
+
+.cal-seg-btn.cal-seg-active {
+  background: var(--accent, #7ab8ff);
+  color: #fff;
+}
+
+.cal-seg-btn:hover:not(.cal-seg-active) {
+  background: var(--border-head);
+}
+
+/* Calendar title as button (0.7.11): клик открывает шторку месяца/года. */
+.cal-title-btn {
+  cursor: pointer;
+  padding: 4px 8px;
+  border-radius: 8px;
+  transition: background 0.15s ease;
+}
+
+.cal-title-btn:hover,
+.cal-title-btn:focus {
+  background: var(--border-head);
+  outline: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .cal-seg-btn,
+  .cal-title-btn {
+    transition: none;
+  }
+}
+
+/* Week view (0.7.11): вертикальный список дней. */
+.cal-week {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin-bottom: 12px;
+}
+
+.cal-week-day {
+  padding: 8px;
+  border-radius: 10px;
+  border: 1px solid transparent;
+  cursor: pointer;
+  transition: background 0.15s ease;
+}
+
+.cal-week-day:hover {
+  background: var(--surface-raised, #1e1e22);
+}
+
+.cal-week-day.cal-day-today {
+  border-color: var(--accent, #7ab8ff);
+}
+
+.cal-week-day.cal-day-selected {
+  background: var(--accent-soft, rgba(122, 184, 255, 0.12));
+  border-color: var(--accent, #7ab8ff);
+}
+
+.cal-week-header {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  margin-bottom: 4px;
+}
+
+.cal-week-name {
+  font-size: 12px;
+  color: var(--fg-muted, #888);
+  text-transform: uppercase;
+}
+
+.cal-week-num {
+  font-size: 18px;
+  font-weight: 700;
+}
+
+.cal-week-empty {
+  font-size: 13px;
+  color: var(--fg-muted, #888);
+  text-align: center;
+  padding: 8px 0;
+}
+
+.cal-week-tasks {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .cal-week-day {
+    transition: none;
+  }
+}
+
 .sheet-menu-danger {
   color: var(--danger);
 }
