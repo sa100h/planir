@@ -13,8 +13,9 @@ use uuid::Uuid;
 
 use crate::config::Config;
 use crate::error::AppError;
+use crate::priorities::repo::{UserPriority, list_or_seed};
 use crate::reminders;
-use crate::tasks::domain::{NewTask, TaskStatus};
+use crate::tasks::domain::{NewTask, TaskPriorityValue, TaskStatus, axis_values_from_priority};
 use crate::tasks::repo as tasks_repo;
 
 use super::{
@@ -63,7 +64,14 @@ pub async fn confirm_pending(
     let offset_min: i32 = profile.try_get("reminder_offset_min")?;
     let notify_enabled: bool = profile.try_get("notify_enabled")?;
 
-    let new_task = task_from_payload(&pending.payload)?;
+    let mut new_task = task_from_payload(&pending.payload)?;
+    // Приоритеты: задача из голоса приходит с legacy-приоритетом (оси
+    // пусты). Ось заполняем явно — иначе карточка/матрица не увидят
+    // приоритет задачи (оси считаются по task_priority_values).
+    if new_task.priorities.is_empty() {
+        let user_priorities = list_or_seed(pool, user_id).await?;
+        fill_axes_from_legacy_priority(&mut new_task, &user_priorities);
+    }
     let task = tasks_repo::insert(pool, user_id, &new_task, offset_min)
         .await
         .map_err(|err| match err {
@@ -106,6 +114,31 @@ pub async fn confirm_pending(
         task_id: task.id,
         calendar_sync,
     })
+}
+
+/// Заполнить оси значениями из legacy-приоритета (оси пусты).
+///
+/// Покрывает voice-поток: `task_from_payload` не умеет разбирать оси,
+/// приоритет приходит числом. Оси синхронизируются с legacy-маппингом
+/// (`axis_values_from_priority`), по одной строке на позицию 0 и 1.
+pub(super) fn fill_axes_from_legacy_priority(
+    new_task: &mut NewTask,
+    user_priorities: &[UserPriority],
+) {
+    let Some((a, b)) = axis_values_from_priority(new_task.priority) else {
+        return;
+    };
+    for (position, is_set) in [(0usize, a), (1usize, b)] {
+        if let Some(category) = user_priorities
+            .iter()
+            .find(|c| c.position == position as i16)
+        {
+            new_task.priorities.push(TaskPriorityValue {
+                category_id: category.id,
+                is_set,
+            });
+        }
+    }
 }
 
 /// Отменить подтверждение: строка удаляется, задача не создаётся.
