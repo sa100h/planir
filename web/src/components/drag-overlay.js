@@ -1,7 +1,7 @@
 //! Перетаскивание задачи по зонам (0.4.5).
 //!
 //! Долгое нажатие (порог LONG_PRESS_MS 350 мс; движение > MOVE_CANCEL_PX 12 отменяет)
-//! поднимает задачу и открывает оверлей с зонами: 4 квадранта приоритета + «Удалить».
+//! поднимает задачу и открывает оверлей с зонами: 4 квадранта приоритета + «Удалить». Подписи и aria — заголовки квадрантов из осей (пользовательские названия).
 //! Отпускание над зоной выполняет действие: `priority` (переназначить приоритет) или
 //! `delete`. Отпускание вне зон / Escape / отмена жеста → `null` (отмена).
 //!
@@ -10,7 +10,7 @@
 
 import { el } from './dom.js';
 import { renderIcon } from './icons.js';
-import { MATRIX_QUADRANTS } from '../screens/backlog/logic.js';
+import { matrixQuadrants } from '../screens/backlog/logic.js';
 
 export const LONG_PRESS_MS = 350;
 export const MOVE_CANCEL_PX = 12;
@@ -27,7 +27,7 @@ function vibrateOnce(ms = 10) {
  * @returns {{ isDragging: () => boolean, wasDrag: () => boolean,
  *   consumeSuppress: () => boolean, cancel: () => void }}
  */
-export function attachTaskDrag(item, task, { onAction, draggingClass = 'task-item-dragging' } = {}) {
+export function attachTaskDrag(item, task, { onAction, draggingClass = 'task-item-dragging', priorities = null } = {}) {
   let timer = null;
   let gestureActive = false;
   let pendingSuppress = false;
@@ -97,7 +97,7 @@ export function attachTaskDrag(item, task, { onAction, draggingClass = 'task-ite
     const stopSelect = (event) => { if (!event.cancelable) return; event.preventDefault(); };
     document.addEventListener?.('selectstart', stopSelect, { capture: true, passive: false });
 
-    const overlay = buildOverlay();
+    const overlay = buildOverlay(priorities);
     document.body?.append?.(overlay.root);
     item.classList.add(draggingClass);
 
@@ -190,7 +190,8 @@ export function attachTaskDrag(item, task, { onAction, draggingClass = 'task-ite
     };
   };
 
-  function buildOverlay() {
+  function buildOverlay(priorities) {
+    const quadrants = matrixQuadrants(priorities);
     const root = el('div', {
       className: 'drag-overlay',
       attrs: { role: 'dialog', 'aria-modal': 'true', 'aria-label': 'Перемещение задачи' },
@@ -198,17 +199,17 @@ export function attachTaskDrag(item, task, { onAction, draggingClass = 'task-ite
 
     const grid = el('div', { className: 'drag-zones', attrs: { role: 'group', 'aria-label': 'Зоны приоритета' } });
     const entries = [];
-    for (const quad of MATRIX_QUADRANTS) {
+    for (const quad of quadrants) {
       const zone = el('button', {
         className: 'drag-zone drag-zone-p' + quad.id,
         attrs: {
           type: 'button',
           'data-priority': String(quad.id),
-          'aria-label': `P${quad.id} — ${quad.title}`,
+          'aria-label': quad.title,
         },
       });
       zone.append(renderIcon(quad.icon));
-      zone.append(el('span', { className: 'drag-zone-label', text: `P${quad.id} · ${quad.title}` }));
+      zone.append(el('span', { className: 'drag-zone-label', text: quad.title }));
       const entry = { node: zone, action: { type: 'priority', priority: Number(quad.id) } };
       entries.push(entry);
       grid.append(zone);

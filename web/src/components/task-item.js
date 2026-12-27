@@ -1,6 +1,6 @@
 //! Строка списка задач: дата, заголовок, теги, приоритет (P7-T2 / R3).
 //!
-//! Строка — кнопка с цветной подложкой категории (P0–P3); выполненная задача
+//! Строка — кнопка с цветной подложкой приоритета (производный 0..3 из осей); выполненная задача
 //! — серая с зачёркиванием. Текст задачи ставится через `textContent` (см.
 //! `components/dom.js`), поэтому заголовок с `<script>` остаётся текстом.
 //!
@@ -17,9 +17,10 @@
 
 import { el, formatDue, isOverdue } from './dom.js';
 import { renderIcon } from './icons.js';
-import { STATUS_LABELS, priorityLabel } from './statuses.js';
+import { STATUS_LABELS } from './statuses.js';
 import { swipeAction, swipeCommitThreshold, swipeState } from './task-swipe.js';
 import { attachTaskDrag } from './drag-overlay.js';
+import { taskPriority, taskPriorityTitle } from '../screens/backlog/logic.js';
 
 /** Порог сдвига для подавления клика: drag, не достигший порога свайпа,
  *  всё равно не должен раскрывать карточку (тап без сдвига — это `onOpen`). */
@@ -39,12 +40,14 @@ const INDICATOR_MIN_PX = 4;
  * @param {(task: object, action: object) => void} [options.onDragAction]
  *   long-press drag: `{ type: 'priority', priority }` | `{ type: 'delete' }` | null (отмена).
  * @param {Date} [options.now] текущее время (для испытаний).
+ * @param {Array} [options.priorities] две оси (position 0/1) — для заголовка бейджа.
  * @returns {HTMLElement}
  */
-export function createTaskItem(task, { onOpen, onDone, onMenu, onDragAction, now = new Date() }) {
+export function createTaskItem(task, { onOpen, onDone, onMenu, onDragAction, now = new Date(), priorities = null }) {
   const done = task.status === 'done';
   const due = formatDue(task.dueAt, now, task.dueHasTime);
   const overdue = isOverdue(task, now);
+  const derivedPriority = taskPriority(task, priorities);
 
   const row = el('div', {
     className: 'task-item-row',
@@ -69,17 +72,17 @@ export function createTaskItem(task, { onOpen, onDone, onMenu, onDragAction, now
         text: STATUS_LABELS[task.status] ?? task.status,
       }),
       el('span', {
-        className: `chip chip-priority chip-priority-${task.priority}`,
-        text: priorityLabel(task.priority),
+        className: `chip chip-priority chip-priority-${derivedPriority ?? 'none'}`,
+        text: taskPriorityTitle(task, priorities),
       }),
       ...(task.tags ?? []).map((tag) => el('span', { className: 'chip chip-tag', text: `#${tag}` })),
     ],
   });
 
-  const priority = String(task.priority);
+  const priority = derivedPriority;
   const colorClass = done
     ? 'task-item-done'
-    : /^[0-3]$/.test(priority)
+    : /^[0-3]$/.test(String(priority))
       ? `task-item-p${priority}`
       : '';
 
@@ -282,8 +285,8 @@ export function createTaskItem(task, { onOpen, onDone, onMenu, onDragAction, now
   // touch-action — CSS-only; HTML-атрибут setAttribute мёртв, выставляем inline.
   item.style.touchAction = 'pan-y';
 
-  // Long-press drag (0.4.5): оверлей с зонами P0–P3 + «Удалить».
-  drag = attachTaskDrag(item, task, { onAction: onDragAction, draggingClass: 'task-item-dragging' });
+  // Long-press drag (0.4.5): оверлей с зонами квадрантов + «Удалить».
+  drag = attachTaskDrag(item, task, { onAction: onDragAction, draggingClass: 'task-item-dragging', priorities });
 
   item.swipeState = getSwipeState;
 

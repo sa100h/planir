@@ -223,3 +223,14 @@ export function resetUserPriorities(storage) {
   }
   return saveUserPriorities(storage, DEFAULT_PRIORITIES);
 }
+
+/**
+ * Приоритеты для матрицы/карточек/фильтров — локальные настройки пользователя
+ * (две оси, position 0 и 1). Пустой массив/невалидные данные → дефолты.
+ *
+ * @param {object|null} storage хранилище с getItem (localStorage или заглушка).
+ * @returns {Array} две категории с полями position/name/negativeName/isActive.
+ */
+export function prioritiesForMatrix(storage = defaultStorage()) {
+  return loadUserPriorities(storage);
+}
