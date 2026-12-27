@@ -1,3 +1,24 @@
+# Планир 0.7.7 — приоритеты = пользовательские оси
+
+## v0.7.7 (2026-12-27)
+
+### Суть
+- Приоритет теперь производный от значений двух пользовательских осей (позиции 0 и 1 категорий): `priority = f(axis0, axis1)` (A+B → 0, ¬A+B → 1, A+¬B → 2, ¬A+¬B → 3). Сервер вычисляет приоритет по значениям осей (`priority_from_axis_values` / `axis_values_from_priority` в `src/tasks/domain.rs`, `axis_priority` в `src/tasks/repo.rs`); `priority` 0..3 остаётся хранимым полем, но вычисляется сервером.
+- P0–P3 убраны из UI: фильтры, карточка, меню, drag, формы, матрица и настройки используют оси приоритетов (заголовки квадрантов = подписи осей).
+- Синхронизация при PATCH `priority`: приоритет перезаписывается производным значением, если оси не заданы (и наоборот).
+- Терминология: «Теги» / «Приоритеты» / «Ось 1–2» в настройках и формах.
+- Frontend: `loadUserPriorities`/`saveUserPriorities`/`priorityFromAxes` в `web/src/lib/user-priorities.js`; карточка/меню/формы используют оси.
+
+### Тесты и e2e
+- `web/test/`: axis-priority, user-priorities, matrix-quadrants, matrix-view, ui-axes, viewport, settings, task-edit, create-logic, priorities-fix — все зелёные (npm test 0 failed).
+- `npm run test:e2e` — 24/24; `npm run test:kit` — 6/6; `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test --workspace` — clean.
+
+### Раскатка
+Образ публикуется по тегу `v0.7.7` в `ghcr.io/sa100h/planir` (`release.yml`); прод обновляется `podman auto-update`.
+Откат — тег `v0.7.6`.
+
+---
+
 # Планир 0.7.6 — версия Mini App в образе (фикс __APP_VERSION__ = 0.0.0)
 
 ## v0.7.6 (2026-12-26)
