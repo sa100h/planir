@@ -31,18 +31,44 @@ pub const MAX_PROMPT_BYTES: usize = 8 * 1024;
 pub const MAX_REMIND_OFFSET_MIN: i32 = 30 * 24 * 60;
 
 /// Системный промпт: строгая JSON-схема, ответ без пояснений.
-pub const SYSTEM_PROMPT: &str = "Ты извлекаешь поля задачи из русской фразы. \
+///
+/// Строится на каждый запрос: модель обязана знать «сейчас» (иначе она не
+/// посчитает «завтра», «в 10» или «через пару дней»). Текущий момент и
+/// таймзона пользователя передаются явно — парсер дат и время из модели
+/// берутся по одному источнику правды.
+///
+/// Приоритет: 0 — срочный (наивысший), 1 — обычный, 2 — ниже обычного,
+/// 3 — низкий (наинизший). Это согласовано с доменом
+/// ([`crate::tasks::domain`]) и с осями приоритетов: 0 = оба флага осей,
+/// 3 = ни одного.
+pub fn system_prompt(now: chrono::DateTime<Utc>, tz_offset_minutes: i32) -> String {
+    let offset = chrono::FixedOffset::east_opt(tz_offset_minutes * 60)
+        .unwrap_or(chrono::FixedOffset::east_opt(0).expect("нулевой сдвиг"));
+    let local = now.with_timezone(&offset);
+    let sign = if tz_offset_minutes >= 0 { "+" } else { "-" };
+    let abs = tz_offset_minutes.unsigned_abs();
+    let tz_label = format!("UTC{sign}{:02}:{:02}", abs / 60, abs % 60);
+    format!(
+        "Ты извлекаешь поля задачи из русской фразы. \
+Сейчас {utc} (UTC), местное время {local} ({tz_label}). \
 Ответь ТОЛЬКО объектом JSON без пояснений и без markdown:\n\
-{\"title\": string, \"description\": string|null, \"due_at\": string|null, \
+{{\"title\": string, \"description\": string|null, \"due_at\": string|null, \
 \"remind_offset_min\": number|null, \"priority\": number, \"tags\": string[], \
-\"confidence\": number}\n\
+\"confidence\": number}}\n\
 title — короткая формулировка дела без слов о дате и времени, без номеров телефонов; \
 description — дословный транскрипт, который пользователь сказал, без изменений, \
 перефразировок и выдумывания: числа и номера телефонов сохраняй точно как сказано \
 и НЕ переноси их в title; \
-due_at — ISO-8601 UTC или null; remind_offset_min — минут до срока или null; \
-priority — 0 (фон/без срочности), 1 (обычная), 2 (важно), 3 (срочно / асап / критично); \
-tags — до 20 меток; confidence — 0.0..1.0.";
+due_at — ISO-8601 UTC (с суффиксом Z) или null; \
+remind_offset_min — минут до срока или null; \
+priority — 0 (срочно / асап / критично), 1 (обычный), 2 (ниже обычного), \
+3 (низкий / наименее срочный); \
+tags — до 20 меток; confidence — 0.0..1.0.",
+        utc = now.format("%Y-%m-%dT%H:%M:%S"),
+        local = local.format("%Y-%m-%d %H:%M"),
+        tz_label = tz_label,
+    )
+}
 
 /// Провайдер извлечения (`EXTRACT_PROVIDER`).
 ///
@@ -150,7 +176,7 @@ impl LlmExtractor {
     /// Извлечь поля задачи из фразы. Ошибка любой природы → деградация
     /// [`from_transcript`] (документация модуля).
     pub async fn extract(&self, phrase: &str, parser: &DateParser) -> Extraction {
-        match self.request(phrase).await {
+        match self.request(phrase, parser).await {
             Ok(body) => match parse_llm_response(&body, phrase, parser) {
                 Some(extraction) => extraction,
                 None => {
@@ -167,7 +193,7 @@ impl LlmExtractor {
 
     /// Один запрос к модели. `Err` — короткая причина без текста фразы
     /// (её пишет `tracing`).
-    async fn request(&self, phrase: &str) -> Result<String, String> {
+    async fn request(&self, phrase: &str, parser: &DateParser) -> Result<String, String> {
         let Some(key) = self.api_key.as_ref() else {
             return Err("не задан EXTRACT_API_KEY".to_owned());
         };
@@ -175,7 +201,7 @@ impl LlmExtractor {
         let payload = serde_json::json!({
             "model": self.model,
             "messages": [
-                {"role": "system", "content": SYSTEM_PROMPT},
+                {"role": "system", "content": system_prompt(parser.now, parser.tz_offset_minutes)},
                 {"role": "user", "content": truncate_bytes(phrase.trim(), MAX_PROMPT_BYTES)},
             ],
             "response_format": {"type": "json_object"},
@@ -861,15 +887,15 @@ mod tests {
     }
 
     /// P11-T4: фраза «завтра срочно позвонить в суд по номеру 888» извлекается
-    /// с полным описанием (число 888 сохраняется без искажений), срочностью 3 и
-    /// сроком «завтра».
+    /// с полным описанием (число 888 сохраняется без искажений), срочностью 0
+    /// (срочно) и сроком «завтра».
     #[test]
     fn voice_params_phrase_extracts_description_priority_title_and_due() {
         let phrase = "завтра срочно позвонить в суд по номеру 888";
         let body = response_with(
             r#"{"title":"позвонить в суд",
                 "description":"завтра срочно позвонить в суд по номеру 888",
-                "priority":3,"confidence":0.95}"#,
+                "priority":0,"confidence":0.95}"#,
         );
         let extraction = parse_llm_response(&body, phrase, &parser()).expect("разбирается");
         assert_eq!(extraction.task.title, "позвонить в суд");
@@ -884,7 +910,10 @@ mod tests {
             "номер телефона сохранился: {description}"
         );
         assert!(description.contains("завтра"));
-        assert_eq!(extraction.task.priority, 3);
+        assert_eq!(
+            extraction.task.priority, 0,
+            "срочно = 0 (домен: 0 — наивысший)"
+        );
         assert_eq!(
             extraction.task.due_at,
             parser().parse_due("завтра"),
@@ -932,5 +961,106 @@ mod tests {
     /// Дата фразы при заданном сдвиге — через парсер (жёстко не зашиваем).
     fn msk_of(phrase: &str, tz_offset_minutes: i32) -> Option<DateTime<Utc>> {
         parser_with_tz(tz_offset_minutes).parse_due(phrase)
+    }
+
+    /// Промпт обязан нести текущее время/таймзону и семантику приоритета:
+    /// иначе модель не посчитает «завтра» и выдаст «срочно» как 3.
+    #[test]
+    fn system_prompt_carries_now_tz_and_priority_semantics() {
+        let parser = parser();
+        let prompt = system_prompt(parser.now, parser.tz_offset_minutes);
+        assert!(
+            prompt.contains("2026-10-11T09:00:00"),
+            "в промпте — текущее UTC-время"
+        );
+        assert!(
+            prompt.contains("UTC+03:00"),
+            "в промпте — таймзона пользователя"
+        );
+        assert!(prompt.contains("0 (срочно"), "0 — срочный (наивысший)");
+        assert!(prompt.contains("3 (низкий"), "3 — низкий (наинизший)");
+        assert!(prompt.contains("ISO-8601 UTC"), "due_at — UTC");
+    }
+
+    /// Явное «срочно» — priority 0 (домен: 0 — наивысший).
+    #[test]
+    fn explicit_urgent_phrase_maps_to_priority_zero() {
+        let phrase = "срочно позвонить в суд";
+        let body = response_with(r#"{"title":"позвонить в суд","priority":0,"confidence":0.9}"#);
+        let extraction = parse_llm_response(&body, phrase, &parser()).expect("разбирается");
+        assert_eq!(extraction.task.priority, 0);
+    }
+
+    /// Относительная дата: парсер фразы приоритетнее модели.
+    #[test]
+    fn relative_deadline_parser_wins_over_model_due_at() {
+        let phrase = "через 3 дня позвонить в суд";
+        let body = response_with(
+            r#"{"title":"позвонить в суд",
+                "due_at":"2026-12-25T00:00:00Z","priority":1,"confidence":0.9}"#,
+        );
+        let extraction = parse_llm_response(&body, phrase, &parser()).expect("разбирается");
+        assert_eq!(
+            extraction.task.due_at,
+            parser().parse_due("через 3 дня"),
+            "парсер фразы приоритетнее дата модели"
+        );
+    }
+
+    /// Неоднозначная фраза: парсер не берёт — дата модели принимается
+    /// (в окне будущего), иначе due_at остаётся None.
+    #[test]
+    fn ambiguous_phrase_falls_back_to_model_due_at() {
+        let phrase = "через пару дней позвонить в суд";
+        assert_eq!(
+            parser().parse_due(phrase),
+            None,
+            "парсер не разбирает «через пару дней»"
+        );
+        let body = response_with(
+            r#"{"title":"позвонить в суд",
+                "due_at":"2026-10-13T09:00:00Z","priority":1,"confidence":0.9}"#,
+        );
+        let extraction = parse_llm_response(&body, phrase, &parser()).expect("разбирается");
+        assert_eq!(
+            extraction.task.due_at,
+            Some(
+                DateTime::parse_from_rfc3339("2026-10-13T09:00:00Z")
+                    .unwrap()
+                    .with_timezone(&Utc)
+            ),
+            "дата модели используется, когда парсер отказался"
+        );
+        // Дата модели вне окна — не принимается.
+        let body_out = response_with(
+            r#"{"title":"позвонить в суд",
+                "due_at":"2040-01-01T00:00:00Z","priority":1,"confidence":0.9}"#,
+        );
+        let extraction = parse_llm_response(&body_out, phrase, &parser()).expect("разбирается");
+        assert_eq!(
+            extraction.task.due_at, None,
+            "абсурдная дата не принимается"
+        );
+    }
+
+    /// Недостающие поля: приоритет — дефолт, срок/напоминание — None.
+    #[test]
+    fn missing_values_fall_back_to_defaults() {
+        let phrase = "позвонить маме";
+        let body = response_with(r#"{"title":"позвонить маме","confidence":0.9}"#);
+        let extraction = parse_llm_response(&body, phrase, &parser()).expect("разбирается");
+        assert_eq!(extraction.task.priority, domain::DEFAULT_PRIORITY);
+        assert_eq!(extraction.task.due_at, None);
+        assert_eq!(extraction.task.remind_offset_min, None);
+    }
+
+    /// Неоднозначное приоритет: модель не вернула — дефолт, а не 3.
+    #[test]
+    fn missing_priority_falls_back_to_default_one() {
+        let phrase = "позвонить маме";
+        let body = response_with(r#"{"title":"позвонить маме","confidence":0.9}"#);
+        let extraction = parse_llm_response(&body, phrase, &parser()).expect("разбирается");
+        assert_eq!(extraction.task.priority, domain::DEFAULT_PRIORITY);
+        assert_eq!(domain::DEFAULT_PRIORITY, 1, "дефолт — обычный приоритет");
     }
 }
