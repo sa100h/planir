@@ -22,6 +22,9 @@ export function initialState() {
     axis: { 0: false, 1: true },
     // Справочник категорий из GET /api/v1/priorities (null — дефолты, без id).
     priorities: null,
+    // Справочник тегов из GET /api/v1/categories и выбранные теги (мультивыбор).
+    categories: [],
+    selectedTags: [],
     tags: '',
     busy: false,
     errors: {},
@@ -42,6 +45,9 @@ export function checkForm(state, now) {
   const dueAt = composeDueAt(state.dueDate, state.dueTime);
   const axis = state.axis ?? { 0: false, 1: true };
   const priority = priorityFromAxes({ a: Boolean(axis[0]), b: Boolean(axis[1]) });
+  const selected = Array.isArray(state.selectedTags) ? state.selectedTags : [];
+  const typed = parseTags(state.tags);
+  const tags = [...new Set([...selected, ...typed])];
   const checked = validateForm(
     {
       title: state.title,
@@ -50,7 +56,7 @@ export function checkForm(state, now) {
       dueTime: state.dueTime,
       startAt: state.startDate || null,
       priority,
-      tags: parseTags(state.tags),
+      tags,
     },
     now(),
   );

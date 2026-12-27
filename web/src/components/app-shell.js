@@ -106,7 +106,7 @@ function createScreens({ client, dataLayer, offlineStore, outbox, isStandalone, 
     }),
     // После создания задачи показываем список: он и есть ответ на «что
     // получилось» (и обновление тянет свежие данные).
-    create: createCreateScreen({ client, container: body, outbox, onCreated: () => show('backlog') }),
+    create: createCreateScreen({ client, data: dataLayer, container: body, outbox, onCreated: () => show('backlog') }),
     voice: createVoiceScreen({ client, container: body, onApproved: () => show('backlog') }),
     calendar: createCalendarScreen({ client, data: dataLayer, container: body }),
     settings: createSettingsScreen({

@@ -148,8 +148,10 @@ body.compact .view-seg {
 html,
 body {
   width: 100%;
-  max-width: 100vw;
+  max-width: 100%;
   overflow-x: hidden;
+  overscroll-behavior-x: none;
+  touch-action: pan-y;
 }
 
 @supports (overflow: clip) {
@@ -157,6 +159,33 @@ body {
   body {
     overflow-x: clip;
   }
+}
+
+/* Полноэкранный экран редактирования и формы: только вертикальный скролл без
+   горизонтального увода и pinch-zoom (iOS WebView/Safari). */
+.edit-screen.sheet-edit,
+.edit-screen .sheet-body,
+form.screen {
+  max-width: 100%;
+  overflow-x: hidden;
+  overscroll-behavior-x: none;
+  touch-action: pan-y;
+}
+
+@supports (overflow: clip) {
+  .edit-screen.sheet-edit,
+  .edit-screen .sheet-body,
+  form.screen {
+    overflow-x: clip;
+  }
+}
+
+/* iOS автозумит input/select/textarea с font-size < 16px при фокусе — держим >= 16px. */
+input:not([type='checkbox']):not([type='radio']),
+select,
+textarea,
+.edit-screen .sheet-input {
+  font-size: 16px;
 }
 
 button,
@@ -175,6 +204,8 @@ a,
 .cancel-btn,
 .icon-search-btn,
 .sheet-tag,
+.tags-dropdown-trigger,
+.tags-dropdown-option,
 .sheet-segment,
 .seg-3-btn {
   touch-action: manipulation;
@@ -957,13 +988,20 @@ a {
   font: inherit;
 }
 
-.field input[type='checkbox'] {
+.field input[type='checkbox'],
+.field .sheet-axis-checkbox,
+.field .sheet-tag-checkbox {
   width: 18px;
   height: 18px;
   min-height: 0;
   padding: 0;
   accent-color: var(--accent);
   flex: none;
+}
+
+/* В форме создания кнопка отправки отделена от последнего поля. */
+form.screen > .button-primary {
+  margin-top: 8px;
 }
 
 .field input:focus-visible,
@@ -1642,7 +1680,7 @@ body.compact .cancel-btn {
   display: flex;
   flex-direction: column;
   gap: 12px;
-  padding: 14px 16px 8px;
+  padding: 14px 16px 24px;
 }
 
 .edit-screen .sheet-field {
@@ -1748,6 +1786,174 @@ body.compact .cancel-btn {
 .edit-screen .sheet-tags-empty {
   font-size: 13px;
   color: var(--hint);
+  padding: 6px 4px;
+}
+
+/* Нативные отступы и строки осей приоритета на экране создания и редактирования. */
+.sheet-axes {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.sheet-axis {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 44px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  background: var(--bg-secondary);
+  cursor: pointer;
+  font-size: 14px;
+}
+
+.sheet-axis-checkbox {
+  width: 18px;
+  height: 18px;
+  flex: none;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+
+.sheet-axis-text {
+  color: var(--text);
+  font-weight: 600;
+}
+
+/* Выпадающее мульти-меню тегов (создание и редактирование задачи). */
+.tags-dropdown {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.tags-dropdown-trigger {
+  width: 100%;
+  min-height: 44px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  background: var(--bg-secondary);
+  color: var(--text);
+  font: inherit;
+  font-size: 15px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.tags-dropdown.is-open .tags-dropdown-trigger,
+.tags-dropdown-trigger:focus-visible {
+  border-color: var(--accent);
+  outline: 2px solid var(--accent);
+  outline-offset: -1px;
+}
+
+.tags-dropdown-summary {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tags-dropdown-summary.is-placeholder {
+  color: var(--hint);
+}
+
+.tags-dropdown-meta {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.tags-dropdown-count {
+  min-width: 22px;
+  height: 22px;
+  padding: 0 6px;
+  border-radius: 999px;
+  background: var(--accent);
+  color: var(--accent-text);
+  font-size: 12px;
+  font-weight: 700;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-variant-numeric: tabular-nums;
+}
+
+.tags-dropdown-arrow {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--hint);
+  transition: transform 150ms ease;
+}
+
+.tags-dropdown-arrow svg {
+  width: 18px;
+  height: 18px;
+  display: block;
+}
+
+.tags-dropdown.is-open .tags-dropdown-arrow {
+  transform: rotate(180deg);
+}
+
+.tags-dropdown-panel {
+  display: flex;
+  flex-direction: column;
+  padding: 0;
+  max-height: 220px;
+  overflow-y: auto;
+  overflow-x: hidden;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  background: var(--bg-secondary);
+}
+
+.tags-dropdown-option,
+.edit-screen .tags-dropdown-option {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 44px;
+  padding: 9px 12px;
+  border: 0;
+  border-bottom: 1px solid var(--border-head);
+  border-radius: 0;
+  background: transparent;
+  font-size: 14px;
+  cursor: pointer;
+}
+
+.tags-dropdown-option:last-child,
+.edit-screen .tags-dropdown-option:last-child {
+  border-bottom: 0;
+}
+
+.tags-dropdown-option-name {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.tags-dropdown .sheet-tag-checkbox {
+  width: 18px;
+  height: 18px;
+  flex: none;
+  accent-color: var(--accent);
 }
 
 .edit-screen .sheet-segmented {

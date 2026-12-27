@@ -15,6 +15,7 @@ import { el } from './dom.js';
 import { renderIcon } from './icons.js';
 import { errorBlock } from './states.js';
 import { statusChoices } from './statuses.js';
+import { createTagsDropdown } from './tags-dropdown.js';
 import { priorityFromAxes, DEFAULT_PRIORITIES } from '../lib/user-priorities.js';
 
 export const DEFAULT_PRIORITY = 1;
@@ -371,51 +372,16 @@ export function createTaskEditSheet({
     }),
   );
 
-  // Категории: справочник + теги задачи, которых нет в справочнике (чтобы их
-  // можно было снять). Названия — человекочитаемые, как в данных.
-  const tagNames = new Set(cleanTags(values.tags));
-  const categoryNames = new Set();
-  for (const category of Array.isArray(categories) ? categories : []) {
-    if (category && typeof category.name === 'string' && category.name.trim()) {
-      categoryNames.add(category.name.trim());
-    }
-  }
-  const extraTags = cleanTags(values.tags).filter((name) => !categoryNames.has(name));
-  const effectiveNames = [
-    ...[...categoryNames].sort((a, b) => a.localeCompare(b, 'ru')),
-    ...extraTags.sort((a, b) => a.localeCompare(b, 'ru')),
-  ];
-
+  // Категории (теги): выпадающее меню с чекбоксами — справочник + теги задачи,
+  // которых нет в справочнике (чтобы их можно было снять).
   const tagsField = el('div', {
     className: 'sheet-field',
     children: [
       el('span', { className: 'sheet-field-label', text: 'Теги' }),
-      el('div', {
-        className: 'sheet-tags',
-        attrs: { role: 'group', 'aria-label': 'Теги' },
-        children:
-          effectiveNames.length === 0
-            ? [el('span', { className: 'sheet-tags-empty', text: 'В справочнике нет тегов' })]
-            : effectiveNames.map((name) => {
-                const checked = tagNames.has(name);
-                const checkbox = el('input', {
-                  className: 'sheet-tag-checkbox',
-                  attrs: { type: 'checkbox', name: 'tags', value: name },
-                  on: {
-                    change: () => {
-                      const next = new Set(cleanTags(values.tags));
-                      if (checkbox.checked) next.add(name);
-                      else next.delete(name);
-                      setField('tags', [...next]);
-                    },
-                  },
-                });
-                checkbox.checked = checked;
-                return el('label', {
-                  className: 'sheet-tag',
-                  children: [checkbox, el('span', { text: name })],
-                });
-              }),
+      createTagsDropdown({
+        categories,
+        selected: cleanTags(values.tags),
+        onChange: (next) => setField('tags', next),
       }),
       fieldError('tags'),
     ],
