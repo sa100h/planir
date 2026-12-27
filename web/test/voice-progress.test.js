@@ -151,8 +151,15 @@ test('stageForPayload: без транскрипта — распознаю, с 
   assert.equal(stageForPayload({ status: 'queued' }), 'recognizing');
 });
 
-test('poll interval: опрос 0.7–1 с, минимум 12 секунд при таймауте 2 минуты', () => {
+test('poll interval: опрос 0.7–1 с', () => {
   assert.ok(POLL_INTERVAL_MS >= 700 && POLL_INTERVAL_MS <= 1000);
+});
+
+test('parse timeout: покрывает холодный LLM (≥3 минут) и экран прогресса не замирает', async () => {
+  const { POLL_ATTEMPTS, PARSE_TIMEOUT_MS, PARSE_TIMEOUT_MIN, voiceErrors } = await import('../src/screens/voice/logic.js');
+  assert.ok(POLL_ATTEMPTS * POLL_INTERVAL_MS >= 180_000, `предел ${PARSE_TIMEOUT_MS} мс < 3 минут`);
+  assert.ok(PARSE_TIMEOUT_MIN >= 3);
+  assert.match(voiceErrors.timeout().message, new RegExp(`${PARSE_TIMEOUT_MIN} минут`));
 });
 
 test('PROCESSING_STAGES: три этапа, из которых собирается UI', () => {
