@@ -261,7 +261,9 @@ mod tests {
     use crate::voice::stt::SttError;
     // `task_from_payload` живёт в `apply` и наружу модуля не отдаётся —
     // тесты берут её напрямую, как это было до разложения (приватной).
-    use super::apply::task_from_payload;
+    use super::apply::{fill_axes_from_legacy_priority, task_from_payload};
+    use crate::priorities::repo::UserPriority;
+    use crate::tasks::domain::NewTask;
 
     fn extraction(title: &str) -> crate::voice::extract::Extraction {
         from_transcript(title)
@@ -544,6 +546,89 @@ mod tests {
         // таймаут провайдера — временный (без сети и без БД).
         assert!(!SttError::Permanent("пусто".to_owned()).is_transient());
         assert!(SttError::Transient("таймаут".to_owned()).is_transient());
+    }
+    fn user_priorities() -> Vec<UserPriority> {
+        vec![
+            UserPriority {
+                id: uuid::Uuid::from_u128(1),
+                position: 0,
+                name: "срочно".to_owned(),
+                negative_name: "не срочно".to_owned(),
+                is_active: true,
+            },
+            UserPriority {
+                id: uuid::Uuid::from_u128(2),
+                position: 1,
+                name: "важно".to_owned(),
+                negative_name: "не важно".to_owned(),
+                is_active: true,
+            },
+        ]
+    }
+
+    fn new_task_with_legacy_priority(priority: i32) -> NewTask {
+        let mut task = NewTask::new("позвонить в суд");
+        task.priority = priority;
+        task.priorities = Vec::new();
+        task
+    }
+
+    fn axis_value(id: u128, is_set: bool) -> crate::tasks::domain::TaskPriorityValue {
+        crate::tasks::domain::TaskPriorityValue {
+            category_id: uuid::Uuid::from_u128(id),
+            is_set,
+        }
+    }
+
+    #[test]
+    fn fill_axes_from_legacy_priority_maps_all_legacy_values() {
+        let priorities = user_priorities();
+        // 0 — срочно + важно (оба отмечены).
+        let mut task = new_task_with_legacy_priority(0);
+        fill_axes_from_legacy_priority(&mut task, &priorities);
+        assert_eq!(
+            task.priorities,
+            vec![axis_value(1, true), axis_value(2, true)],
+        );
+        // 1 — не срочно + важно.
+        let mut task = new_task_with_legacy_priority(1);
+        fill_axes_from_legacy_priority(&mut task, &priorities);
+        assert_eq!(
+            task.priorities,
+            vec![axis_value(1, false), axis_value(2, true)],
+        );
+        // 2 — срочно + не важно.
+        let mut task = new_task_with_legacy_priority(2);
+        fill_axes_from_legacy_priority(&mut task, &priorities);
+        assert_eq!(
+            task.priorities,
+            vec![axis_value(1, true), axis_value(2, false)],
+        );
+        // 3 — не срочно + не важно (оба не отмечены).
+        let mut task = new_task_with_legacy_priority(3);
+        fill_axes_from_legacy_priority(&mut task, &priorities);
+        assert_eq!(
+            task.priorities,
+            vec![axis_value(1, false), axis_value(2, false)],
+        );
+    }
+
+    #[test]
+    fn fill_axes_from_legacy_priority_skips_unknown_priority() {
+        let priorities = user_priorities();
+        let mut task = new_task_with_legacy_priority(9);
+        fill_axes_from_legacy_priority(&mut task, &priorities);
+        assert!(
+            task.priorities.is_empty(),
+            "неизвестный legacy-приоритет — оси пусты"
+        );
+    }
+
+    #[test]
+    fn fill_axes_from_legacy_priority_skips_missing_categories() {
+        let mut task = new_task_with_legacy_priority(0);
+        fill_axes_from_legacy_priority(&mut task, &[]);
+        assert!(task.priorities.is_empty(), "нет категорий — оси пусты");
     }
 }
 

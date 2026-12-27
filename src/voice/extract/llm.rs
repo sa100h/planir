@@ -43,7 +43,7 @@ pub const MAX_REMIND_OFFSET_MIN: i32 = 30 * 24 * 60;
 /// 3 = ни одного.
 pub fn system_prompt(now: chrono::DateTime<Utc>, tz_offset_minutes: i32) -> String {
     let offset = chrono::FixedOffset::east_opt(tz_offset_minutes * 60)
-        .unwrap_or(chrono::FixedOffset::east_opt(0).expect("нулевой сдвиг"));
+        .unwrap_or_else(|| chrono::FixedOffset::east_opt(0).expect("0 секунд — всегда валидно"));
     let local = now.with_timezone(&offset);
     let sign = if tz_offset_minutes >= 0 { "+" } else { "-" };
     let abs = tz_offset_minutes.unsigned_abs();

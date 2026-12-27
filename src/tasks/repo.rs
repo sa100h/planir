@@ -200,10 +200,6 @@ pub async fn insert_with_id(
     let task = task_from_row(&row)?;
     if !input_priorities.is_empty() {
         insert_priority_values(pool, task.id, &input_priorities).await?;
-    } else {
-        // Legacy-приоритет (бот, drag, старые клиенты): оси синхронизируем,
-        // иначе UI не увидит приоритет у задачи (карточка без осей).
-        sync_axes_from_priority(pool, user_id, task.id, task.priority).await?;
     }
     let mut tasks = vec![task];
     attach_priorities(pool, &mut tasks).await?;
