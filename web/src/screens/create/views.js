@@ -5,6 +5,7 @@
 
 import { el } from '../../components/dom.js';
 import { errorBlock } from '../../components/states.js';
+import { createTagsDropdown } from '../../components/tags-dropdown.js';
 import { DEFAULT_PRIORITIES } from '../../lib/user-priorities.js';
 
 /** Поле с подписью и местом под причину отказа. */
@@ -156,15 +157,24 @@ export function formFields(state, handlers) {
       axisCheckboxes(state, handlers, state.priorities),
       state.errors.priority,
     ),
-    field(
-      'Теги',
-      input('tags', {
-        value: state.tags,
-        placeholder: 'работа, дом',
-        onInput: handlers.onInput,
-      }),
-      state.errors.tags,
-    ),
+    el('div', {
+      className: 'field',
+      children: [
+        el('span', { className: 'field-label', text: 'Теги' }),
+        createTagsDropdown({
+          categories: state.categories ?? [],
+          selected: state.selectedTags ?? [],
+          onChange: (next) => handlers.onTagsChange?.(next),
+        }),
+        input('tags', {
+          value: state.tags,
+          placeholder: 'Свой тег: работа, дом',
+          attrs: { 'aria-label': 'Добавить теги вручную' },
+          onInput: handlers.onInput,
+        }),
+        state.errors.tags ? el('span', { className: 'field-error', text: state.errors.tags }) : null,
+      ].filter(Boolean),
+    }),
   ];
 }
 

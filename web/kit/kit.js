@@ -1,6 +1,7 @@
 // Живой UI-кит «Планир»: рендерит токены, компоненты из web/src и 6 живых экранов.
 import { el } from '/src/components/dom.js';
 import { createDock } from '/src/components/nav.js';
+import { createTagsDropdown } from '/src/components/tags-dropdown.js';
 
 const COLOR_TOKENS = [
   ['--bg', 'bg'],
@@ -194,6 +195,22 @@ function renderComponents() {
             children: [
               el('input', { attrs: { type: 'checkbox', checked: '' } }),
               el('span', { text: 'Присылать уведомления о сроках' }),
+            ],
+          }),
+          el('div', {
+            className: 'field',
+            children: [
+              el('span', { className: 'field-label', text: 'Теги (выпадающее меню)' }),
+              createTagsDropdown({
+                categories: [
+                  { id: 'c1', name: 'работа' },
+                  { id: 'c2', name: 'релиз' },
+                  { id: 'c3', name: 'дом' },
+                  { id: 'c4', name: 'здоровье' },
+                  { id: 'c5', name: 'финансы' },
+                ],
+                selected: ['работа', 'релиз'],
+              }),
             ],
           }),
         ],

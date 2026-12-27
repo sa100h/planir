@@ -25,7 +25,7 @@ import { formView, successBlock } from './views.js';
  * @param {object} [options.outbox] постановщик офлайн-операций (0.6.0-4, ТЗ §5.4).
  * @returns {{mount: () => Promise<void>, reset: () => void}}
  */
-export function createCreateScreen({ client, container, onCreated = null, now = () => new Date(), outbox = null }) {
+export function createCreateScreen({ client, data = null, container, onCreated = null, now = () => new Date(), outbox = null }) {
   const state = initialState();
 
   /**
@@ -63,6 +63,10 @@ export function createCreateScreen({ client, container, onCreated = null, now = 
           state.axis = { ...(state.axis ?? { 0: false, 1: true }), [position]: Boolean(checked) };
           delete state.errors.priority;
         },
+        onTagsChange: (nextTags) => {
+          state.selectedTags = nextTags;
+          delete state.errors.tags;
+        },
         onSubmit: submit,
       }),
     );
@@ -77,23 +81,42 @@ export function createCreateScreen({ client, container, onCreated = null, now = 
   function reset() {
     Object.assign(state, initialState());
     render();
-    loadPriorities();
+    loadDictionaries();
   }
 
   /**
-   * Загрузить справочник осей приоритетов (GET /api/v1/priorities).
-   * Ошибка сети не роняет форму — остаются дефолты («срочно»/«важно»).
+   * Загрузить справочники осей (GET /api/v1/priorities) и тегов (GET /api/v1/categories).
+   * Ошибки сети не роняют форму: остаются дефолты осей и уже загруженные/пустые теги.
    */
-  async function loadPriorities() {
-    try {
-      const data = await client.listPriorities?.();
-      const fresh = Array.isArray(data?.priorities) ? data.priorities : Array.isArray(data) ? data : [];
-      if (fresh.length >= 2) {
-        state.priorities = fresh;
-        render();
+  async function loadDictionaries() {
+    const prioritiesTask = (async () => {
+      try {
+        const res = await client.listPriorities?.();
+        const fresh = Array.isArray(res?.priorities) ? res.priorities : Array.isArray(res) ? res : [];
+        if (fresh.length >= 2) {
+          state.priorities = fresh;
+          return true;
+        }
+      } catch {
+        // Ошибка сети — остаются дефолты.
       }
-    } catch {
-      // Ошибка сети — форма остаётся с дефолтами.
+      return false;
+    })();
+    const categoriesTask = (async () => {
+      try {
+        const res = data?.loadCategories
+          ? await data.loadCategories()
+          : await (client.listCategories?.() ?? client.get?.('/categories'));
+        const fresh = Array.isArray(res?.categories) ? res.categories : Array.isArray(res) ? res : [];
+        state.categories = fresh;
+        return fresh.length > 0;
+      } catch {
+        return false;
+      }
+    })();
+    const [pChanged, cChanged] = await Promise.all([prioritiesTask, categoriesTask]);
+    if (pChanged || cChanged) {
+      render();
     }
   }
 
@@ -101,7 +124,7 @@ export function createCreateScreen({ client, container, onCreated = null, now = 
     /** Показать форму. */
     async mount() {
       render();
-      await loadPriorities();
+      await loadDictionaries();
     },
     /** Очистить форму. */
     reset,

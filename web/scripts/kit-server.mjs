@@ -109,7 +109,17 @@ function handleApi(req, res) {
     return json(res, 200, { priorities: MOCK_PRIORITIES });
   }
   if (req.method === 'GET' && p === '/api/v1/categories') {
-    return json(res, 200, [{ id: 'c1', name: 'работа' }, { id: 'c2', name: 'релиз' }]);
+    return json(res, 200, [
+      { id: 'c1', name: 'работа' },
+      { id: 'c2', name: 'релиз' },
+      { id: 'c3', name: 'дом' },
+      { id: 'c4', name: 'личное' },
+      { id: 'c5', name: 'здоровье' },
+      { id: 'c6', name: 'финансы' },
+      { id: 'c7', name: 'покупки' },
+      { id: 'c8', name: 'учёба' },
+      { id: 'c9', name: 'ops' },
+    ]);
   }
   if (req.method === 'GET' && p === '/api/v1/me/feedback') {
     return json(res, 200, { data: { items: [], total: 0 } });

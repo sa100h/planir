@@ -54,6 +54,39 @@ export function inTelegram() {
 }
 
 /**
+ * Заблокировать pinch-zoom и горизонтальный сдвиг на iOS WebKit / Android WebView:
+ * iOS Safari/WKWebView игнорирует `user-scalable=no` при жесте двумя пальцами,
+ * а также на `gesturestart`/`gesturechange`/`gestureend`. Блокируем только
+ * многопальцевые касания и WebKit gesture-события; обычный вертикальный скролл
+ * одним пальцем остаётся свободным.
+ */
+export function lockMobileViewportGestures() {
+  if (typeof document === 'undefined' || typeof document.addEventListener !== 'function') {
+    return () => {};
+  }
+  const prevent = (event) => {
+    if (event?.cancelable) event.preventDefault();
+  };
+  const onMultiTouch = (event) => {
+    if ((event?.touches?.length ?? 0) > 1 && event.cancelable) {
+      event.preventDefault();
+    }
+  };
+  document.addEventListener('gesturestart', prevent, { passive: false });
+  document.addEventListener('gesturechange', prevent, { passive: false });
+  document.addEventListener('gestureend', prevent, { passive: false });
+  document.addEventListener('touchstart', onMultiTouch, { passive: false });
+  document.addEventListener('touchmove', onMultiTouch, { passive: false });
+  return () => {
+    document.removeEventListener?.('gesturestart', prevent);
+    document.removeEventListener?.('gesturechange', prevent);
+    document.removeEventListener?.('gestureend', prevent);
+    document.removeEventListener?.('touchstart', onMultiTouch);
+    document.removeEventListener?.('touchmove', onMultiTouch);
+  };
+}
+
+/**
  * Сырой `initData` для заголовка [`INIT_DATA_HEADER`](./api.js).
  *
  * @returns {string|null} строка запуска или `null`, если её нет (вне Telegram и
@@ -151,6 +184,8 @@ export async function initTelegram({ devInitData = null } = {}) {
   if (viewport.expand.isAvailable()) {
     viewport.expand();
   }
+  // Включаем вертикальные свайпы Telegram по возможности и глушим pinch/pan-x.
+  lockMobileViewportGestures();
 
   // Standalone (PWA, §4.3): нет Telegram.WebApp — SDK не нужен, не бросаем.
   // `themeParams` не читаем (тема — из prefers-color-scheme / localStorage,
