@@ -20,6 +20,7 @@ import { emptyBlock, errorBlock, loadingBlock } from '../../components/states.js
 import { createTaskItem } from '../../components/task-item.js';
 import { createTaskEditSheet, draftFromTask } from '../../components/task-edit.js';
 import { createTaskMenuSheet } from '../../components/task-menu-sheet.js';
+import { showUndoToast } from '../../components/undo-toast.js';
 import { matrixView } from './matrix-view.js';
 import { prioritiesForMatrix, PRIORITIES_CHANGED_EVENT } from '../../lib/user-priorities.js';
 import { ganttView } from './gantt-view.js';
@@ -43,8 +44,11 @@ import {
   loadPage,
   removeSelectedTask,
   removeTask,
+  rescheduleTomorrow,
   setSelectedStatus,
   setTaskPriority,
+  undoTaskPriority,
+  undoTaskStatus,
 } from './flow.js';
 
 /** Допустимые представления экрана «Задачи» — единый источник правды (переключатель в tma.js/nav.js ссылается на этот список). */
@@ -271,7 +275,14 @@ export function createBacklogScreen({ client, container, view = 'list', now = ()
     onRefresh: () => loadPage(ctx, { reset: true }),
     onStatus: (status) => setSelectedStatus(ctx, status),
     onDelete: () => removeSelectedTask(ctx),
-    onDone: (task) => doneTask(ctx, task),
+    onDone: (task) => doneTask(ctx, task).then((result) => {
+      if (result) {
+        showUndoToast({
+          text: 'Задача выполнена',
+          onUndo: () => undoTaskStatus(ctx, result.task, result.prevStatus),
+        });
+      }
+    }),
     onMenu: (task) => {
       state.menuTask = task;
       state.cardError = null;
@@ -300,7 +311,31 @@ export function createBacklogScreen({ client, container, view = 'list', now = ()
     onMenuPriority: (task, priority) => {
       state.menuTask = null;
       state.cardError = null;
-      setTaskPriority(ctx, task, priority);
+      setTaskPriority(ctx, task, priority).then((result) => {
+        if (result) {
+          showUndoToast({
+            text: `Приоритет: ${priority}`,
+            onUndo: () => undoTaskPriority(ctx, result.task, result.prevPriority),
+          });
+        }
+      });
+    },
+    onMenuTomorrow: (task) => {
+      state.menuTask = null;
+      state.cardError = null;
+      rescheduleTomorrow(ctx, task);
+    },
+    onMenuDone: (task) => {
+      state.menuTask = null;
+      state.cardError = null;
+      doneTask(ctx, task).then((result) => {
+        if (result) {
+          showUndoToast({
+            text: 'Задача выполнена',
+            onUndo: () => undoTaskStatus(ctx, result.task, result.prevStatus),
+          });
+        }
+      });
     },
     onMenuDelete: (task) => {
       state.menuTask = null;
@@ -424,6 +459,8 @@ export function createBacklogScreen({ client, container, view = 'list', now = ()
         errorMessage: state.cardError,
         onEdit: handlers.onMenuEdit,
         onPriority: handlers.onMenuPriority,
+        onTomorrow: handlers.onMenuTomorrow,
+        onDone: handlers.onMenuDone,
         onDelete: handlers.onMenuDelete,
         onClose: handlers.onMenuClose,
         priorities,

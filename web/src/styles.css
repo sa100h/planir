@@ -2246,6 +2246,75 @@ body.theme-light .drag-overlay {
   text-align: left;
 }
 
+/* Undo-toast (0.7.11): всплывающее уведомление с кнопкой «Вернуть». */
+.undo-toast {
+  position: fixed;
+  bottom: max(16px, env(safe-area-inset-bottom, 0px) + 16px);
+  left: 50%;
+  transform: translateX(-50%);
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 14px;
+  border-radius: 14px;
+  background: var(--surface-raised, #26262b);
+  border: 1px solid var(--border-head);
+  box-shadow: 0 6px 24px rgba(0, 0, 0, 0.35);
+  z-index: 90;
+  max-width: calc(100vw - 32px);
+  font-size: 14px;
+}
+
+.undo-toast-text {
+  flex: 1;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.undo-toast-btn {
+  flex-shrink: 0;
+  min-height: 36px;
+  min-width: 44px;
+  padding: 6px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--border-head);
+  background: transparent;
+  color: var(--accent, #7ab8ff);
+  font-size: 13.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.undo-toast-close {
+  flex-shrink: 0;
+  width: 32px;
+  height: 32px;
+  border-radius: 8px;
+  border: none;
+  background: transparent;
+  color: var(--fg-muted, #888);
+  font-size: 18px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+/* Collapse animation (0.7.11): строка плавно схлопывается при выполнении. */
+.task-item.task-item-collapsing {
+  overflow: hidden;
+  max-height: 0 !important;
+  opacity: 0;
+  margin: 0 !important;
+  padding: 0 !important;
+  transition: max-height 0.25s ease, opacity 0.2s ease, margin 0.25s ease, padding 0.25s ease;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .task-item.task-item-collapsing {
+    transition: none;
+  }
+}
+
 .sheet-menu-danger {
   color: var(--danger);
 }

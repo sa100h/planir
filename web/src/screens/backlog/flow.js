@@ -242,6 +242,58 @@ export async function removeSelectedTask(ctx) {
 }
 
 /**
+ * Undo смены приоритета: вернуть прежний приоритет.
+ *
+ * @param {BacklogContext} ctx
+ * @param {object} task
+ * @param {number} prevPriority исходный приоритет.
+ */
+export async function undoTaskPriority(ctx, task, prevPriority) {
+  await setTaskPriority(ctx, task, prevPriority);
+}
+
+/**
+ * Перенести задачу на завтра (меню «Перенести на завтра»).
+ * Оптимистично меняет dueDate на завтра.
+ *
+ * @param {BacklogContext} ctx
+ * @param {object} task
+ */
+export async function rescheduleTomorrow(ctx, task) {
+  const { client, state, render } = ctx;
+  if (!task || state.busy) {
+    return;
+  }
+  const tomorrow = new Date();
+  tomorrow.setDate(tomorrow.getDate() + 1);
+  const tomorrowStr = tomorrow.toISOString().slice(0, 10);
+  const prevDueDate = task.dueDate ?? null;
+  state.busy = true;
+  const rollback = optimisticUpdate(state, task.id, { dueDate: tomorrowStr });
+  render();
+  try {
+    const saved = await client.patch(`/tasks/${task.id}`, { dueDate: tomorrowStr });
+    const index = state.tasks.findIndex((item) => item.id === task.id);
+    if (index >= 0) {
+      state.tasks[index] = saved;
+    }
+    state.cardError = null;
+  } catch (error) {
+    if (isRetryableError(error) && ctx.outbox) {
+      await ctx.outbox.enqueueUpdate(task, { dueDate: tomorrowStr }, { baseUpdatedAt: task.updatedAt });
+      markPending(state, task.id);
+      state.cardError = null;
+    } else {
+      rollback();
+      state.cardError = error?.userMessage ?? error?.message ?? String(error);
+    }
+  } finally {
+    state.busy = false;
+    render();
+  }
+}
+
+/**
  * Выполнить задачу по свайпу вправо: оптимистично меняем статус в списке,
  * при ошибке возвращаем прежнее состояние. Вибрация — на best-effort (не
  * роняет действие, если API Telegram/браузера её не даёт).
@@ -337,16 +389,18 @@ export async function undoTaskStatus(ctx, task, status) {
  * @param {BacklogContext} ctx
  * @param {object} task
  * @param {number} priority 0–3
+ * @returns {Promise<{task: object, prevPriority: number}|null>} откат для undo-тоста.
  */
 export async function setTaskPriority(ctx, task, priority) {
   const { client, state, render } = ctx;
   if (!task || state.busy) {
-    return;
+    return null;
   }
   const value = Number(priority);
   if (!Number.isInteger(value) || value < 0 || value > 3 || value === task.priority) {
-    return;
+    return null;
   }
+  const prevPriority = task.priority ?? 3;
   state.busy = true;
   const rollback = optimisticUpdate(state, task.id, { priority: value });
   render();
@@ -366,11 +420,13 @@ export async function setTaskPriority(ctx, task, priority) {
     } else {
       rollback();
       state.cardError = error?.userMessage ?? error?.message ?? String(error);
+      return null;
     }
   } finally {
     state.busy = false;
     render();
   }
+  return { task, prevPriority };
 }
 
 /**
