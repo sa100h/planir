@@ -92,7 +92,7 @@ export function createTagsDropdown({
     className: 'tags-dropdown-trigger',
     attrs: {
       type: 'button',
-      'aria-haspopup': 'listbox',
+      'aria-haspopup': 'true',
       'aria-expanded': open ? 'true' : 'false',
       'aria-label': 'Выбор тегов',
     },
@@ -106,9 +106,9 @@ export function createTagsDropdown({
     className: 'tags-dropdown-panel',
     attrs: { role: 'group', 'aria-label': 'Теги' },
   });
-    if (!open && panel.style) {
-      panel.style.display = 'none';
-    }
+  if (!open && panel.style) {
+    panel.style.display = 'none';
+  }
 
   function syncSummary() {
     summaryEl.textContent = formatTagsSummary(current);
@@ -124,17 +124,23 @@ export function createTagsDropdown({
   }
 
   function setOpen(nextOpen) {
+    const wasOpen = open;
     open = Boolean(nextOpen);
     root.classList.toggle('is-open', open);
     trigger.setAttribute('aria-expanded', open ? 'true' : 'false');
     if (panel.style) {
       panel.style.display = open ? '' : 'none';
     }
-    if (open && typeof panel.scrollIntoView === 'function') {
-      // В прокручиваемых формах прокручиваем панель в видимую область, не уходя под футер.
-      queueMicrotask(() => {
-        try { panel.scrollIntoView({ block: 'nearest' }); } catch { /* noop */ }
-      });
+    if (open && !wasOpen) {
+      bindDocumentListeners();
+      if (typeof panel.scrollIntoView === 'function') {
+        // В прокручиваемых формах прокручиваем панель в видимую область, не уходя под футер.
+        queueMicrotask(() => {
+          try { panel.scrollIntoView({ block: 'nearest' }); } catch { /* noop */ }
+        });
+      }
+    } else if (!open && wasOpen) {
+      unbindDocumentListeners();
     }
     onToggle?.(open);
   }
@@ -175,16 +181,31 @@ export function createTagsDropdown({
     children: [trigger, panel],
   });
 
-  // Закрытие при клике/тапе вне выпадающего меню (безопасно в тестовой модели без document.addEventListener).
-  if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
-    const onOutside = (event) => {
-      if (!open) return;
-      if (typeof root.contains === 'function' && !root.contains(event?.target)) {
-        setOpen(false);
-      }
-    };
+  // Закрытие при клике/тапе вне выпадающего меню и по Escape. Слушатели живут
+  // только пока панель открыта: каждая перерисовка формы создаёт новый экземпляр
+  // компонента, и вечные document-слушатели копились бы за долгую сессию.
+  const onOutside = (event) => {
+    if (typeof root.contains === 'function' && !root.contains(event?.target)) {
+      setOpen(false);
+    }
+  };
+  const onKeydown = (event) => {
+    if (event?.key === 'Escape') {
+      setOpen(false);
+      if (typeof trigger.focus === 'function') trigger.focus();
+    }
+  };
+  function bindDocumentListeners() {
+    if (typeof document === 'undefined' || typeof document.addEventListener !== 'function') return;
     document.addEventListener('pointerdown', onOutside);
+    document.addEventListener('keydown', onKeydown);
   }
+  function unbindDocumentListeners() {
+    if (typeof document === 'undefined' || typeof document.removeEventListener !== 'function') return;
+    document.removeEventListener('pointerdown', onOutside);
+    document.removeEventListener('keydown', onKeydown);
+  }
+  if (open) bindDocumentListeners();
 
   return root;
 }

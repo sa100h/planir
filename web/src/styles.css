@@ -986,6 +986,7 @@ a {
   background: var(--bg-secondary);
   color: var(--text);
   font: inherit;
+  font-size: 16px; /* iOS: <16px даёт автозум при фокусе */
 }
 
 .field input[type='checkbox'],

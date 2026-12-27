@@ -376,6 +376,15 @@ try {
     if (createLayout.time.right > createLayout.vw + 1 || createLayout.date.right > createLayout.vw + 1) {
       throw new Error(`поля срока/времени выходят за экран: ${JSON.stringify(createLayout)}`);
     }
+    // iOS автозумит поля с font-size < 16px: проверяем computed-значение на живом экране,
+    // а не строку CSS (регресс M1 ревью: .field input перекрывал глобальное 16px).
+    const fieldSizes = await page.evaluate(() =>
+      [...document.querySelectorAll('form.screen input:not([type="checkbox"]), form.screen textarea, form.screen select')].map(
+        (node) => ({ name: node.name || node.tagName, size: parseFloat(getComputedStyle(node).fontSize) }),
+      ),
+    );
+    const tooSmall = fieldSizes.filter((f) => f.size < 16);
+    if (tooSmall.length) throw new Error(`поля create с font-size < 16px (автозум iOS): ${JSON.stringify(tooSmall)}`);
   });
 
   await step('check 4b: календарь — поля ввода тёмные, одной ширины, без переполнения', async () => {

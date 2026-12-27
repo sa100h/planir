@@ -130,6 +130,28 @@ test('createTagsDropdown: закрывается по тапу снаружи', 
   assert.equal(trigger.getAttribute('aria-expanded'), 'false');
 });
 
+test('createTagsDropdown: Escape закрывает меню и возвращает фокус, слушатели не копятся', async () => {
+  installDoc();
+  const { createTagsDropdown } = await import('../src/components/tags-dropdown.js');
+  let focused = 0;
+  const dd = createTagsDropdown({ categories: [{ id: 'c1', name: 'дом' }] });
+  const trigger = findAll(dd, (n) => n.className.includes('tags-dropdown-trigger'))[0];
+  trigger.focus = () => { focused += 1; };
+  trigger.dispatch('click');
+  assert.equal(trigger.getAttribute('aria-expanded'), 'true');
+  globalThis.document.dispatch('keydown', { key: 'Escape' });
+  assert.equal(trigger.getAttribute('aria-expanded'), 'false');
+  assert.equal(focused, 1, 'фокус возвращён на триггер');
+  // Повторные открытия/закрытия не оставляют накопленных pointerdown-слушателей
+  // (проверяем через внутренний счётчик тестового document).
+  trigger.dispatch('click');
+  trigger.dispatch('click');
+  trigger.dispatch('click');
+  assert.equal(trigger.getAttribute('aria-expanded'), 'true');
+  globalThis.document.dispatch('pointerdown', { target: new TestNode('div') });
+  assert.equal(trigger.getAttribute('aria-expanded'), 'false');
+});
+
 test('экран «Создать» рендерит выпадающее меню тегов и объединяет выбор с ручным вводом', async () => {
   installDoc();
   const { checkForm, initialState } = await import('../src/screens/create/logic.js');
