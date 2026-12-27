@@ -144,7 +144,7 @@ function sectionsView(state, visible, { onOpen, onDone, onMenu, onDragAction, on
 }
 
 /** Список задач (или заглушка вместо него). */
-export function listView(state, { onOpen, onDone, onMenu, onDragAction, onMore, onRetry, onSelectDay, onMonthChange, onToggleSection, now, priorities = null }) {
+export function listView(state, { onOpen, onDone, onMenu, onDragAction, onMoveTo, onMore, onRetry, onSelectDay, onMonthChange, onToggleSection, now, priorities = null }) {
   const placeholder = listPlaceholder(state);
   if (placeholder === 'loading') {
     return loadingBlock('Загружаю задачи…');
@@ -166,7 +166,7 @@ export function listView(state, { onOpen, onDone, onMenu, onDragAction, onMore, 
   const visible = visibleTasks(state);
   let body;
   if (state.view === 'matrix') {
-    body = matrixView(state, { onOpen, onDragAction, priorities });
+    body = matrixView(state, { onOpen, onDragAction, onMoveTo, priorities });
   } else if (state.view === 'list' && state.filters.filter !== 'done') {
     body = sectionsView(state, visible, { onOpen, onDone, onMenu, onDragAction, onToggleSection, now, priorities });
   } else {
@@ -293,10 +293,25 @@ export function createBacklogScreen({ client, container, view = 'list', now = ()
         return; // отмена жеста (вне зон / Escape / отмена) — ничего не делаем
       }
       if (action.type === 'priority') {
-        setTaskPriority(ctx, task, action.priority);
+        const prevPriority = task.priority ?? 3;
+        setTaskPriority(ctx, task, action.priority).then((result) => {
+          if (result) {
+            showUndoToast({
+              text: `Перенесено в квадрант`,
+              onUndo: () => undoTaskPriority(ctx, result.task, result.prevPriority),
+            });
+          }
+        });
       } else if (action.type === 'delete') {
         removeTask(ctx, task);
       }
+    },
+    onMoveTo: (task) => {
+      // Клавиатурная альтернатива переносу: открыть меню с квадрантами.
+      // Пока — открываем обычное меню задачи (там уже есть приоритет).
+      state.menuTask = task;
+      state.cardError = null;
+      render();
     },
     onMenuEdit: (task) => {
       state.menuTask = null;

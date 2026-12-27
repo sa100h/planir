@@ -2315,6 +2315,46 @@ body.theme-light .drag-overlay {
   }
 }
 
+/* Quadrant drop-target highlight (0.7.11): подсветка квадранта-цели при drag. */
+.quad[data-drop-target] {
+  outline: 2px solid var(--accent, #7ab8ff);
+  outline-offset: -2px;
+  border-radius: 12px;
+}
+
+/* Move button on matrix card (0.7.11): клавиатурная альтернатива переносу. */
+.q-move-btn {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+  border: 1px solid var(--border-head);
+  background: var(--surface-raised, #26262b);
+  color: var(--fg-muted, #888);
+  font-size: 14px;
+  line-height: 1;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  opacity: 0.7;
+  transition: opacity 0.15s ease;
+}
+
+.q-move-btn:hover,
+.q-move-btn:focus {
+  opacity: 1;
+  color: var(--accent, #7ab8ff);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .q-move-btn {
+    transition: none;
+  }
+}
+
 .sheet-menu-danger {
   color: var(--danger);
 }
