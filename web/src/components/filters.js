@@ -3,20 +3,26 @@
 //! Шапка: заголовок «Планир» слева, кнопка «🔍» справа; по тапу раскрывается
 //! строка поиска (кнопка — SVG 24×24 из icons.js, 0.3.0-6). Ниже — 6 кнопок-
 //! фильтров без текста с счётчиком в правом верхнем углу: список все (по
-//! умолчанию), пламя P0, молния P1, синяя стрелка вверх P2, песочные часы
-//! P3, галочка выполненные. Счётчики приходят с сервера (0.3.0-2) — агрегат
-//! по всем задачам; перерасчёт на клиенте убран.
+//! умолчанию), пламя (квадрант 0), молния (квадрант 1), синяя стрелка вверх
+//! (квадрант 2), песочные часы (квадрант 3), галочка выполненные. Подписи
+//! кнопок 0..3 — заголовки квадрантов из осей (пользовательские названия).
+//! Счётчики приходят с сервера (0.3.0-2) — агрегат по всем задачам;
+//! перерасчёт на клиенте убран.
 
 import { el } from './dom.js';
 import { renderIcon } from './icons.js';
+import { matrixQuadrants } from '../screens/backlog/logic.js';
 
-/** Определения 6 фильтров-иконок в порядке отображения (иконки — SVG из icons.js). */
+/**
+ * Определения 6 фильтров-иконок в порядке отображения (иконки — SVG из icons.js).
+ * Подписи 0..3 — заголовки квадрантов из осей (`matrixQuadrants`), не «P0 · …».
+ */
 export const FILTERS = [
   { id: 'all', icon: 'list', label: 'Все задачи' },
-  { id: '0', icon: 'flame', label: 'P0 · Срочно' },
-  { id: '1', icon: 'bolt', label: 'P1 · Обычно' },
-  { id: '2', icon: 'arrow-up', label: 'P2 · Позже', blue: true },
-  { id: '3', icon: 'hourglass', label: 'P3 · Низкий' },
+  { id: '0', icon: 'flame', label: null },
+  { id: '1', icon: 'bolt', label: null },
+  { id: '2', icon: 'arrow-up', label: null, blue: true },
+  { id: '3', icon: 'hourglass', label: null },
   { id: 'done', icon: 'check', label: 'Выполненные' },
 ];
 
@@ -116,11 +122,20 @@ export function toBarCounts(apiCounts) {
  * @param {{filter: string, q: string}} options.value текущие значения.
  * @param {(next: object) => void} options.onChange передано полное состояние.
  * @param {Record<string, number>} [options.counts] счётчики для иконок (по умолчанию 0).
+ * @param {Array} [options.priorities] две пользовательские оси — подписи/aria
+ *   кнопок 0..3 из заголовков квадрантов (`matrixQuadrants`); без них — дефолтные.
  * @returns {HTMLElement}
  */
-export function createFilterBar({ value, onChange, counts = null }) {
+export function createFilterBar({ value, onChange, counts = null, priorities = null }) {
   const resolved = counts ?? { all: 0, done: 0, '0': 0, '1': 0, '2': 0, '3': 0 };
+  const quadrants = matrixQuadrants(priorities);
+  const labelFor = (def) => {
+    if (def.label) return def.label;
+    const quad = quadrants.find((q) => q.id === def.id);
+    return quad?.title ?? def.id;
+  };
   const buttons = FILTERS.map((def) => {
+    const label = labelFor(def);
     const counter = el('span', { className: 'b', text: String(resolved[def.id] ?? 0) });
     const icon = el('span', { className: 'i', children: [renderIcon(def.icon)] });
     const btn = el('button', {
@@ -128,8 +143,8 @@ export function createFilterBar({ value, onChange, counts = null }) {
       attrs: {
         type: 'button',
         'data-f': def.id,
-        title: def.label,
-        'aria-label': def.label,
+        title: label,
+        'aria-label': label,
         'aria-pressed': value.filter === def.id ? 'true' : 'false',
       },
       on: {

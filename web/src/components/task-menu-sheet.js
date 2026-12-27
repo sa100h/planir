@@ -1,14 +1,15 @@
 //! Bottom-sheet меню действий задачи (0.3.0-10).
 //!
 //! Открывается свайпом влево по карточке задачи. Содержит три действия:
-//! «Редактировать» (→ прежний bottom-sheet редактирования), приоритет P0–P3
-//! (быстрый переключатель) и «Удалить» (только через подтверждение — сюда
+//! «Редактировать» (→ прежний bottom-sheet редактирования), приоритет по
+//! квадрантам (быстрый переключатель) и «Удалить» (только через подтверждение — сюда
 //! не вызывается удаление без диалога). Закрыть — клик по маске / кнопка «×».
 //!
 //! Только `el()` и `textContent`; никакого `innerHTML`.
 
 import { el } from './dom.js';
 import { renderIcon } from './icons.js';
+import { matrixQuadrants } from '../screens/backlog/logic.js';
 
 /**
  * Собрать меню действий задачи.
@@ -21,17 +22,21 @@ import { renderIcon } from './icons.js';
  * @param {(task: object, priority: number) => void} [options.onPriority] приоритет.
  * @param {(task: object) => void} [options.onDelete] «Удалить» (с подтверждением снаружи).
  * @param {() => void} [options.onClose] закрыть меню без действия.
+ * @param {Array} [options.priorities] две пользовательские оси — подписи кнопок
+ *   квадрантов; без них — дефолтные заголовки.
  * @returns {{root: HTMLElement, close: () => void}}
  */
-export function createTaskMenuSheet({ task, errorMessage = null, onEdit, onPriority, onDelete, onClose } = {}) {
+export function createTaskMenuSheet({ task, errorMessage = null, onEdit, onPriority, onDelete, onClose, priorities = null } = {}) {
+  const quadrants = matrixQuadrants(priorities);
   const priorityButtons = new Map();
 
   const seg = el('div', { className: 'sheet-segmented sheet-menu-priority' });
-  for (const priority of [0, 1, 2, 3]) {
+  for (const quad of quadrants) {
+    const priority = Number(quad.id);
     const btn = el('button', {
       className: `sheet-segment${task.priority === priority ? ' selected' : ''}`,
-      text: `P${priority}`,
-      attrs: { type: 'button', 'aria-pressed': task.priority === priority ? 'true' : 'false', 'data-priority': String(priority) },
+      text: quad.title,
+      attrs: { type: 'button', 'aria-pressed': task.priority === priority ? 'true' : 'false', 'data-priority': String(priority), 'aria-label': quad.title },
       on: { click: () => onPriority?.(task, priority) },
     });
     priorityButtons.set(priority, btn);

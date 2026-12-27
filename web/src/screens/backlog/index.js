@@ -3,7 +3,8 @@
 //! Шапка: «Планир» слева, кнопка поиска справа (SVG 24×24 из icons.js, 0.3.0-6);
 //! по тапу раскрывается строка поиска.
 //! Ниже — 6 кнопок-фильтров без текста с счётчиком в правом верхнем углу
-//! (слайды: список все / пламя P0 / молния P1 / стрелка вверх P2 / часы P3 / галочка).
+//! (список все / пламя / молния / стрелка вверх / часы / галочка; подписи 0..3 —
+//! заголовки квадрантов из осей).
 //! Счётчики приходят с сервера (0.3.0-2) — агрегат по всем задачам пользователя. Список — цветные кнопки задач с датами; выполнение — серые
 //! с зачёркиванием. Тап по задаче открывает bottom-sheet редактирования `task-edit.js`.
 //!
@@ -20,7 +21,7 @@ import { createTaskItem } from '../../components/task-item.js';
 import { createTaskEditSheet, draftFromTask } from '../../components/task-edit.js';
 import { createTaskMenuSheet } from '../../components/task-menu-sheet.js';
 import { matrixView } from './matrix-view.js';
-import { loadUserPriorities, PRIORITIES_CHANGED_EVENT } from '../../lib/user-priorities.js';
+import { prioritiesForMatrix, PRIORITIES_CHANGED_EVENT } from '../../lib/user-priorities.js';
 import { ganttView } from './gantt-view.js';
 import { calendarView } from './calendar-view.js';
 import {
@@ -98,7 +99,7 @@ export function headerView(state, { onSearchToggle, onSearchInput }) {
 }
 
 /** Список задач (или заглушка вместо него). */
-export function listView(state, { onOpen, onDone, onMenu, onDragAction, onMore, onRetry, onSelectDay, onMonthChange, now }) {
+export function listView(state, { onOpen, onDone, onMenu, onDragAction, onMore, onRetry, onSelectDay, onMonthChange, now, priorities = null }) {
   const placeholder = listPlaceholder(state);
   if (placeholder === 'loading') {
     return loadingBlock('Загружаю задачи…');
@@ -111,18 +112,18 @@ export function listView(state, { onOpen, onDone, onMenu, onDragAction, onMore, 
   }
 
   if (state.view === 'gantt') {
-    return ganttView(state, { onOpen, now });
+    return ganttView(state, { onOpen, now, priorities });
   }
   if (state.view === 'cal') {
-    return calendarView(state, { onOpen, onSelectDay, onMonthChange, now });
+    return calendarView(state, { onOpen, onSelectDay, onMonthChange, now, priorities });
   }
 
   const visible = visibleTasks(state);
   const body = state.view === 'matrix'
-    ? matrixView(state, { onOpen, onDragAction, priorities: loadUserPriorities() })
+    ? matrixView(state, { onOpen, onDragAction, priorities })
     : el('ul', {
         className: 'task-list',
-        children: visible.map((task) => createTaskItem(task, { onOpen, onDone, onMenu, onDragAction })),
+        children: visible.map((task) => createTaskItem(task, { onOpen, onDone, onMenu, onDragAction, priorities })),
       });
 
   const tail = [];
@@ -321,6 +322,7 @@ export function createBacklogScreen({ client, container, view = 'list', now = ()
       const sheet = createTaskEditSheet({
         task: state.selected,
         draft: state.editDraft ?? draftFromTask(state.selected),
+        priorities: prioritiesForMatrix(),
         categories: state.categories ?? [],
         saving: state.busy,
         errorMessage: state.cardError,
@@ -347,13 +349,15 @@ export function createBacklogScreen({ client, container, view = 'list', now = ()
       return;
     }
     const headerEl = headerView(state, handlers);
+    const priorities = prioritiesForMatrix();
     const filtersEl = createFilterBar({
       value: state.filters,
       onChange: handlers.onFilters,
       // Цифры со сервера (0.3.0-2): агрегат по всем задачам, а не по странице.
       counts: toBarCounts(state.counts),
+      priorities,
     });
-    listEl = listView(state, { ...handlers, now: now() });
+    listEl = listView(state, { ...handlers, now: now(), priorities });
     const screenChildren = [headerEl, filtersEl, listEl];
     if (state.menuTask) {
       const menuSheet = createTaskMenuSheet({
@@ -363,6 +367,7 @@ export function createBacklogScreen({ client, container, view = 'list', now = ()
         onPriority: handlers.onMenuPriority,
         onDelete: handlers.onMenuDelete,
         onClose: handlers.onMenuClose,
+        priorities,
       });
       screenChildren.push(menuSheet.root);
     } else if (state.cardError) {
@@ -381,7 +386,7 @@ export function createBacklogScreen({ client, container, view = 'list', now = ()
     if (!listEl) {
       return;
     }
-    const next = listView(state, { ...handlers, now: now() });
+    const next = listView(state, { ...handlers, now: now(), priorities: prioritiesForMatrix() });
     const parent = listEl.parentNode;
     if (!parent) {
       return;

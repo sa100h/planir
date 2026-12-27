@@ -9,6 +9,7 @@ import { el } from '../../components/dom.js';
 import { renderIcon } from '../../components/icons.js';
 import { createTaskItem } from '../../components/task-item.js';
 import { noDateSection } from './no-date-section.js';
+import { taskPriority } from './logic.js';
 import {
   calendarCells,
   dayLabelRu,
@@ -20,9 +21,9 @@ import {
   weekdayHeaders,
 } from './logic.js';
 
-function dotFor(task) {
+function dotFor(task, priorities) {
   const done = task.status === 'done';
-  const priority = String(task.priority);
+  const priority = taskPriority(task, priorities);
   const className = done
     ? 'cal-dot cal-dot-done'
     : /^[0-3]$/.test(priority)
@@ -31,7 +32,7 @@ function dotFor(task) {
   return el('span', { className });
 }
 
-function dayCell(cell, { byDay, selected, today, onSelectDay }) {
+function dayCell(cell, { byDay, selected, today, onSelectDay, priorities }) {
   const day = cell.iso;
   const tasks = byDay[day] ?? [];
   const classes = ['cal-day'];
@@ -39,7 +40,7 @@ function dayCell(cell, { byDay, selected, today, onSelectDay }) {
   if (day === today) classes.push('cal-day-today');
   if (day === selected) classes.push('cal-day-selected');
 
-  const dots = tasks.slice(0, 3).map((task) => dotFor(task));
+  const dots = tasks.slice(0, 3).map((task) => dotFor(task, priorities));
   if (tasks.length > 3) {
     dots.push(el('span', { className: 'cal-more', text: `+${tasks.length - 3}` }));
   }
@@ -65,9 +66,10 @@ function dayCell(cell, { byDay, selected, today, onSelectDay }) {
  * @param {(day: string) => void} options.onSelectDay выбрать день ('YYYY-MM-DD').
  * @param {(delta: number) => void} options.onMonthChange сдвинуть месяц на delta.
  * @param {Date} [options.now] текущее время (для «Сегодня» и испытаний).
+ * @param {Array} [options.priorities] две пользовательские оси — для бейджа карточек.
  * @returns {HTMLElement}
  */
-export function calendarView(state, { onOpen, onSelectDay, onMonthChange, now = new Date() } = {}) {
+export function calendarView(state, { onOpen, onSelectDay, onMonthChange, now = new Date(), priorities = null } = {}) {
   const { calYear: year, calMonth: month, calDay: selected } = state;
   const tasks = visibleTasks(state);
   const byDay = groupByDay(tasks);
@@ -101,7 +103,7 @@ export function calendarView(state, { onOpen, onSelectDay, onMonthChange, now = 
   const grid = el('div', {
     className: 'cal-grid',
     children: calendarCells(year, month).map((cell) =>
-      dayCell(cell, { byDay, selected, today, onSelectDay }),
+      dayCell(cell, { byDay, selected, today, onSelectDay, priorities }),
     ),
   });
 
@@ -116,12 +118,12 @@ export function calendarView(state, { onOpen, onSelectDay, onMonthChange, now = 
         ? el('p', { className: 'cal-day-empty', text: 'Задач на этот день нет.' })
         : el('ul', {
             className: 'task-list',
-            children: sorted.map((task) => createTaskItem(task, { onOpen })),
+            children: sorted.map((task) => createTaskItem(task, { onOpen, priorities })),
           }),
     ],
   });
 
-  const noDateEl = noDateSection(noDate, { onOpen });
+  const noDateEl = noDateSection(noDate, { onOpen, priorities });
 
   return el('div', {
     className: 'cal',

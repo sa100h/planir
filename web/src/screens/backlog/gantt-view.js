@@ -8,7 +8,7 @@
 
 import { el } from '../../components/dom.js';
 import { noDateSection } from './no-date-section.js';
-import { ganttBar, ganttDays, splitByDue, toLocalDay, visibleTasks } from './logic.js';
+import { ganttBar, ganttDays, splitByDue, toLocalDay, visibleTasks, taskPriority } from './logic.js';
 
 function shortDay(iso) {
   const d = new Date(`${iso}T12:00:00`);
@@ -16,12 +16,12 @@ function shortDay(iso) {
 }
 
 /** Одна строка Ганта: подпись + полоса. */
-function ganttRow(task, { onOpen, days, today }) {
+function ganttRow(task, { onOpen, days, today, priorities }) {
   const bar = ganttBar(task);
   const startIdx = days.indexOf(toLocalDay(bar.start.toISOString()));
   const endIdx = days.indexOf(bar.day);
   const done = task.status === 'done';
-  const priority = String(task.priority);
+  const priority = taskPriority(task, priorities);
   const barClass = done
     ? 'gantt-bar gantt-bar-done'
     : /^[0-3]$/.test(priority)
@@ -60,9 +60,10 @@ function ganttRow(task, { onOpen, days, today }) {
  * @param {object} options
  * @param {(task: object) => void} options.onOpen открыть карточку задачи.
  * @param {Date} [options.now] текущее время (для «Сегодня» и испытаний).
+ * @param {Array} [options.priorities] две пользовательские оси — для цвета полосы.
  * @returns {HTMLElement}
  */
-export function ganttView(state, { onOpen, now = new Date() } = {}) {
+export function ganttView(state, { onOpen, now = new Date(), priorities = null } = {}) {
   const tasks = visibleTasks(state);
   const { dated, noDate } = splitByDue(tasks);
   const range = ganttDays(tasks);
@@ -92,7 +93,7 @@ export function ganttView(state, { onOpen, now = new Date() } = {}) {
       }),
     );
 
-    const rows = dated.map((task) => ganttRow(task, { onOpen, days, today }));
+    const rows = dated.map((task) => ganttRow(task, { onOpen, days, today, priorities }));
     children.push(el('div', { className: 'gantt-body', children: rows }));
   } else {
     children.push(
@@ -103,7 +104,7 @@ export function ganttView(state, { onOpen, now = new Date() } = {}) {
     );
   }
 
-  const noDateEl = noDateSection(noDate, { onOpen });
+  const noDateEl = noDateSection(noDate, { onOpen, priorities });
   if (noDateEl) {
     children.push(noDateEl);
   }
