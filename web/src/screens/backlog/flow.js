@@ -248,12 +248,15 @@ export async function removeSelectedTask(ctx) {
  *
  * @param {BacklogContext} ctx
  * @param {object} task
+ * @returns {Promise<{task: object, prevStatus: string}|null>} откат для undo-тоста
+ *   (или null, если действие не выполнялось).
  */
 export async function doneTask(ctx, task) {
   const { client, state, render } = ctx;
   if (!task || task.status === 'done' || state.busy) {
-    return;
+    return null;
   }
+  const prevStatus = task.status ?? 'todo';
   state.busy = true;
   const rollback = optimisticUpdate(state, task.id, { status: 'done' });
   // Тихая вибрация при подтверждении свайпа (Telegram/Android; иначе — тишина).
@@ -276,6 +279,46 @@ export async function doneTask(ctx, task) {
     if (isRetryableError(error) && ctx.outbox) {
       // Оффлайн (ТЗ §5.4): оптимистичная запись остаётся, операция status — в outbox.
       await ctx.outbox.enqueueStatus(task, 'done', { baseUpdatedAt: task.updatedAt });
+      markPending(state, task.id);
+      state.cardError = null;
+    } else {
+      rollback();
+      state.cardError = error?.userMessage ?? error?.message ?? String(error);
+      return null;
+    }
+  } finally {
+    state.busy = false;
+    render();
+  }
+  return { task, prevStatus };
+}
+
+/**
+ *Undo свайпа «выполнено»: вернуть статус задаче исходным (обычный PATCH статуса).
+ * Откат оптимистичный; при ошибке состояние откатывается.
+ *
+ * @param {BacklogContext} ctx
+ * @param {object} task
+ * @param {string} status исходный статус ('todo' | 'in_progress' | ...).
+ */
+export async function undoTaskStatus(ctx, task, status) {
+  const { client, state, render } = ctx;
+  if (!task || state.busy) {
+    return;
+  }
+  state.busy = true;
+  const rollback = optimisticUpdate(state, task.id, { status });
+  render();
+  try {
+    const saved = await client.patch(`/tasks/${task.id}/status`, { status });
+    const index = state.tasks.findIndex((item) => item.id === task.id);
+    if (index >= 0) {
+      state.tasks[index] = saved;
+    }
+    state.cardError = null;
+  } catch (error) {
+    if (isRetryableError(error) && ctx.outbox) {
+      await ctx.outbox.enqueueStatus(task, status, { baseUpdatedAt: task.updatedAt });
       markPending(state, task.id);
       state.cardError = null;
     } else {
