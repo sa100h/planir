@@ -21,6 +21,12 @@ const MIME = {
 };
 
 const today = new Date().toISOString().slice(0, 10);
+const dayOffset = (days) => {
+  const d = new Date();
+  d.setHours(12, 0, 0, 0);
+  d.setDate(d.getDate() + days);
+  return d.toISOString().slice(0, 10);
+};
 
 const MOCK_PRIORITIES = [
   { position: 0, name: 'срочно', negativeName: 'не срочно', isActive: true },
@@ -60,6 +66,50 @@ const MOCK_TASKS = [
     dueAt: null,
     tags: ['ops'],
     priorities: [{ position: 0, isSet: true }, { position: 1, isSet: false }],
+  },
+  {
+    id: 't-5',
+    title: 'Просроченная: продлить доступ',
+    description: '',
+    status: 'active',
+    priority: 0,
+    dueAt: `${dayOffset(-1)}T10:00:00`,
+    dueHasTime: true,
+    tags: ['ops'],
+    priorities: [{ position: 0, isSet: true }, { position: 1, isSet: true }],
+  },
+  {
+    id: 't-6',
+    title: 'Завтра: созвон с командой',
+    description: '',
+    status: 'active',
+    priority: 1,
+    dueAt: `${dayOffset(1)}T11:00:00`,
+    dueHasTime: true,
+    tags: ['работа'],
+    priorities: [{ position: 0, isSet: false }, { position: 1, isSet: true }],
+  },
+  {
+    id: 't-7',
+    title: 'На неделе: подготовить релиз',
+    description: '',
+    status: 'active',
+    priority: 1,
+    dueAt: `${dayOffset(4)}T00:00:00`,
+    dueHasTime: false,
+    tags: ['релиз'],
+    priorities: [{ position: 0, isSet: false }, { position: 1, isSet: true }],
+  },
+  {
+    id: 't-8',
+    title: 'Позже: обновить заметки',
+    description: '',
+    status: 'active',
+    priority: 3,
+    dueAt: `${dayOffset(12)}T00:00:00`,
+    dueHasTime: false,
+    tags: ['дом'],
+    priorities: [{ position: 0, isSet: false }, { position: 1, isSet: false }],
   },
   {
     id: 't-4',
@@ -102,8 +152,30 @@ function handleApi(req, res) {
   if (req.method === 'GET' && p === '/api/v1/tasks') {
     return json(res, 200, { tasks: MOCK_TASKS, hasMore: false, cursor: null });
   }
+  if (req.method === 'POST' && p === '/api/v1/tasks') {
+    let body = '';
+    req.on('data', (chunk) => { body += chunk; });
+    req.on('end', () => {
+      let payload = {};
+      try { payload = JSON.parse(body); } catch { payload = {}; }
+      const created = {
+        id: `t-kit-${MOCK_TASKS.length + 1}`,
+        title: payload.title ?? 'Новая задача',
+        description: payload.description ?? '',
+        status: 'active',
+        priority: payload.priority ?? 1,
+        dueAt: payload.dueAt ?? null,
+        dueHasTime: payload.dueHasTime ?? false,
+        tags: payload.tags ?? [],
+        updatedAt: new Date().toISOString(),
+      };
+      MOCK_TASKS.unshift(created);
+      json(res, 201, created);
+    });
+    return;
+  }
   if (req.method === 'GET' && p === '/api/v1/tasks/counts') {
-    return json(res, 200, { all: 3, done: 1, p0: 1, p1: 1, p2: 1, p3: 0 });
+    return json(res, 200, { all: 7, done: 1, p0: 2, p1: 3, p2: 1, p3: 1 });
   }
   if (req.method === 'GET' && p === '/api/v1/priorities') {
     return json(res, 200, { priorities: MOCK_PRIORITIES });

@@ -9,6 +9,7 @@
 import { el, mount } from './dom.js';
 import { createDock } from './nav.js';
 import { createMenuSheet } from './menu-sheet.js';
+import { createQuickAddSheet } from './quick-add.js';
 import { attachAddGesture } from './add-gesture.js';
 import { createBacklogScreen, VIEW_IDS } from '../screens/backlog/index.js';
 import { createCreateScreen } from '../screens/create/index.js';
@@ -220,11 +221,43 @@ export function createAppShell({ client, dataLayer, offlineStore, outbox, isStan
 
   // Листь — по одному на сессию: onClose и переходы в экраны закрывают его.
   let sheet = null;
+  let quickSheet = null;
   function closeSheet() {
     if (sheet) {
       sheet.close();
       sheet = null;
     }
+    if (quickSheet) {
+      quickSheet.close();
+      quickSheet = null;
+    }
+  }
+
+  // Быстрое создание задачи по «+» (0.7.10): лист с заголовком и сроком.
+  function openQuickAdd() {
+    closeSheet();
+    const created = createQuickAddSheet({
+      onCreate: async (payload) => {
+        await client.post('/tasks', payload);
+        quickSheet = null;
+        if (currentScreenId === 'backlog') {
+          await screens.backlog?.reload();
+        } else {
+          await show('backlog');
+        }
+      },
+      onMore: (draft) => {
+        // Лист закроет show() → closeSheet(); сначала открываем форму с предзаполнением.
+        screens.create?.prefill?.({ title: draft.title, dueDate: draft.dueDate });
+        show('create');
+      },
+      onClose: () => {
+        quickSheet = null;
+      },
+    });
+    quickSheet = created;
+    document.body.append(created.root);
+    created.focus?.();
   }
 
   function openMenuSheet() {
@@ -289,7 +322,7 @@ export function createAppShell({ client, dataLayer, offlineStore, outbox, isStan
   const addButton = dock.root.querySelector('[data-role="add"]');
   if (addButton) {
     gesture = attachAddGesture(addButton, {
-      onText: () => show('create'),
+      onText: () => openQuickAdd(),
       onVoiceRecorded: (result) => screens.voice.feedRecording(result),
       onUnsupported: () => show('voice'),
       onStateChange: (state) => dock.setRecording(state !== 'idle'),
@@ -349,6 +382,7 @@ export function createAppShell({ client, dataLayer, offlineStore, outbox, isStan
   }
 
   async function show(id) {
+    closeSheet();
     currentScreenId = id;
     actionBuffer.push(`nav:${id}`);
     const active = screens[id] ?? screens.backlog;

@@ -27,6 +27,8 @@ export function initialState() {
     menuTask: null,
     // Категории справочника для формы редактирования (0.4.1).
     categories: [],
+    // Свёрнутые секции списка по датам (0.7.10): {sectionId: true}.
+    collapsedSections: {},
   };
 }
 
@@ -116,6 +118,73 @@ export function tailHint(count) {
  */
 export function visibleTasks(state) {
   return filterTasks(state.tasks, state.filters);
+}
+
+/** Порядок и подписи секций списка по датам (0.7.10). */
+export const DATE_SECTIONS = [
+  { id: 'overdue', title: 'Просрочено' },
+  { id: 'today', title: 'Сегодня' },
+  { id: 'tomorrow', title: 'Завтра' },
+  { id: 'week', title: 'На этой неделе' },
+  { id: 'later', title: 'Позже' },
+  { id: 'nodate', title: 'Без даты' },
+];
+
+/** Начало локального календарного дня. */
+export function localDayStart(date) {
+  const d = date instanceof Date ? date : new Date(date);
+  if (Number.isNaN(d.getTime())) return null;
+  return new Date(d.getFullYear(), d.getMonth(), d.getDate(), 0, 0, 0, 0);
+}
+
+/**
+ * Разложить задачи по секциям дат: Просрочено → Сегодня → Завтра →
+ * На этой неделе (послезавтра..+7 дней) → Позже → Без даты.
+ *
+ * Границы — по локальному календарному дню. Пустые секции не возвращаются;
+ * внутри секции — по возрастанию срока, задачи без срока — в исходном порядке.
+ *
+ * @param {Array} tasks
+ * @param {Date} [now]
+ * @returns {Array<{id: string, title: string, tasks: Array}>}
+ */
+export function groupTasksByDate(tasks = [], now = new Date()) {
+  const today = localDayStart(now);
+  const dayMs = 86_400_000;
+  const buckets = { overdue: [], today: [], tomorrow: [], week: [], later: [], nodate: [] };
+  for (const task of tasks) {
+    const due = task?.dueAt ? new Date(task.dueAt) : null;
+    if (!due || Number.isNaN(due.getTime())) {
+      buckets.nodate.push(task);
+      continue;
+    }
+    const dueStart = localDayStart(due);
+    const diffDays = Math.round((dueStart.getTime() - today.getTime()) / dayMs);
+    if (diffDays < 0) buckets.overdue.push(task);
+    else if (diffDays === 0) buckets.today.push(task);
+    else if (diffDays === 1) buckets.tomorrow.push(task);
+    else if (diffDays <= 7) buckets.week.push(task);
+    else buckets.later.push(task);
+  }
+  const byDue = (a, b) => new Date(a.dueAt).getTime() - new Date(b.dueAt).getTime();
+  for (const key of ['overdue', 'today', 'tomorrow', 'week', 'later']) {
+    buckets[key].sort(byDue);
+  }
+  return DATE_SECTIONS.map((section) => ({ ...section, tasks: buckets[section.id] })).filter(
+    (section) => section.tasks.length > 0,
+  );
+}
+
+/** Уникальные теги задач (встречающиеся в загруженных задачах), по алфавиту. */
+export function uniqueTags(tasks = []) {
+  const set = new Set();
+  for (const task of tasks) {
+    for (const tag of task?.tags ?? []) {
+      const name = String(tag ?? '').trim();
+      if (name) set.add(name);
+    }
+  }
+  return [...set].sort((a, b) => a.localeCompare(b, 'ru'));
 }
 
 /**

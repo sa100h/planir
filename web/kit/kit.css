@@ -264,3 +264,14 @@ body.kit-board {
   background: var(--bg);
   display: block;
 }
+
+.kit-quick-mask {
+  position: static;
+  display: block;
+  background: transparent;
+}
+
+.kit-quick-mask .sheet {
+  border-radius: 16px;
+  border: 1px solid var(--border);
+}

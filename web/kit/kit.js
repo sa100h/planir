@@ -2,6 +2,8 @@
 import { el } from '/src/components/dom.js';
 import { createDock } from '/src/components/nav.js';
 import { createTagsDropdown } from '/src/components/tags-dropdown.js';
+import { createFilterChips } from '/src/components/filters.js';
+import { createQuickAddSheet } from '/src/components/quick-add.js';
 
 const COLOR_TOKENS = [
   ['--bg', 'bg'],
@@ -234,6 +236,26 @@ function renderComponents() {
     ],
   });
 
+  const quickPreview = createQuickAddSheet({ onCreate: () => {} });
+  quickPreview.root.classList.add('kit-quick-mask');
+  const quickCard = el('div', {
+    className: 'kit-card',
+    children: [
+      el('h3', { text: '0.7.10: секции, фильтры, быстрое создание' }),
+      el('div', {
+        className: 'kit-col',
+        children: [
+          createFilterChips({
+            value: { filter: 'all', q: '', due: 'today', tag: '', sort: 'due' },
+            tags: ['дом', 'работа', 'релиз'],
+            onChange: () => {},
+          }),
+          el('div', { className: 'kit-sheet-preview kit-col', children: [quickPreview.root] }),
+        ],
+      }),
+    ],
+  });
+
   const dock = createDock({ view: 'list' });
   dock.root.classList.add('kit-dock-preview');
 
@@ -263,7 +285,7 @@ function renderComponents() {
     ],
   });
 
-  root.replaceChildren(buttonsCard, fieldsCard, cardsCard, navCard);
+  root.replaceChildren(buttonsCard, fieldsCard, cardsCard, navCard, quickCard);
 }
 
 function screenUrl(id) {
