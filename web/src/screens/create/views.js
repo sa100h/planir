@@ -5,8 +5,7 @@
 
 import { el } from '../../components/dom.js';
 import { errorBlock } from '../../components/states.js';
-import { priorityLabel } from '../../components/statuses.js';
-import { PRIORITY_MAX, PRIORITY_MIN } from './rules.js';
+import { DEFAULT_PRIORITIES } from '../../lib/user-priorities.js';
 
 /** Поле с подписью и местом под причину отказа. */
 export function field(labelText, control, errorText) {
@@ -39,28 +38,39 @@ export function textarea(name, value, onInput) {
   });
 }
 
-/** Выбор приоритета (варианты — из домена). */
-export function prioritySelect(value, onChange) {
-  const options = [];
-  for (let current = PRIORITY_MIN; current <= PRIORITY_MAX; current += 1) {
-    options.push(
-      el('option', {
-        text: priorityLabel(current),
-        attrs: {
-          value: String(current),
-          selected: current === value ? 'selected' : null,
-        },
-      }),
-    );
-  }
-  const select = el('select', {
-    className: 'input',
-    attrs: { name: 'priority' },
-    children: options,
-    on: { change: onChange },
+/**
+ * Галочки двух осей приоритета.
+ *
+ * @param {object} state состояние формы (`axis`: {0: bool, 1: bool}).
+ * @param {object} handlers обработчики (`onAxis(position, checked)`).
+ * @param {Array|null} priorities справочник осей из GET /api/v1/priorities;
+ *   при ошибке сети — дефолты «срочно»/«важно» (без id).
+ */
+export function axisCheckboxes(state, handlers, priorities = null) {
+  const categories = (Array.isArray(priorities) && priorities.length >= 2)
+    ? priorities
+    : DEFAULT_PRIORITIES.map((c) => ({ ...c }));
+  const axis = state.axis ?? { 0: false, 1: true };
+  return el('div', {
+    className: 'sheet-axes',
+    attrs: { role: 'group', 'aria-label': 'Оси приоритета' },
+    children: categories.map((cat) => {
+      const position = cat.position;
+      const checkbox = el('input', {
+        className: 'sheet-axis-checkbox',
+        attrs: { type: 'checkbox', name: `axis-${position}`, 'aria-label': cat.name },
+        on: { change: (event) => handlers.onAxis?.(position, event.target.checked) },
+      });
+      checkbox.checked = Boolean(axis[position]);
+      return el('label', {
+        className: 'sheet-axis',
+        children: [
+          checkbox,
+          el('span', { className: 'sheet-axis-text', text: cat.name }),
+        ],
+      });
+    }),
   });
-  select.value = String(value);
-  return select;
 }
 
 /** Блок успеха: что создано и куда дальше. */
@@ -141,7 +151,11 @@ export function formFields(state, handlers) {
       input('startDate', { type: 'date', value: state.startDate, onInput: handlers.onInput }),
       state.errors.startAt,
     ),
-    field('Приоритет', prioritySelect(state.priority, handlers.onPriority), state.errors.priority),
+    field(
+      'Приоритет',
+      axisCheckboxes(state, handlers, state.priorities),
+      state.errors.priority,
+    ),
     field(
       'Теги',
       input('tags', {

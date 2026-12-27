@@ -114,7 +114,7 @@ export function validatePriorities(input) {
     const cat = cats[i];
     const position = i;
     if (!cat) {
-      errors[`${position}`] = 'Некорректные данные категории.';
+      errors[`${position}`] = 'Некорректные данные оси.';
       continue;
     }
     cat.position = position;

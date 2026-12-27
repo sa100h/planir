@@ -9,7 +9,7 @@
 
 import { el } from './dom.js';
 import { renderIcon } from './icons.js';
-import { matrixQuadrants } from '../screens/backlog/logic.js';
+import { matrixQuadrants, taskPriority } from '../screens/backlog/logic.js';
 
 /**
  * Собрать меню действий задачи.
@@ -28,15 +28,16 @@ import { matrixQuadrants } from '../screens/backlog/logic.js';
  */
 export function createTaskMenuSheet({ task, errorMessage = null, onEdit, onPriority, onDelete, onClose, priorities = null } = {}) {
   const quadrants = matrixQuadrants(priorities);
+  const selectedPriority = taskPriority(task, priorities);
   const priorityButtons = new Map();
 
   const seg = el('div', { className: 'sheet-segmented sheet-menu-priority' });
   for (const quad of quadrants) {
     const priority = Number(quad.id);
     const btn = el('button', {
-      className: `sheet-segment${task.priority === priority ? ' selected' : ''}`,
+      className: `sheet-segment${selectedPriority === priority ? ' selected' : ''}`,
       text: quad.title,
-      attrs: { type: 'button', 'aria-pressed': task.priority === priority ? 'true' : 'false', 'data-priority': String(priority), 'aria-label': quad.title },
+      attrs: { type: 'button', 'aria-pressed': selectedPriority === priority ? 'true' : 'false', 'data-priority': String(priority), 'aria-label': quad.title },
       on: { click: () => onPriority?.(task, priority) },
     });
     priorityButtons.set(priority, btn);

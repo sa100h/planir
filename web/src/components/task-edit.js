@@ -15,6 +15,7 @@ import { el } from './dom.js';
 import { renderIcon } from './icons.js';
 import { errorBlock } from './states.js';
 import { statusChoices } from './statuses.js';
+import { priorityFromAxes, DEFAULT_PRIORITIES } from '../lib/user-priorities.js';
 
 export const DEFAULT_PRIORITY = 1;
 export const PRIORITY_MAX = 3;
@@ -162,11 +163,11 @@ export function checkEditDraft(draft, now = new Date(), prioritiesList = null) {
 
   const tags = cleanTags(draft.tags);
   if (tags.length > TAGS_MAX_COUNT) {
-    errors.tags = `Не больше ${TAGS_MAX_COUNT} категорий.`;
+    errors.tags = `Не больше ${TAGS_MAX_COUNT} тегов.`;
   } else {
     for (const tag of tags) {
       if (tag.length > TAG_MAX_LEN) {
-        errors.tags = `Название категории не должно превышать ${TAG_MAX_LEN} символов.`;
+        errors.tags = `Тег длиннее ${TAG_MAX_LEN} символов.`;
         break;
       }
     }
@@ -188,18 +189,27 @@ export function checkEditDraft(draft, now = new Date(), prioritiesList = null) {
   } else {
     payload.startAt = null;
   }
-  payload.priority = Number(draft.priority);
-  // Значения осей — сериализуются в {categoryId, isSet} для бэкенда (0.7.3).
-  if (draft.priorities && typeof draft.priorities === 'object') {
+  // Значения осей — сериализуются в {categoryId, isSet} для бэкенда (0.7.3),
+  // а priority выводится из них же (не из legacy-поля).
+  const rawAxes = draft.priorities && typeof draft.priorities === 'object' ? draft.priorities : null;
+  if (rawAxes) {
+    const axisValues = {
+      a: Boolean(rawAxes[0]),
+      b: Boolean(rawAxes[1]),
+    };
+    const derived = priorityFromAxes(axisValues);
+    payload.priority = derived ?? Number(draft.priority);
     const axes = [];
-    for (const [position, isSet] of Object.entries(draft.priorities)) {
-      const cat = Array.isArray(prioritiesList) ? prioritiesList.find((c) => c?.position === Number(position)) : null;
+    for (const position of [0, 1]) {
+      const cat = Array.isArray(prioritiesList) ? prioritiesList.find((c) => c?.position === position) : null;
       if (!cat) continue;
-      axes.push({ categoryId: cat.id, isSet: Boolean(isSet) });
+      axes.push({ categoryId: cat.id, isSet: Boolean(rawAxes[position]) });
     }
     if (axes.length > 0) {
       payload.priorities = axes;
     }
+  } else {
+    payload.priority = Number(draft.priority);
   }
   return { valid: true, errors: {}, payload };
 }
@@ -302,58 +312,42 @@ export function createTaskEditSheet({
     on: { input: (event) => setField('startDate', event.target.value) },
   });
 
-  // Значения по пользовательским осям (0.7.3): по одному переключателю на
-  // категорию. Если категории не загружены — fallback на legacy P0..P3.
-  const activePriorities = Array.isArray(priorities)
-    ? priorities.filter((c) => c && c.isActive !== false)
-    : [];
+  // Значения по пользовательским осям: по одной галочке на ось. Без
+  // категорий из бэкенда — дефолты («срочно»/«важно»).
+  const activePriorities = (Array.isArray(priorities) ? priorities.filter((c) => c && c.isActive !== false) : []);
+  const axisCategories = activePriorities.length >= 2
+    ? activePriorities
+    : DEFAULT_PRIORITIES.map((c) => ({ ...c }));
   const axisValues = (values.priorities && typeof values.priorities === 'object')
     ? { 0: Boolean(values.priorities[0]), 1: Boolean(values.priorities[1]) }
     : { 0: false, 1: false };
 
-  let priorityRow;
-  if (activePriorities.length >= 2) {
-    priorityRow = el('div', {
-      className: 'sheet-axes',
-      attrs: { role: 'group', 'aria-label': 'Значения по категориям' },
-      children: activePriorities.map((cat) => {
-        const position = cat.position;
-        const checked = Boolean(axisValues[position]);
-        const checkbox = el('input', {
-          className: 'sheet-axis-checkbox',
-          attrs: { type: 'checkbox', name: `axis-${position}`, 'aria-label': cat.name },
-          on: {
-            change: (event) => {
-              const next = { ...axisValues, [position]: event.target.checked };
-              setField('priorities', next);
-            },
+  const priorityRow = el('div', {
+    className: 'sheet-axes',
+    attrs: { role: 'group', 'aria-label': 'Оси приоритета' },
+    children: axisCategories.map((cat) => {
+      const position = cat.position;
+      const checked = Boolean(axisValues[position]);
+      const checkbox = el('input', {
+        className: 'sheet-axis-checkbox',
+        attrs: { type: 'checkbox', name: `axis-${position}`, 'aria-label': cat.name },
+        on: {
+          change: (event) => {
+            const next = { ...axisValues, [position]: event.target.checked };
+            setField('priorities', next);
           },
-        });
-        checkbox.checked = checked;
-        return el('label', {
-          className: 'sheet-axis',
-          children: [
-            checkbox,
-            el('span', { className: 'sheet-axis-text', text: cat.name }),
-          ],
-        });
-      }),
-    });
-  } else {
-    // Fallback: legacy 4 кнопки P0..P3.
-    priorityRow = el('div', {
-      className: 'sheet-segmented',
-      attrs: { role: 'group', 'aria-label': 'Приоритет' },
-      children: [0, 1, 2, 3].map((priority) =>
-        el('button', {
-          className: `sheet-segment${values.priority === priority ? ' selected' : ''}`,
-          text: `P${priority}`,
-          attrs: { type: 'button', 'aria-pressed': values.priority === priority ? 'true' : 'false' },
-          on: { click: () => setField('priority', priority) },
-        }),
-      ),
-    });
-  }
+        },
+      });
+      checkbox.checked = checked;
+      return el('label', {
+        className: 'sheet-axis',
+        children: [
+          checkbox,
+          el('span', { className: 'sheet-axis-text', text: cat.name }),
+        ],
+      });
+    }),
+  });
 
   // Статус: только разрешённые переходы (зеркало домена — как в statuses.js).
   const statusButtons = statusChoices(task.status).map((choice) =>
@@ -383,13 +377,13 @@ export function createTaskEditSheet({
   const tagsField = el('div', {
     className: 'sheet-field',
     children: [
-      el('span', { className: 'sheet-field-label', text: 'Категория' }),
+      el('span', { className: 'sheet-field-label', text: 'Теги' }),
       el('div', {
         className: 'sheet-tags',
-        attrs: { role: 'group', 'aria-label': 'Категории' },
+        attrs: { role: 'group', 'aria-label': 'Теги' },
         children:
           effectiveNames.length === 0
-            ? [el('span', { className: 'sheet-tags-empty', text: 'В справочнике нет категорий' })]
+            ? [el('span', { className: 'sheet-tags-empty', text: 'В справочнике нет тегов' })]
             : effectiveNames.map((name) => {
                 const checked = tagNames.has(name);
                 const checkbox = el('input', {
@@ -480,7 +474,7 @@ export function createTaskEditSheet({
           el('div', {
             className: 'sheet-field',
             children: [
-              el('span', { className: 'sheet-field-label', text: 'Значения' }),
+              el('span', { className: 'sheet-field-label', text: 'Приоритет' }),
               priorityRow,
               fieldError('priority'),
             ],
