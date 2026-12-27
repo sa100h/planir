@@ -120,6 +120,16 @@ export function createCreateScreen({ client, data = null, container, onCreated =
     }
   }
 
+  /** Заполнить форму значениями из быстрого создания (0.7.10). */
+  function prefill(values = {}) {
+    Object.assign(state, initialState());
+    state.title = String(values.title ?? '');
+    state.dueDate = String(values.dueDate ?? '');
+    state.errors = {};
+    state.serverError = null;
+    state.created = null;
+  }
+
   return {
     /** Показать форму. */
     async mount() {
@@ -128,5 +138,7 @@ export function createCreateScreen({ client, data = null, container, onCreated =
     },
     /** Очистить форму. */
     reset,
+    /** Предзаполнить форму (быстрое создание → «Подробнее…»). */
+    prefill,
   };
 }

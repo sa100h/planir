@@ -15,7 +15,7 @@
 
 import { el, mount } from '../../components/dom.js';
 import { renderIcon } from '../../components/icons.js';
-import { createFilterBar, toBarCounts } from '../../components/filters.js';
+import { createFilterBar, createFilterChips, toBarCounts, loadSavedFilters, saveFilters } from '../../components/filters.js';
 import { emptyBlock, errorBlock, loadingBlock } from '../../components/states.js';
 import { createTaskItem } from '../../components/task-item.js';
 import { createTaskEditSheet, draftFromTask } from '../../components/task-edit.js';
@@ -27,11 +27,13 @@ import { calendarView } from './calendar-view.js';
 import {
   daysInMonth,
   emptyHint,
+  groupTasksByDate,
   initialState,
   listPlaceholder,
   shiftMonth,
   tailHint,
   toLocalDay,
+  uniqueTags,
   visibleTasks,
 } from './logic.js';
 import { createDataLayer } from '../../offline/data.js';
@@ -98,8 +100,47 @@ export function headerView(state, { onSearchToggle, onSearchInput }) {
   });
 }
 
+/** Секции списка по датам со сворачиванием (0.7.10). */
+function sectionsView(state, visible, { onOpen, onDone, onMenu, onDragAction, onToggleSection, now, priorities }) {
+  const moment = typeof now === 'function' ? now() : now;
+  return el('div', {
+    className: 'task-sections',
+    children: groupTasksByDate(visible, moment).map((section) => {
+      const collapsed = Boolean(state.collapsedSections?.[section.id]);
+      const toggle = el('button', {
+        className: 'section-toggle',
+        attrs: {
+          type: 'button',
+          'aria-expanded': collapsed ? 'false' : 'true',
+          'data-section-toggle': section.id,
+        },
+        on: { click: () => onToggleSection?.(section.id) },
+        children: [
+          el('span', { className: 'section-title', text: `${section.title} (${section.tasks.length})` }),
+          el('span', { className: `section-chevron${collapsed ? ' collapsed' : ''}`, children: [renderIcon('chevron-down')] }),
+        ],
+      });
+      return el('section', {
+        className: `task-section${collapsed ? ' collapsed' : ''}`,
+        attrs: { 'data-section': section.id },
+        children: [
+          el('h3', { className: 'section-head', children: [toggle] }),
+          collapsed
+            ? null
+            : el('ul', {
+                className: 'task-list',
+                children: section.tasks.map((task) =>
+                  createTaskItem(task, { onOpen, onDone, onMenu, onDragAction, priorities }),
+                ),
+              }),
+        ].filter(Boolean),
+      });
+    }),
+  });
+}
+
 /** Список задач (или заглушка вместо него). */
-export function listView(state, { onOpen, onDone, onMenu, onDragAction, onMore, onRetry, onSelectDay, onMonthChange, now, priorities = null }) {
+export function listView(state, { onOpen, onDone, onMenu, onDragAction, onMore, onRetry, onSelectDay, onMonthChange, onToggleSection, now, priorities = null }) {
   const placeholder = listPlaceholder(state);
   if (placeholder === 'loading') {
     return loadingBlock('Загружаю задачи…');
@@ -119,12 +160,17 @@ export function listView(state, { onOpen, onDone, onMenu, onDragAction, onMore, 
   }
 
   const visible = visibleTasks(state);
-  const body = state.view === 'matrix'
-    ? matrixView(state, { onOpen, onDragAction, priorities })
-    : el('ul', {
-        className: 'task-list',
-        children: visible.map((task) => createTaskItem(task, { onOpen, onDone, onMenu, onDragAction, priorities })),
-      });
+  let body;
+  if (state.view === 'matrix') {
+    body = matrixView(state, { onOpen, onDragAction, priorities });
+  } else if (state.view === 'list' && state.filters.filter !== 'done') {
+    body = sectionsView(state, visible, { onOpen, onDone, onMenu, onDragAction, onToggleSection, now, priorities });
+  } else {
+    body = el('ul', {
+      className: 'task-list',
+      children: visible.map((task) => createTaskItem(task, { onOpen, onDone, onMenu, onDragAction, priorities })),
+    });
+  }
 
   const tail = [];
   if (state.offline) {
@@ -170,6 +216,7 @@ function focusSearchInput(container) {
  */
 export function createBacklogScreen({ client, container, view = 'list', now = () => new Date(), data = null, outbox = null } = {}) {
   const state = initialState();
+  state.filters = loadSavedFilters();
   // Перестроить матрицу (подписи + распределение задач) при смене категорий
   // в настройках: экран «Настройки» пишет localStorage и диспатчит событие.
   if (typeof globalThis.addEventListener === 'function') {
@@ -278,14 +325,21 @@ export function createBacklogScreen({ client, container, view = 'list', now = ()
       state.filters = { ...state.filters, q };
       renderList();
     },
+    onToggleSection: (id) => {
+      state.collapsedSections = { ...(state.collapsedSections ?? {}), [id]: !state.collapsedSections?.[id] };
+      renderList();
+    },
     onFilters: (next) => {
       const prev = state.filters;
       state.filters = next;
+      saveFilters(next);
       if (prev.filter !== next.filter) {
         // Фильтры-иконки — это перезагрузка списка с нового сырья.
         loadPage(ctx, { reset: true });
       } else {
-        renderList();
+        // Чипы/сортировка/тег: перерисовываем экран, чтобы обновилась и
+        // строка фильтров (кнопка «Сбросить», выбранные значения).
+        render();
       }
     },
     onSelectDay: (day) => {
@@ -357,8 +411,13 @@ export function createBacklogScreen({ client, container, view = 'list', now = ()
       counts: toBarCounts(state.counts),
       priorities,
     });
+    const chipsEl = createFilterChips({
+      value: state.filters,
+      onChange: handlers.onFilters,
+      tags: uniqueTags(state.tasks),
+    });
     listEl = listView(state, { ...handlers, now: now(), priorities });
-    const screenChildren = [headerEl, filtersEl, listEl];
+    const screenChildren = [headerEl, filtersEl, chipsEl, listEl];
     if (state.menuTask) {
       const menuSheet = createTaskMenuSheet({
         task: state.menuTask,

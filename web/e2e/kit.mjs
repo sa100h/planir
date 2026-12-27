@@ -66,11 +66,15 @@ try {
     const swatches = await page.locator('#kit-tokens .kit-token').count();
     if (swatches !== 13) throw new Error(`ожидали 13 токенов, получили ${swatches}`);
     const cards = await page.locator('#kit-components .kit-card').count();
-    if (cards !== 4) throw new Error(`ожидали 4 карточки компонентов, получили ${cards}`);
+    if (cards !== 5) throw new Error(`ожидали 5 карточек компонентов, получили ${cards}`);
     const menuBtn = await page.locator('#kit-components .kit-dock-preview .sq-menu').count();
     if (menuBtn !== 1) throw new Error('в превью дока нет кнопки меню ☰');
-    const sheet = await page.locator('#kit-components .kit-sheet-preview .sheet-title').innerText();
+    const sheet = await page.locator('#kit-components .kit-sheet-preview .sheet-title').first().innerText();
     if (sheet.trim() !== 'Меню') throw new Error(`неожиданный заголовок шторки: ${sheet}`);
+    const chips = await page.locator('#kit-components .filter-chip').count();
+    if (chips < 3) throw new Error(`в превью фильтров нет чипсов: ${chips}`);
+    const quick = await page.locator('#kit-components .quick-add-sheet .quick-title').count();
+    if (quick !== 1) throw new Error('в превью быстрого создания нет поля');
   });
 
   await step('все 6 экранов монтируются внутри iframe без горизонтальной прокрутки', async () => {

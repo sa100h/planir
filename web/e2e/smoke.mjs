@@ -355,14 +355,50 @@ try {
     if (after.scroll !== scrollBefore) throw new Error(`.q-list проскроллилась: ${scrollBefore} → ${after.scroll}`);
   });
 
-  await step('check 4: клик по + открывает экран создания', async () => {
+  await step('check 4: «+» открывает лист быстрого создания, Enter создаёт задачу (0.7.10)', async () => {
     await page.locator('[data-role="add"]').dispatchEvent('pointerdown', { pointerId: 77, clientX: 40, clientY: 40 });
     await page.waitForTimeout(120); // короткий тап
     await page.locator('[data-role="add"]').dispatchEvent('pointerup', { pointerId: 77, clientX: 40, clientY: 40 });
+    await page.waitForSelector('.quick-add-sheet .quick-title', { timeout: 8000 });
+    const sizes = await page.evaluate(() =>
+      [...document.querySelectorAll('.quick-add-sheet input, .quick-add-sheet select')].map(
+        (node) => ({ name: node.name || node.tagName, size: parseFloat(getComputedStyle(node).fontSize) }),
+      ),
+    );
+    const small = sizes.filter((f) => f.size < 16);
+    if (small.length) throw new Error(`поля quick-add с font-size < 16px: ${JSON.stringify(small)}`);
+    const title = 'Быстрая задача e2e';
+    await page.locator('.quick-add-sheet .quick-title').fill(title);
+    await page.locator('.quick-add-sheet .quick-title').press('Enter');
+    await page.waitForFunction(() => !document.querySelector('.quick-add-sheet'), { timeout: 8000 });
+    // После создания возвращаемся к списку (до этого могли быть в матрице).
+    await page.locator('.view-seg .v-btn[data-view="list"]').click();
+    await page.waitForSelector('.task-sections', { timeout: 8000 });
+    await page.waitForFunction(
+      (t) => [...document.querySelectorAll('.task-item')].some((n) => n.innerText.includes(t)),
+      title,
+      { timeout: 8000 },
+    );
+  });
+
+  await step('check 4c: «Подробнее…» в листе открывает полную форму с заголовком и датой', async () => {
+    await page.locator('[data-role="add"]').dispatchEvent('pointerdown', { pointerId: 78, clientX: 40, clientY: 40 });
+    await page.waitForTimeout(120);
+    await page.locator('[data-role="add"]').dispatchEvent('pointerup', { pointerId: 78, clientX: 40, clientY: 40 });
+    await page.waitForSelector('.quick-add-sheet .quick-title', { timeout: 8000 });
+    await page.locator('.quick-add-sheet .quick-title').fill('Подробная задача');
+    await page.locator('.quick-add-sheet [data-quick-due="tomorrow"]').click();
+    await page.locator('.quick-add-sheet [data-role="quick-more"]').click();
     await page.waitForSelector('form.screen', { timeout: 8000 });
     const h2 = await page.locator('form.screen h2').innerText();
     if (!h2.includes('Новая задача')) throw new Error(`заголовок: ${h2}`);
     await page.locator('form.screen input[name="title"]').waitFor({ timeout: 4000 });
+    const prefilled = await page.evaluate(() => ({
+      title: document.querySelector('form.screen input[name="title"]')?.value ?? '',
+      due: document.querySelector('form.screen input[name="dueDate"]')?.value ?? '',
+    }));
+    if (prefilled.title !== 'Подробная задача') throw new Error(`prefill title: ${prefilled.title}`);
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(prefilled.due)) throw new Error(`prefill dueDate: ${prefilled.due}`);
     const createLayout = await page.evaluate(() => {
       const rect = (name) => {
         const node = document.querySelector(`form.screen input[name="${name}"]`);
@@ -385,6 +421,49 @@ try {
     );
     const tooSmall = fieldSizes.filter((f) => f.size < 16);
     if (tooSmall.length) throw new Error(`поля create с font-size < 16px (автозум iOS): ${JSON.stringify(tooSmall)}`);
+  });
+
+  await step('check 4d: секции списка по датам и фильтры-чипсы (0.7.10)', async () => {
+    await page.evaluate(() => window.plannir.show('backlog'));
+    await page.locator('.view-seg .v-btn[data-view="list"]').click();
+    await page.waitForSelector('.task-sections', { timeout: 8000 });
+    const sections = await page.evaluate(() =>
+      [...document.querySelectorAll('.task-section')].map((node) => ({
+        id: node.getAttribute('data-section'),
+        head: node.querySelector('.section-title')?.textContent ?? '',
+      })),
+    );
+    if (!sections.some((s) => s.id === 'today')) throw new Error(`нет секции «Сегодня»: ${JSON.stringify(sections)}`);
+    if (!sections.some((s) => s.id === 'tomorrow')) throw new Error(`нет секции «Завтра»: ${JSON.stringify(sections)}`);
+    // сворачивание секции
+    await page.locator('.task-section[data-section="today"] .section-toggle').click();
+    await page.waitForFunction(
+      () => document.querySelector('.task-section[data-section="today"] .section-toggle')?.getAttribute('aria-expanded') === 'false',
+      { timeout: 5000 },
+    );
+    if (await page.locator('.task-section[data-section="today"] .task-item').count() !== 0) {
+      throw new Error('свёрнутая секция всё ещё показывает задачи');
+    }
+    await page.locator('.task-section[data-section="today"] .section-toggle').click();
+    await page.waitForFunction(
+      () => document.querySelector('.task-section[data-section="today"] .section-toggle')?.getAttribute('aria-expanded') === 'true',
+      { timeout: 5000 },
+    );
+    // чипсы фильтров
+    const chips = await page.locator('.filter-chips .filter-chip').count();
+    if (chips < 3) throw new Error(`чипсов меньше трёх: ${chips}`);
+    await page.locator('.filter-chips .filter-chip[data-due="nodate"]').click();
+    await page.waitForTimeout(150);
+    const nodateTitles = await page.locator('.task-item').allInnerTexts();
+    if (!nodateTitles.some((t) => t.includes('Быстрая задача e2e'))) {
+      throw new Error(`фильтр «Без даты» не показал задачу без срока: ${JSON.stringify(nodateTitles)}`);
+    }
+    if (nodateTitles.some((t) => t.includes('Подготовить презентацию'))) {
+      throw new Error('фильтр «Без даты» показал задачу со сроком');
+    }
+    await page.locator('.filter-chips [data-role="filters-reset"]').click();
+    await page.waitForTimeout(150);
+    if (await page.locator('.task-item').count() === 0) throw new Error('«Сбросить» не вернул задачи');
   });
 
   await step('check 4b: календарь — поля ввода тёмные, одной ширины, без переполнения', async () => {
@@ -620,6 +699,8 @@ try {
     await page3.locator('[data-role="add"]').dispatchEvent('pointerdown', { pointerId: 55, clientX: 40, clientY: 40 });
     await page3.waitForTimeout(120);
     await page3.locator('[data-role="add"]').dispatchEvent('pointerup', { pointerId: 55, clientX: 40, clientY: 40 });
+    await page3.waitForSelector('.quick-add-sheet .quick-title', { timeout: 8000 });
+    await page3.locator('.quick-add-sheet [data-role="quick-more"]').click();
     await page3.waitForSelector('form.screen', { timeout: 8000 });
     await page3.locator('form.screen input[name="title"]').fill('Офлайн задача');
     await page3.locator('form.screen button[type="submit"]').click();
@@ -639,7 +720,9 @@ try {
 
     // Смок-сервер поймал POST /api/v1/tasks
     if (POSTED_TASKS.length === 0) throw new Error('задач не дошло до сервера (POST /api/v1/tasks не пойман)');
-    if (POSTED_TASKS[0].title !== 'Офлайн задача') throw new Error(`заголовок задачи на сервере: ${POSTED_TASKS[0].title}`);
+    if (!POSTED_TASKS.some((t) => t.title === 'Офлайн задача')) {
+      throw new Error(`заголовок задачи на сервере: ${JSON.stringify(POSTED_TASKS.map((t) => t.title))}`);
+    }
 
     // Смок: страница показывает новую задачу (после onTaskSynced → reload)
     await page3.waitForFunction(() => {

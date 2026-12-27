@@ -13,11 +13,13 @@ import {
   defaultFilters,
   filterTasks,
   hasActiveFilters,
+  loadSavedFilters,
+  saveFilters,
   toBarCounts,
 } from '../src/components/filters.js';
 
-test('defaultFilters возвращает 📋 (все задачи), поиск пуст', () => {
-  assert.deepEqual(defaultFilters(), { filter: 'all', q: '' });
+test('defaultFilters возвращает 📋 (все задачи), поиск пуст, новые фильтры пусты', () => {
+  assert.deepEqual(defaultFilters(), { filter: 'all', q: '', due: '', tag: '', sort: 'due' });
 });
 
 test('buildQuery: 📋 — пустой запрос (все задачи)', () => {
@@ -123,4 +125,53 @@ test('toBarCounts: инвариант p0+p1+p2+p3+done == all (как на се�
   const api = { all: 120, done: 2, p0: 29, p1: 29, p2: 30, p3: 30 };
   const bar = toBarCounts(api);
   assert.equal(bar['0'] + bar['1'] + bar['2'] + bar['3'] + bar.done, bar.all);
+});
+
+
+test('hasActiveFilters: true для чипа срока, тега и сортировки (0.7.10)', () => {
+  assert.equal(hasActiveFilters({ ...defaultFilters(), due: 'today' }), true);
+  assert.equal(hasActiveFilters({ ...defaultFilters(), tag: 'работа' }), true);
+  assert.equal(hasActiveFilters({ ...defaultFilters(), sort: 'priority' }), true);
+});
+
+test('filterTasks: чипы срока overdue/today/nodate (0.7.10)', () => {
+  const now = new Date();
+  const start = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 0, 0, 0, 0);
+  const iso = (d) => d.toISOString();
+  const tasks = [
+    { id: 'over', status: 'todo', priority: 1, title: 'overdue', dueAt: iso(new Date(start.getTime() - 86_400_000)) },
+    { id: 'today', status: 'todo', priority: 1, title: 'today', dueAt: iso(new Date(start.getTime() + 3_600_000)) },
+    { id: 'none', status: 'todo', priority: 1, title: 'nodate', dueAt: null },
+    { id: 'done', status: 'done', priority: 1, title: 'done', dueAt: iso(start) },
+  ];
+  const base = { ...defaultFilters() };
+  assert.deepEqual(filterTasks(tasks, { ...base, due: 'overdue' }).map((t) => t.id), ['over']);
+  assert.deepEqual(filterTasks(tasks, { ...base, due: 'today' }).map((t) => t.id), ['today']);
+  assert.deepEqual(filterTasks(tasks, { ...base, due: 'nodate' }).map((t) => t.id), ['none']);
+});
+
+test('filterTasks: фильтр по тегу и сортировки due/priority/created (0.7.10)', () => {
+  const tasks = [
+    { id: 'b', status: 'todo', priority: 2, title: 'b', tags: ['дом'], dueAt: '2027-01-05T10:00:00Z', createdAt: '2027-01-01T10:00:00Z' },
+    { id: 'a', status: 'todo', priority: 0, title: 'a', tags: ['работа'], dueAt: '2027-01-03T10:00:00Z', createdAt: '2027-01-03T10:00:00Z' },
+    { id: 'c', status: 'todo', priority: 1, title: 'c', tags: ['работа'], dueAt: null, createdAt: '2027-01-02T10:00:00Z' },
+  ];
+  const base = { ...defaultFilters() };
+  assert.deepEqual(filterTasks(tasks, { ...base, tag: 'работа' }).map((t) => t.id), ['a', 'c']);
+  assert.deepEqual(filterTasks(tasks, { ...base, sort: 'due' }).map((t) => t.id), ['a', 'b', 'c']);
+  assert.deepEqual(filterTasks(tasks, { ...base, sort: 'priority' }).map((t) => t.id), ['a', 'c', 'b']);
+  assert.deepEqual(filterTasks(tasks, { ...base, sort: 'created' }).map((t) => t.id), ['a', 'c', 'b']);
+});
+
+test('loadSavedFilters/saveFilters: круговая сохранность и дефолты без хранилища (0.7.10)', () => {
+  const store = new Map();
+  globalThis.localStorage = {
+    getItem: (k) => (store.has(k) ? store.get(k) : null),
+    setItem: (k, v) => { store.set(k, String(v)); },
+    removeItem: (k) => { store.delete(k); },
+  };
+  saveFilters({ filter: 'all', q: '', due: 'today', tag: 'работа', sort: 'priority' });
+  assert.deepEqual(loadSavedFilters(), { filter: 'all', q: '', due: 'today', tag: 'работа', sort: 'priority' });
+  delete globalThis.localStorage;
+  assert.deepEqual(loadSavedFilters(), defaultFilters());
 });
