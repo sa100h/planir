@@ -4,7 +4,8 @@
 // отказ сервера раскладывается по полям. Ни DOM, ни клиента API — проверяется
 // юнит-тестами в Node.
 
-import { composeDueAt, DEFAULT_PRIORITY, parseTags, validateForm } from './rules.js';
+import { composeDueAt, parseTags, validateForm } from './rules.js';
+import { priorityFromAxes } from '../../lib/user-priorities.js';
 
 /** Ключи сервера (snake_case) → поля формы. */
 const SERVER_FIELDS = { due_at: 'dueAt', remind_at: 'remindAt', start_at: 'startAt' };
@@ -17,7 +18,10 @@ export function initialState() {
     dueDate: '',
     dueTime: '',
     startDate: '',
-    priority: DEFAULT_PRIORITY,
+    // Две оси: position 0 = «срочно», position 1 = «важно».
+    axis: { 0: false, 1: true },
+    // Справочник категорий из GET /api/v1/priorities (null — дефолты, без id).
+    priorities: null,
     tags: '',
     busy: false,
     errors: {},
@@ -36,6 +40,8 @@ export function initialState() {
  */
 export function checkForm(state, now) {
   const dueAt = composeDueAt(state.dueDate, state.dueTime);
+  const axis = state.axis ?? { 0: false, 1: true };
+  const priority = priorityFromAxes({ a: Boolean(axis[0]), b: Boolean(axis[1]) });
   const checked = validateForm(
     {
       title: state.title,
@@ -43,12 +49,27 @@ export function checkForm(state, now) {
       dueAt,
       dueTime: state.dueTime,
       startAt: state.startDate || null,
-      priority: state.priority,
+      priority,
       tags: parseTags(state.tags),
     },
     now(),
   );
-  return { valid: checked.valid, errors: checked.errors, payload: checked.payload ?? null };
+  if (!checked.valid) {
+    return { valid: false, errors: checked.errors, payload: null };
+  }
+  const payload = { ...checked.payload, priority };
+  if (Array.isArray(state.priorities)) {
+    const axes = [];
+    for (const position of [0, 1]) {
+      const cat = state.priorities.find((c) => c?.position === position);
+      if (!cat || !cat.id) continue;
+      axes.push({ categoryId: cat.id, isSet: Boolean(axis[position]) });
+    }
+    if (axes.length > 0) {
+      payload.priorities = axes;
+    }
+  }
+  return { valid: true, errors: {}, payload };
 }
 
 /**

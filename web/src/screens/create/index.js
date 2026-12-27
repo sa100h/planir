@@ -59,9 +59,9 @@ export function createCreateScreen({ client, container, onCreated = null, now = 
       container,
       formView(state, {
         onInput: setField,
-        onPriority: (event) => {
-          state.priority = Number.parseInt(event.target.value, 10);
-          render();
+        onAxis: (position, checked) => {
+          state.axis = { ...(state.axis ?? { 0: false, 1: true }), [position]: Boolean(checked) };
+          delete state.errors.priority;
         },
         onSubmit: submit,
       }),
@@ -77,12 +77,31 @@ export function createCreateScreen({ client, container, onCreated = null, now = 
   function reset() {
     Object.assign(state, initialState());
     render();
+    loadPriorities();
+  }
+
+  /**
+   * Загрузить справочник осей приоритетов (GET /api/v1/priorities).
+   * Ошибка сети не роняет форму — остаются дефолты («срочно»/«важно»).
+   */
+  async function loadPriorities() {
+    try {
+      const data = await client.listPriorities?.();
+      const fresh = Array.isArray(data?.priorities) ? data.priorities : Array.isArray(data) ? data : [];
+      if (fresh.length >= 2) {
+        state.priorities = fresh;
+        render();
+      }
+    } catch {
+      // Ошибка сети — форма остаётся с дефолтами.
+    }
   }
 
   return {
     /** Показать форму. */
     async mount() {
       render();
+      await loadPriorities();
     },
     /** Очистить форму. */
     reset,

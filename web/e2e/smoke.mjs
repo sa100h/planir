@@ -118,6 +118,14 @@ function apiHandler(req, res) {
     return json(res, 200, { status: mockLoginStatus });
   }
   if (req.method === 'GET' && p === '/api/v1/categories') return json(res, 200, []);
+  if (req.method === 'GET' && p === '/api/v1/priorities') {
+    return json(res, 200, {
+      priorities: [
+        { id: 'axis-0', name: 'срочно', negativeName: 'не срочно', position: 0, isActive: true },
+        { id: 'axis-1', name: 'важно', negativeName: 'не важно', position: 1, isActive: true },
+      ],
+    });
+  }
   if (req.method === 'GET' && p === '/api/v1/calendars') return json(res, 200, []);
   return json(res, 404, { error: { code: 'not_found', message: 'no mock for ' + p } });
 }

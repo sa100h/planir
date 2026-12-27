@@ -20,7 +20,7 @@ use uuid::Uuid;
 
 use crate::tasks::domain::{
     DomainError, NewTask, Task, TaskClear, TaskPatch, TaskPriorityValue, TaskStatus,
-    check_start_at, default_remind_at,
+    axis_values_from_priority, check_start_at, default_remind_at, priority_from_axis_values,
 };
 
 /// Максимальный размер страницы списка (ТЗ §6: `limit ≤ 100`).
@@ -38,6 +38,78 @@ pub enum TaskRepoError {
     /// Нарушение правил предметной области (валидация, машина статусов).
     #[error(transparent)]
     Domain(#[from] DomainError),
+}
+
+/// Вычислить приоритет 0..3 из значений осей задачи (позиции 0 и 1 категорий).
+/// Строки, чья категория не принадлежит пользователю или ось отсутствует,
+/// читаются как `false`. `values` пуст — `None` (не вычислять).
+async fn axis_priority(
+    pool: &PgPool,
+    user_id: Uuid,
+    values: &[TaskPriorityValue],
+) -> Result<Option<i32>, TaskRepoError> {
+    if values.is_empty() {
+        return Ok(None);
+    }
+    let rows = sqlx::query("SELECT id, position FROM user_priorities WHERE user_id = $1")
+        .bind(user_id)
+        .fetch_all(pool)
+        .await?;
+    let mut position_by_id: HashMap<Uuid, i16> = HashMap::new();
+    for row in &rows {
+        let id: Uuid = row.try_get("id")?;
+        let position: i16 = row.try_get("position")?;
+        position_by_id.insert(id, position);
+    }
+    let mut a: Option<bool> = None;
+    let mut b: Option<bool> = None;
+    for value in values {
+        match position_by_id.get(&value.category_id) {
+            Some(0) => a = Some(value.is_set),
+            Some(1) => b = Some(value.is_set),
+            _ => {}
+        }
+    }
+    Ok(Some(priority_from_axis_values(
+        a.unwrap_or(false),
+        b.unwrap_or(false),
+    )))
+}
+
+/// Синк `task_priority_values` по legacy-маппингу приоритета (bot/drag/старые клиенты).
+async fn sync_axes_from_priority(
+    pool: &PgPool,
+    user_id: Uuid,
+    task_id: Uuid,
+    priority: i32,
+) -> Result<(), TaskRepoError> {
+    let Some((a, b)) = axis_values_from_priority(priority) else {
+        return Ok(());
+    };
+    let rows = sqlx::query(
+        "SELECT id, position FROM user_priorities WHERE user_id = $1 ORDER BY position ASC",
+    )
+    .bind(user_id)
+    .fetch_all(pool)
+    .await?;
+    for row in &rows {
+        let id: Uuid = row.try_get("id")?;
+        let position: i16 = row.try_get("position")?;
+        let is_set = match position {
+            0 => a,
+            1 => b,
+            _ => continue,
+        };
+        sqlx::query(
+            "INSERT INTO task_priority_values (task_id, category_id, is_set) VALUES ($1, $2, $3) ON CONFLICT (task_id, category_id) DO UPDATE SET is_set = EXCLUDED.is_set",
+        )
+        .bind(task_id)
+        .bind(id)
+        .bind(is_set)
+        .execute(pool)
+        .await?;
+    }
+    Ok(())
 }
 
 /// Создать задачу.
@@ -80,6 +152,10 @@ pub async fn insert_with_id(
         .or_else(|| default_remind_at(task.due_at, remind_offset_min));
 
     let input_priorities = task.priorities.clone();
+    let effective_priority = match axis_priority(pool, user_id, &input_priorities).await? {
+        Some(p) => p,
+        None => task.priority,
+    };
     let row = if let Some(id) = id {
         sqlx::query(
             "INSERT INTO tasks (id, user_id, title, description, due_at, due_has_time, start_at, remind_at, status, priority, tags) \
@@ -96,7 +172,7 @@ pub async fn insert_with_id(
             .bind(task.start_at.map(to_db))
             .bind(remind_at.map(to_db))
             .bind(task.status.as_str())
-            .bind(task.priority)
+            .bind(effective_priority)
             .bind(task.tags.clone())
             .fetch_one(pool)
             .await?
@@ -115,7 +191,7 @@ pub async fn insert_with_id(
         .bind(task.start_at.map(to_db))
         .bind(remind_at.map(to_db))
         .bind(task.status.as_str())
-        .bind(task.priority)
+        .bind(effective_priority)
         .bind(task.tags.clone())
         .fetch_one(pool)
         .await?
@@ -545,6 +621,17 @@ pub async fn update_with_clear(
         (None, None) => None,
     };
 
+    // Оси перекрывают присланный priority: приоритет вычисляется из осей,
+    // если priorities переданы.
+    let effective_priority: Option<i32> = match &patch.priorities {
+        Some(values) => Some(
+            axis_priority(pool, user_id, values)
+                .await?
+                .unwrap_or(priority_from_axis_values(false, false)),
+        ),
+        None => patch.priority,
+    };
+
     let row = sqlx::query(
         "UPDATE tasks SET \
          title = COALESCE($3, title), \
@@ -569,7 +656,7 @@ pub async fn update_with_clear(
     .bind(clear.due_at)
     .bind(patch.due_at.map(to_db))
     .bind(remind_at.map(to_db))
-    .bind(patch.priority)
+    .bind(effective_priority)
     .bind(patch.start_at.map(to_db))
     .bind(patch.tags.clone())
     .bind(patch.status.map(TaskStatus::as_str))
@@ -593,6 +680,9 @@ pub async fn update_with_clear(
 
     if let Some(values) = &patch.priorities {
         replace_priority_values(pool, task_id, values).await?;
+    } else if let Some(p) = effective_priority {
+        // Только priority: оси синхронизируются по legacy-маппингу.
+        sync_axes_from_priority(pool, user_id, task_id, p).await?;
     }
 
     let mut tasks = vec![task];

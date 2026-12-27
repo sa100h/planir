@@ -1,8 +1,7 @@
 // web/src/screens/settings/priorities-section.js
-// Секция «Свои приоритеты» (0.7.3): форма двух категорий с названиями и
-// отрицательными названиями, валидация, сброс к значениям по умолчанию и
-// сохранение локально. Чистая логика — в `lib/user-priorities.js`; здесь только
-// разметка и обработчики.
+// Секция «Приоритеты» (0.7.3): форма двух осей с названиями и отрицательными
+// названиями, валидация, сброс к значениям по умолчанию и сохранение локально.
+// Чистая логика — в `lib/user-priorities.js`; здесь только разметка и обработчики.
 
 import { el } from '../../components/dom.js';
 import {
@@ -48,7 +47,7 @@ function renderField({ index, field, label, cat, errors, onFieldChange }) {
           maxlength: MAX_NAME_LEN,
           value: cat[field] ?? '',
           'data-role': `priority-${field === 'name' ? 'name' : 'negative-name'}-${index}`,
-          'aria-label': `${label} категории ${index + 1}`,
+          'aria-label': `${label} оси ${index + 1}`,
         },
         on: { input: (event) => onFieldChange(index, field, event.target.value) },
       }),
@@ -62,7 +61,7 @@ function renderCategoryBlock({ index, cat, errors, onFieldChange }) {
     className: 'priority-cat-wrap',
     attrs: { 'data-role': 'priority-cat', 'data-position': String(index) },
     children: [
-      el('h4', { text: `Категория ${index + 1}` }),
+      el('h4', { text: `Ось ${index + 1}` }),
       renderField({ index, field: 'name', label: 'Название', cat, errors, onFieldChange }),
       renderField({ index, field: 'negativeName', label: 'Отрицательное название', cat, errors, onFieldChange }),
     ],
@@ -70,7 +69,7 @@ function renderCategoryBlock({ index, cat, errors, onFieldChange }) {
 }
 
 /**
- * Секция «Свои приоритеты»: две категории, ошибки, сброс и сохранение.
+ * Секция «Приоритеты»: две оси, ошибки, сброс и сохранение.
  *
  * @param {object} args
  * @param {object} args.state состояние секции (priorities, errors, saving, notice).
@@ -82,10 +81,10 @@ export function renderPrioritiesSection({ state, onFieldChange, onSave, onReset 
   const priorities = state.priorities ?? defaultPrioritiesForm();
   const errors = state.errors ?? {};
   const children = [
-    el('h3', { text: 'Свои приоритеты' }),
+    el('h3', { text: 'Приоритеты' }),
     el('p', {
       className: 'state-hint',
-      text: 'Две категории задают названия квадрантов матрицы Эйзенхауэра.',
+      text: 'Две оси задают приоритет: цвет, фильтры, сортировка и квадранты матрицы. По умолчанию «срочно» и «важно».',
     }),
   ];
 

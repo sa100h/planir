@@ -2408,7 +2408,7 @@ body.theme-light .drag-overlay {
   border: 1px solid var(--border);
 }
 
-/* ── Секция «Свои приоритеты» (0.7.3) ──────────────────────────────────── */
+/* ── Секция «Приоритеты» (0.7.3) ──────────────────────────────────── */
 .priority-cat-wrap {
   display: flex;
   flex-direction: column;

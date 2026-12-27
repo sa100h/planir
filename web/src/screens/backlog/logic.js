@@ -4,7 +4,8 @@
 // страницы, что показать вместо списка. Проверяется юнит-тестами в Node.
 
 import { buildQuery, defaultFilters, hasActiveFilters, filterTasks } from '../../components/filters.js';
-import { DEFAULT_PRIORITIES } from '../../lib/user-priorities.js';
+import { DEFAULT_PRIORITIES, priorityFromAxes } from '../../lib/user-priorities.js';
+import { priorityLabel } from '../../components/statuses.js';
 
 /** Размер страницы списка задач. */
 export const PAGE_LIMIT = 50;
@@ -255,6 +256,44 @@ export function matrixQuadrants(priorities = null) {
     { id: '2', icon: 'arrow-up', title: `${cat0.name}, ${cat1.negativeName}` },
     { id: '3', icon: 'hourglass', title: `${cat0.negativeName} + ${cat1.negativeName}` },
   ];
+}
+
+/**
+ * Приоритет задачи 0..3 из значений осей. Legacy `task.priority` — только
+ * фолбэк, когда осей нет. Неизвестное значение — `task.priority`, если он валиден, иначе null.
+ *
+ * @param {object} task
+ * @param {Array|null} [priorities] две категории (для разрешения categoryId).
+ * @returns {number|null}
+ */
+export function taskPriority(task, priorities = null) {
+  const values = taskAxisValues(task, priorities);
+  if (values) {
+    const p = priorityFromAxes(values);
+    if (p !== null) {
+      return p;
+    }
+  }
+  const legacy = Number(task?.priority);
+  return Number.isInteger(legacy) && legacy >= 0 && legacy <= 3 ? legacy : null;
+}
+
+/**
+ * Заголовок квадранта задачи из `matrixQuadrants(priorities)`. Фолбэк —
+ * `priorityLabel(taskPriority(task, priorities))`.
+ *
+ * @param {object} task
+ * @param {Array|null} [priorities]
+ * @returns {string}
+ */
+export function taskPriorityTitle(task, priorities = null) {
+  const priority = taskPriority(task, priorities);
+  if (priority === null) {
+    return priorityLabel(task?.priority);
+  }
+  const quadrants = matrixQuadrants(priorities);
+  const quadrant = quadrants.find((q) => q.id === String(priority));
+  return quadrant?.title ?? priorityLabel(priority);
 }
 
 /**

@@ -1,6 +1,6 @@
 //! Режим «Матрица» (Эйзенхауэра) — сетка 2×2 (R4, ТЗ §3.3).
 //!
-//! Квадранты и раскладка — по текущим приоритетам P0..P3. Разметка собирается
+//! Квадранты и раскладка — по текущим осям (приоритеты 0..3). Разметка собирается
 //! через `el()` (textContent, без innerHTML): заголовок задачи с `<script>`
 //! остаётся текстом. Как и список, матрица уважает активные фильтры сверху —
 //! берёт задачи от `visibleTasks(state)`, а не сырые.
@@ -9,16 +9,16 @@
 import { el, formatDue } from '../../components/dom.js';
 import { renderIcon } from '../../components/icons.js';
 import { attachTaskDrag } from '../../components/drag-overlay.js';
-import { matrixQuadrants, matrixReadiness, groupMatrix, visibleTasks } from './logic.js';
+import { matrixQuadrants, matrixReadiness, groupMatrix, visibleTasks, taskPriority } from './logic.js';
 
 /** Одна мини-карточка задачи в квадранте. */
-function quadItem(task, { onOpen, onDragAction, now }) {
+function quadItem(task, { onOpen, onDragAction, now, priorities }) {
   const done = task.status === 'done';
-  const priority = String(task.priority);
+  const priority = taskPriority(task, priorities);
   const due = formatDue(task.dueAt, now, task.dueHasTime);
   const colorClass = done
     ? 'q-item-done'
-    : /^[0-3]$/.test(priority)
+    : /^[0-3]$/.test(String(priority))
       ? `q-item-p${priority}`
       : '';
 
@@ -51,12 +51,12 @@ function quadItem(task, { onOpen, onDragAction, now }) {
       el('span', { className: 'q-due', text: due || 'без срока' }),
     ],
   });
-  const drag = attachTaskDrag(button, task, { onAction: onDragAction, draggingClass: 'q-item-dragging' });
+  const drag = attachTaskDrag(button, task, { onAction: onDragAction, draggingClass: 'q-item-dragging', priorities });
   return button;
 }
 
 /** Квадрант: заголовок с счётчиком + список мини-карточек. */
-function quad(quadDef, items, { onOpen, onDragAction, now }) {
+function quad(quadDef, items, { onOpen, onDragAction, now, priorities }) {
   return el('section', {
     className: 'quad',
     attrs: { 'data-quad': quadDef.id },
@@ -74,8 +74,8 @@ function quad(quadDef, items, { onOpen, onDragAction, now }) {
       el('div', {
         className: 'q-list',
         children: items.length
-          ? items.map((task) => quadItem(task, { onOpen, onDragAction, now }))
-          : [el('div', { className: 'q-empty', text: 'нет задач в категории' })],
+          ? items.map((task) => quadItem(task, { onOpen, onDragAction, now, priorities }))
+          : [el('div', { className: 'q-empty', text: 'нет задач в квадранте' })],
       }),
     ],
   });
@@ -101,10 +101,10 @@ export function matrixView(state, { onOpen, onDragAction, now = new Date(), prio
       className: 'matrix-cta',
       attrs: { role: 'status' },
       children: [
-        el('div', { className: 'matrix-cta-title', text: 'Настройте категории приоритетов' }),
+        el('div', { className: 'matrix-cta-title', text: 'Настройте приоритеты' }),
         el('div', {
           className: 'matrix-cta-text',
-          text: 'Задайте две категории «Свои приоритеты» в настройках — матрица перестроит подписи и распределение задач.',
+          text: 'Задайте две оси в настройках «Приоритеты» — матрица перестроит подписи и распределение задач.',
         }),
       ],
     });
@@ -114,7 +114,7 @@ export function matrixView(state, { onOpen, onDragAction, now = new Date(), prio
     className: 'matrix',
     attrs: { 'aria-label': 'Матрица Эйзенхауэра' },
     children: matrixQuadrants(priorities).map((quadDef) =>
-      quad(quadDef, groups[quadDef.id] ?? [], { onOpen, onDragAction, now }),
+      quad(quadDef, groups[quadDef.id] ?? [], { onOpen, onDragAction, now, priorities }),
     ),
   });
 }

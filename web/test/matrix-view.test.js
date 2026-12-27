@@ -212,7 +212,7 @@ test('пустой квадрант показывает заглушку, а н
     const quad = quads.find((quad) => quad.attrs['data-quad'] === id);
     const empty = findByClass(quad, 'q-empty');
     assert.ok(empty, `квадрант ${id}: заглушка отсутствует`);
-    assert.match(empty.textContent, /нет задач в категории/);
+    assert.match(empty.textContent, /нет задач в квадранте/);
     const cnt = findByClass(quad, 'quad-cnt');
     assert.equal(cnt?.textContent, '0');
   }

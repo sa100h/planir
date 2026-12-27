@@ -2612,3 +2612,174 @@ async fn list_includes_updated_at() -> Result<(), Box<dyn Error>> {
     }
     Ok(())
 }
+
+/// GET /api/v1/priorities — категории пользователя (две оси).
+async fn priorities_of(app: &Harness, uid: i64) -> Result<Vec<Value>, Box<dyn Error>> {
+    let response = app
+        .call(Method::GET, "/api/v1/priorities", uid, None)
+        .await?;
+    assert_eq!(
+        response.status(),
+        StatusCode::OK,
+        "список приоритетов обязан отдавать 200: {}",
+        response.text().await?
+    );
+    let body: Value = response.json().await?;
+    Ok(body["priorities"].as_array().cloned().unwrap_or_default())
+}
+
+/// Словарь {position -> id} категорий пользователя (по возрастанию position).
+async fn category_ids_by_position(
+    app: &Harness,
+    uid: i64,
+) -> Result<std::collections::HashMap<i16, String>, Box<dyn Error>> {
+    let list = priorities_of(app, uid).await?;
+    let mut map = std::collections::HashMap::new();
+    for cat in &list {
+        let position = cat["position"].as_i64().unwrap_or_default() as i16;
+        let id = cat["id"].as_str().unwrap_or_default().to_owned();
+        map.insert(position, id);
+    }
+    Ok(map)
+}
+
+/// POST /tasks с осями → priority вычисляется из осей (4 комбинации).
+#[tokio::test]
+async fn create_with_priorities_sets_priority_from_axes() -> Result<(), Box<dyn Error>> {
+    let Some(app) = live_app().await? else {
+        return Ok(());
+    };
+    let uid = unique_uid();
+    app.consented_user(uid).await?;
+    let ids = category_ids_by_position(&app, uid).await?;
+    let a_id = ids.get(&0).cloned().unwrap_or_default();
+    let b_id = ids.get(&1).cloned().unwrap_or_default();
+    assert!(!a_id.is_empty() && !b_id.is_empty(), "две оси: {ids:?}");
+
+    let combos: [(bool, bool, i32); 4] = [
+        (true, true, 0),
+        (false, true, 1),
+        (true, false, 2),
+        (false, false, 3),
+    ];
+    for (a, b, expected) in combos {
+        let task = app
+            .create(
+                uid,
+                "Задача по осям",
+                json!({
+                    "priorities": [
+                        { "categoryId": a_id, "isSet": a },
+                        { "categoryId": b_id, "isSet": b },
+                    ],
+                }),
+            )
+            .await?;
+        assert_eq!(
+            task["priority"], expected,
+            "оси (a={a}, b={b}) → priority={expected}: {task}"
+        );
+        let stored = task["priorities"].as_array().cloned().unwrap_or_default();
+        let stored_a = stored
+            .iter()
+            .find(|v| v["categoryId"].as_str() == Some(a_id.as_str()))
+            .and_then(|v| v["isSet"].as_bool())
+            .unwrap_or(false);
+        let stored_b = stored
+            .iter()
+            .find(|v| v["categoryId"].as_str() == Some(b_id.as_str()))
+            .and_then(|v| v["isSet"].as_bool())
+            .unwrap_or(false);
+        assert_eq!(stored_a, a, "ось A сохранена: {task}");
+        assert_eq!(stored_b, b, "ось B сохранена: {task}");
+    }
+    Ok(())
+}
+
+/// PATCH priorities → priority пересчитывается из осей.
+#[tokio::test]
+async fn patch_priorities_recomputes_priority() -> Result<(), Box<dyn Error>> {
+    let Some(app) = live_app().await? else {
+        return Ok(());
+    };
+    let uid = unique_uid();
+    app.consented_user(uid).await?;
+    let ids = category_ids_by_position(&app, uid).await?;
+    let a_id = ids.get(&0).cloned().unwrap_or_default();
+    let b_id = ids.get(&1).cloned().unwrap_or_default();
+
+    let task = app.create(uid, "Оси PATCH", json!({})).await?;
+    let task_id = id_of(&task);
+    let path = format!("/api/v1/tasks/{task_id}");
+
+    let response = app
+        .call(
+            Method::PATCH,
+            &path,
+            uid,
+            Some(json!({
+                "priorities": [
+                    { "categoryId": a_id, "isSet": true },
+                    { "categoryId": b_id, "isSet": false },
+                ],
+            })),
+        )
+        .await?;
+    assert_eq!(response.status(), StatusCode::OK);
+    let body: Value = response.json().await?;
+    assert_eq!(body["priority"], 2, "A=true,B=false → 2: {body}");
+
+    let response = app
+        .call(
+            Method::PATCH,
+            &path,
+            uid,
+            Some(json!({
+                "priorities": [
+                    { "categoryId": a_id, "isSet": false },
+                    { "categoryId": b_id, "isSet": true },
+                ],
+            })),
+        )
+        .await?;
+    let body: Value = response.json().await?;
+    assert_eq!(body["priority"], 1, "A=false,B=true → 1: {body}");
+    Ok(())
+}
+
+/// PATCH только priority → task_priority_values синхронизируются по legacy-маппингу.
+#[tokio::test]
+async fn patch_priority_only_syncs_axes_with_legacy_mapping() -> Result<(), Box<dyn Error>> {
+    let Some(app) = live_app().await? else {
+        return Ok(());
+    };
+    let uid = unique_uid();
+    app.consented_user(uid).await?;
+    let ids = category_ids_by_position(&app, uid).await?;
+    let a_id = ids.get(&0).cloned().unwrap_or_default();
+    let b_id = ids.get(&1).cloned().unwrap_or_default();
+
+    let task = app.create(uid, "Legacy priority", json!({})).await?;
+    let task_id = id_of(&task);
+    let path = format!("/api/v1/tasks/{task_id}");
+
+    let response = app
+        .call(Method::PATCH, &path, uid, Some(json!({ "priority": 2 })))
+        .await?;
+    assert_eq!(response.status(), StatusCode::OK);
+    let body: Value = response.json().await?;
+    assert_eq!(body["priority"], 2);
+
+    // legacy: priority 2 → A=true, B=false
+    let rows: Vec<(Uuid, bool)> =
+        sqlx::query_as("SELECT category_id, is_set FROM task_priority_values WHERE task_id = $1")
+            .bind(task_id)
+            .fetch_all(&app.pool)
+            .await?;
+    let by_id: std::collections::HashMap<Uuid, bool> = rows.into_iter().collect();
+    let a_uuid = Uuid::parse_str(&a_id)?;
+    let b_uuid = Uuid::parse_str(&b_id)?;
+    assert_eq!(by_id.get(&a_uuid), Some(&true), "ось A: {by_id:?}");
+    assert_eq!(by_id.get(&b_uuid), Some(&false), "ось B: {by_id:?}");
+    Ok(())
+}

@@ -90,7 +90,7 @@ test('styles.css: top shell padding and gantt sticky header clear the iOS notch'
   assert.match(compactBody[1], /padding:\s*calc\(\s*8px\s*\+\s*env\(\s*safe-area-inset-top/i, 'body.compact padding-top не учитывает safe-area-inset-top');
 });
 
-test('styles.css: секция «Свои приоритеты» — 44px+ таргеты и без жёсткой ширины', () => {
+test('styles.css: секция «Приоритеты» — 44px+ таргеты и без жёсткой ширины', () => {
   // iOS 390x844 @3: тап-таргеты не меньше 44px, контейнер не шире вьюпорта.
   const wrap = css.match(/\.priority-cat-wrap\s*\{([^}]*)\}/);
   assert.ok(wrap, 'нет правила .priority-cat-wrap');
@@ -106,10 +106,10 @@ test('styles.css: секция «Свои приоритеты» — 44px+ та�
 });
 
 test('styles.css: тема через CSS-переменные (тёмная тема без хардкода)', () => {
-  // Все цвета секции «Свои приоритеты» — через var(--...): тёмная тема задаётся
+  // Все цвета секции «Приоритеты» — через var(--...): тёмная тема задаётся
   // классом body / prefers-color-scheme, а не инлайн-цветами.
   const wrap = css.match(/\.priority-cat-wrap[\s\S]*?\.priority-cat-wrap\s+h4\s*\{[^}]*\}/);
   assert.ok(wrap, 'нет блока .priority-cat-wrap');
-  assert.doesNotMatch(wrap[0], /#[0-9a-fA-F]{3,8}\b/i, 'в секции «Свои приоритеты» есть хардкодный hex-цвет');
-  assert.match(wrap[0], /var\(--/, 'секция «Свои приоритеты» не использует CSS-переменные');
+  assert.doesNotMatch(wrap[0], /#[0-9a-fA-F]{3,8}\b/i, 'в секции «Приоритеты» есть хардкодный hex-цвет');
+  assert.match(wrap[0], /var\(--/, 'секция «Приоритеты» не использует CSS-переменные');
 });
