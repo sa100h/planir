@@ -167,7 +167,7 @@ test('экран «Настройки» монтируется при standalone
   assert.match(container.textContent, /Настройки/);
 });
 
-// --- Секция «Свои приоритеты» (0.7.3) ──────────────────────────────────────────
+// --- Секция «Приоритеты» (0.7.3) ──────────────────────────────────────────
 
 function walk(node) {
   const out = [];
@@ -198,7 +198,7 @@ function makeStorage() {
   };
 }
 
-test('секция «Свои приоритеты»: монтируется, сохраняется и сбрасывается', async () => {
+test('секция «Приоритеты»: монтируется, сохраняется и сбрасывается', async () => {
   const { STORAGE_KEY, DEFAULT_PRIORITIES } = await import('../src/lib/user-priorities.js');
   const { createSettingsScreen } = await import('../src/screens/settings/index.js');
   const storage = makeStorage();
@@ -219,8 +219,8 @@ test('секция «Свои приоритеты»: монтируется, с
   await tick();
 
   const section = findByRole(container, 'priorities-section');
-  assert.ok(section, 'секция «Свои приоритеты» не смонтирована');
-  assert.match(section.textContent, /Свои приоритеты/);
+  assert.ok(section, 'секция «Приоритеты» не смонтирована');
+  assert.match(section.textContent, /Приоритеты/);
 
   // Оба ввода категории 0 доступны.
   const nameInput = findByRole(section, 'priority-name-0');
@@ -250,7 +250,7 @@ test('секция «Свои приоритеты»: монтируется, с
   assert.deepEqual(afterReset, DEFAULT_PRIORITIES);
 });
 
-test('секция «Свои приоритеты»: пустые названия отклоняются и не сохраняются', async () => {
+test('секция «Приоритеты»: пустые названия отклоняются и не сохраняются', async () => {
   const { STORAGE_KEY } = await import('../src/lib/user-priorities.js');
   const { createSettingsScreen } = await import('../src/screens/settings/index.js');
   const storage = makeStorage();

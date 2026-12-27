@@ -7,7 +7,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
 import { applyServerFields, checkForm, initialState } from '../src/screens/create/logic.js';
-import { DEFAULT_PRIORITY } from '../src/screens/create/rules.js';
+import { priorityFromAxes } from '../src/lib/user-priorities.js';
 
 /** Фиксированное «сейчас» для проверки сроков. */
 const NOW = () => new Date('2026-10-30T12:00:00Z');
@@ -20,7 +20,9 @@ function form(overrides = {}) {
 test('initialState: пустая форма с приоритетом по умолчанию', () => {
   const state = initialState();
   assert.equal(state.title, '');
-  assert.equal(state.priority, DEFAULT_PRIORITY);
+  // Дефолт: вторая ось включена («важно»), первая выключена — приоритет 1.
+  assert.deepEqual(state.axis, { 0: false, 1: true });
+  assert.equal(priorityFromAxes({ a: false, b: true }), 1);
   assert.deepEqual(state.errors, {});
   assert.equal(state.created, null);
 });
@@ -34,7 +36,7 @@ test('checkForm: пустой заголовок — форма не прохо�
 
 test('checkForm: корректная форма даёт payload для POST /tasks', () => {
   const checked = checkForm(
-    form({ title: 'Позвонить маме', priority: 2, tags: 'дом, семья' }),
+    form({ title: 'Позвонить маме', axis: { 0: true, 1: false }, tags: 'дом, семья' }),
     NOW,
   );
   assert.equal(checked.valid, true);
@@ -75,9 +77,40 @@ test('applyServerFields: причины приводятся к строкам',
   assert.equal(applied.errors.priority, '42');
 });
 
+test('checkForm: оси из справочника уходят в priorities (производный priority)', () => {
+  const categories = [
+    { id: 'cat-a', name: 'срочно', position: 0 },
+    { id: 'cat-b', name: 'важно', position: 1 },
+  ];
+  const checked = checkForm(
+    form({
+      title: 'Позвонить маме',
+      axis: { 0: true, 1: true },
+      priorities: categories,
+    }),
+    NOW,
+  );
+  assert.equal(checked.valid, true);
+  assert.equal(checked.payload.priority, 0);
+  assert.deepEqual(checked.payload.priorities, [
+    { categoryId: 'cat-a', isSet: true },
+    { categoryId: 'cat-b', isSet: true },
+  ]);
+});
+
+test('checkForm: без id в справочнике priorities не уходит в payload', () => {
+  const checked = checkForm(
+    form({ title: 'Позвонить маме', axis: { 0: true, 1: true }, priorities: [{ position: 0, name: 'срочно' }, { position: 1, name: 'важно' }] }),
+    NOW,
+  );
+  assert.equal(checked.valid, true);
+  assert.equal('priorities' in checked.payload, false);
+  assert.equal(checked.payload.priority, 0);
+});
+
 test('checkForm: старт без срока проходит и уходит в payload', () => {
   const checked = checkForm(
-    form({ title: 'Задача с началом', startDate: '2026-11-01', priority: 2 }),
+    form({ title: 'Задача с началом', startDate: '2026-11-01', axis: { 0: true, 1: false } }),
     NOW,
   );
   assert.equal(checked.valid, true);

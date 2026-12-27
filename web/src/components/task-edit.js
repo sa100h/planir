@@ -333,7 +333,10 @@ export function createTaskEditSheet({
         attrs: { type: 'checkbox', name: `axis-${position}`, 'aria-label': cat.name },
         on: {
           change: (event) => {
-            const next = { ...axisValues, [position]: event.target.checked };
+            const current = values.priorities && typeof values.priorities === 'object'
+              ? { 0: Boolean(values.priorities[0]), 1: Boolean(values.priorities[1]) }
+              : { 0: false, 1: false };
+            const next = { ...current, [position]: event.target.checked };
             setField('priorities', next);
           },
         },

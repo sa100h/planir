@@ -290,10 +290,20 @@ test('bottom-sheet меняет приоритет и статус', async () =>
 
   await openSheet(container, 'task-1');
 
-  // Приоритет P2.
-  const p2 = findAll(container, 'button').find((node) => node.className.split(' ').includes('sheet-segment') && node.textContent === 'P2');
-  assert.ok(p2, 'кнопка P2 присутствует');
-  p2.dispatch('click');
+  // Приоритет: оси — «срочно» (позиция 0) включена, «важно» (позиция 1) выключена → 2.
+  const axisBoxes = findAll(container, 'input').filter(
+    (node) => node.attrs.type === 'checkbox' && node.attrs.name === 'axis-0',
+  );
+  assert.ok(axisBoxes.length > 0, 'галочка оси 0 присутствует');
+  const axis0 = axisBoxes[0];
+  // Задача по умолчанию priority 1 → {0: false, 1: true}: снять ось 1 и включить ось 0.
+  axis0.checked = true;
+  axis0.dispatch('change', { target: { checked: true } });
+  const axis1 = findAll(container, 'input').find(
+    (node) => node.attrs.type === 'checkbox' && node.attrs.name === 'axis-1',
+  );
+  axis1.checked = false;
+  axis1.dispatch('change', { target: { checked: false } });
 
   // Статус → В работу (метка берётся из того же словаря, что и в UI).
   const doingLabel = statusChoices('todo').find((choice) => choice.status === 'doing').label;
@@ -308,7 +318,7 @@ test('bottom-sheet меняет приоритет и статус', async () =>
   await save(container);
   await waitFor(() => calls.some((call) => call.path === '/tasks/task-1'));
   const patch = calls.find((call) => call.path === '/tasks/task-1');
-  assert.equal(patch.body.priority, 2, 'приоритет отправлен');
+  assert.equal(patch.body.priority, 2, 'приоритет отправлен (ось 0 → 2)');
   assert.equal(patch.body.status, undefined, 'статус PATCH /tasks/{id} не меняет');
 });
 
