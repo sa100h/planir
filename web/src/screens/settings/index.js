@@ -47,9 +47,9 @@ import {
 } from './devices-section.js';
 import { renderPrioritiesSection } from './priorities-section.js';
 import {
-  loadUserPriorities,
   saveUserPriorities,
   resetUserPriorities,
+  loadUserPriorities,
   STORAGE_KEY,
 } from '../../lib/user-priorities.js';
 
@@ -111,6 +111,7 @@ export function createSettingsScreen({
     devicesNotice: null,
     installOpen: false,
     priorities: loadUserPriorities(),
+    prioritiesDirty: false,
     prioritiesErrors: {},
     prioritiesSaving: false,
     prioritiesNotice: null,
@@ -150,14 +151,14 @@ export function createSettingsScreen({
   }
 
   function priorityFieldChange(position, field, value) {
-    const next = state.priorities.map((cat) => {
+    // Не перерисовываем экран на каждом нажатии: полная пересборка секции
+    // сносит инпут и убирает фокус/клавиатуру на iOS. Обновляем только состояние;
+    // ошибки валидации показываются на сохранении.
+    state.priorities = state.priorities.map((cat) => {
       if (cat.position !== position) return cat;
       return { ...cat, [field]: value };
     });
-    state.priorities = next;
-    state.prioritiesErrors = {};
-    state.prioritiesNotice = null;
-    render();
+    state.prioritiesDirty = true;
   }
 
   function savePriorities() {
@@ -173,6 +174,7 @@ export function createSettingsScreen({
       return;
     }
     state.priorities = result.priorities;
+    state.prioritiesDirty = false;
     state.prioritiesErrors = {};
     state.prioritiesNotice = { kind: 'success', text: 'Настройки приоритетов сохранены.' };
     render();
@@ -186,6 +188,7 @@ export function createSettingsScreen({
       return;
     }
     state.priorities = result.priorities;
+    state.prioritiesDirty = false;
     state.prioritiesErrors = {};
     state.prioritiesNotice = { kind: 'info', text: 'Восстановлены значения по умолчанию.' };
     render();

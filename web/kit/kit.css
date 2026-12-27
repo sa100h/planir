@@ -1,0 +1,266 @@
+/* Стили обвязки живого UI-кита (не попадают в прод-сборку web/dist). */
+
+html,
+body.kit-board {
+  margin: 0;
+  padding: 0;
+  width: 100%;
+  max-width: none;
+  min-height: 100vh;
+  background: var(--bg);
+  color: var(--text);
+  overflow-x: auto;
+}
+
+.kit-topbar {
+  position: sticky;
+  top: 0;
+  z-index: 100;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 16px 28px;
+  background: var(--bg-secondary);
+  border-bottom: 1px solid var(--border);
+}
+
+.kit-topbar-main h1 {
+  margin: 0 0 4px;
+  font-size: 22px;
+}
+
+.kit-topbar-main p {
+  margin: 0;
+  font-size: 13px;
+  color: var(--hint);
+}
+
+.kit-topbar-main code {
+  padding: 1px 6px;
+  border-radius: 6px;
+  background: var(--chip-bg);
+  color: var(--text);
+  font-size: 12px;
+}
+
+.kit-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+}
+
+.kit-seg-group {
+  display: inline-flex;
+  padding: 3px;
+  gap: 3px;
+  border-radius: 10px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+}
+
+.kit-pill {
+  border: 0;
+  border-radius: 7px;
+  padding: 6px 12px;
+  background: transparent;
+  color: var(--hint);
+  font: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.kit-pill.active {
+  background: var(--accent);
+  color: var(--accent-text);
+}
+
+.kit-nav {
+  display: flex;
+  gap: 12px;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.kit-nav a {
+  color: var(--link);
+  text-decoration: none;
+}
+
+.kit-nav a:hover {
+  text-decoration: underline;
+}
+
+.kit-main {
+  padding: 28px;
+  display: flex;
+  flex-direction: column;
+  gap: 40px;
+}
+
+.kit-section > h2 {
+  margin: 0 0 14px;
+  font-size: 20px;
+}
+
+.kit-section-hint {
+  margin: -6px 0 16px;
+  font-size: 13px;
+  color: var(--hint);
+}
+
+/* Токены */
+.kit-tokens {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  margin-bottom: 20px;
+}
+
+.kit-token {
+  width: 136px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 8px;
+  border-radius: 12px;
+  background: var(--bg-secondary);
+  border: 1px solid var(--border);
+}
+
+.kit-swatch {
+  height: 40px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+}
+
+.kit-token-name {
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.kit-token-var {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 11px;
+  color: var(--hint);
+}
+
+.kit-type-grid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 24px;
+  padding: 16px;
+  border-radius: 14px;
+  background: var(--bg-secondary);
+  border: 1px solid var(--border);
+}
+
+.kit-type-item {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.kit-tag {
+  font-size: 11px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--hint);
+}
+
+/* Компоненты */
+.kit-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(290px, 1fr));
+  gap: 16px;
+  align-items: start;
+}
+
+.kit-card {
+  padding: 16px;
+  border-radius: 14px;
+  background: var(--bg-secondary);
+  border: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.kit-card h3 {
+  margin: 0;
+  font-size: 15px;
+}
+
+.kit-col {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.kit-input-error {
+  border-color: var(--danger) !important;
+}
+
+.kit-sheet-preview {
+  position: static;
+  border-radius: 16px;
+  padding: 12px;
+  border: 1px solid var(--border);
+}
+
+.kit-dock-preview {
+  position: static;
+  margin: 0;
+  border-radius: 12px;
+  border: 1px solid var(--border);
+}
+
+/* Экраны (iframe 390×844) */
+.kit-screens {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 28px;
+  align-items: flex-start;
+}
+
+.kit-artboard {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.kit-artboard-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.kit-artboard-title {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--hint);
+}
+
+.kit-artboard-open {
+  font-size: 12px;
+  color: var(--link);
+  text-decoration: none;
+}
+
+.kit-artboard-open:hover {
+  text-decoration: underline;
+}
+
+.kit-iframe {
+  width: 390px;
+  height: 844px;
+  border: 1px solid var(--border);
+  border-radius: 22px;
+  background: var(--bg);
+  display: block;
+}

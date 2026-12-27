@@ -1,3 +1,59 @@
+# Планир 0.7.6 — версия Mini App в образе (фикс __APP_VERSION__ = 0.0.0)
+
+## v0.7.6 (2026-12-26)
+
+### Исправление
+- **Dockerfile, стадия `web-builder`:** добавлен `COPY Cargo.toml ./Cargo.toml` — без него `web/vite.config.js` не находил `../Cargo.toml` и подставлял фолбэк `0.0.0` в `__APP_VERSION__`; заявки обратной связи из образа уходили с `app_version: 0.0.0` вместо версии релиза. После сборки стадия проверяет, что версия из `Cargo.toml` есть в `web/dist/assets/*.js`, и падает, если это не так.
+- Версия: 0.7.5 → 0.7.6 (Cargo.toml/Cargo.lock, `release-notes.md`).
+
+### Раскатка
+Образ публикуется по тегу `v0.7.6` в `ghcr.io/sa100h/planir` (`release.yml`); прод обновляется `podman auto-update`.
+Откат — тег `v0.7.5`.
+
+---
+
+# Планир 0.7.5 — живой UI-кит вместо Figma и правки форм Mini App
+
+## v0.7.5 (2026-12-26)
+
+### Живой UI-кит в репозитории (`npm run kit`)
+- `web/kit/` + `web/scripts/kit-server.mjs`: доска `/kit` — 13 цветовых токенов из `web/src/styles.css`, образцы типографики, компоненты (кнопки, поля, ошибки, чекбоксы, карточки задач P0–P3/done, нижний док с ☰, шторка «Меню») и 6 живых экранов `390×844` в iframe (список, матрица, создание, редактирование, календарь, настройки) поверх мок-API `/api/v1/*`. Переключатели темы (тёмная/светлая) и плотности применяются к доске и всем экранам.
+- Запуск: `cd web && npm ci && npm run kit` → `http://127.0.0.1:5179/kit` (порт `KIT_PORT`). В прод-сборку `web/kit/` не входит.
+- `web/e2e/kit.mjs` + `npm run test:kit` — E2E кита (6 проверок), шаг джобы `web` в CI.
+- `web/src/tma.js`: `window.plannir` публикуется после `await shell.show('backlog')` — внешний `show(...)` больше не перетирается поздним mount списка.
+- `docs/design/DESIGN.md` — контракт дизайна и раздел 8 о живом ките (Figma не обязательна).
+
+### Правки форм Mini App
+- `web/src/styles.css`: подписи над полями (`.field` — колонка, `.field-inline` — чекбокс-строка), единые тёмные/светлые инпуты (`color-scheme`, `min-height: 44px`, `focus-visible`), `.edit-screen.sheet-edit` — `z-index: 40` (док не перекрывает кнопки), поле времени в редактировании не уже 132px, `.connection-form` для CalDAV.
+- `web/src/screens/settings/profile-section.js`: чекбокс уведомлений в строке `.field-inline`.
+- `web/e2e/smoke.mjs`: проверки геометрии полей создания, редактирования (включая «Удалить») и календаря.
+
+### Матрица: названия квадрантов
+- Дефолтные подписи в `web/src/screens/backlog/logic.js`: `срочно + важно`, `не срочно + важно`, `срочно, не важно`, `не срочно, не важно`; тесты `matrix-quadrants.test.js`, `priorities-fix.test.js` обновлены.
+
+### Раскатка
+Образ публикуется по тегу `v0.7.5` в `ghcr.io/sa100h/planir` (`release.yml`); прод обновляется `podman auto-update`.
+Откат — тег `v0.7.4`.
+
+---
+
+# Планир 0.7.4 — фикс ввода категорий (заявка #585703bf) + 0.7.3 follow-up
+
+## v0.7.4 (2026-12-23)
+
+### По заявке #585703bf: Невозможно записать категорию
+- **Фокус клавиатуры (iOS)**: `web/src/screens/settings/index.js` — `priorityFieldChange` больше не вызывает `render()` на каждый символ; изменения состояния + `prioritiesDirty`-флаг, input не перемонтируется, клавиатура не закрывается; фоновое backend-обновление не перезаписывает незавершённый ввод.
+- **Матрица квадрантов**: `resolvePriorities` (localStorage → backend → дефолты) в рендере матрицы и в настройках; слушатель `PRIORITIES_CHANGED_EVENT` вызывает `render()` — квадранты пересчитываются после сохранения категорий.
+- Регрессионные тесты `web/test/priorities-fix.test.js` (6 тестов: фокус при multi-keystroke insert/delete, сохранение незавершённого ввода при перезагрузке, стабильность offset/notify, обновление квадрантов после save и по событию) + QA-документ `docs/qa/settings-category-editing.md` (сценарии A–D, iOS 390x844 @3). 515/515 проходят.
+- **Включён 0.7.3 follow-up (backend-читающий frontend приоритетов)**: `web/src/components/task-edit.js` (`resolveAxisValues`) + backend-wiring в `web/src/screens/backlog/index.js` (`loadPriorities`, `prioritiesForSheet`, `editDraft`) и `web/src/screens/backlog/logic.js` (initialState) — видно, что edit-sheet и backlog читают приоритеты из backend с legacy-фолбэком. Это осознанное решение координатора: не разделённое на отдельный релиз, поэтому указано здесь явно, а не как часть фикса 0.7.4.
+- Известное ограничение: on-device iOS-верификация клавиатуры (сценарии A/C QA-документа) не выполнялась — desktop-тесты проверяют идентичность узлов, не on-screen клавиатуру.
+
+### Раскатка
+Образ публикуется по тегу `v0.7.4` в `ghcr.io/sa100h/planir` (`release.yml`); прод обновляется `podman auto-update`.
+Откат — тег `v0.7.3`.
+
+---
+
 # Планир 0.7.3 — «Свои приоритеты»: пользовательские категории, матрица 4 квадранта, P1 фикс дока
 
 ## v0.7.3 (2026-12-22)

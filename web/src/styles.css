@@ -3,6 +3,7 @@
    dev-режим), работают значения после запятой. */
 
 :root {
+  color-scheme: dark;
   --bg: var(--tg-theme-bg-color, #17212b);
   --bg-secondary: var(--tg-theme-secondary-bg-color, #232e3c);
   --text: var(--tg-theme-text-color, #f5f5f5);
@@ -61,6 +62,7 @@
    если Telegram передал светлую тему, — приоритет body.theme-light:
    выбор человека выше подсказки клиента. */
 body.theme-light {
+  color-scheme: light;
   --bg: #f4f6fa;
   --bg-secondary: #ffffff;
   --text: #1b2a3a;
@@ -661,12 +663,23 @@ body.theme-light .chip-ico-blue {
 
 .field {
   display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+
+.field-inline {
+  flex-direction: row;
+  align-items: center;
   gap: 8px;
 }
 
 .field-label {
-  flex: 0 0 96px;
+  flex: none;
+  font-size: 12px;
+  font-weight: 600;
   color: var(--hint);
+  letter-spacing: 0.02em;
 }
 
 .field-value {
@@ -923,11 +936,42 @@ a {
 
 .field-row > .field {
   flex: 1 1 0;
+  min-width: 0;
 }
 
 .field-error {
   color: var(--danger);
   font-size: 13px;
+}
+
+.field input:not([type='checkbox']),
+.field select,
+.field textarea {
+  width: 100%;
+  min-height: 44px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--bg-secondary);
+  color: var(--text);
+  font: inherit;
+}
+
+.field input[type='checkbox'] {
+  width: 18px;
+  height: 18px;
+  min-height: 0;
+  padding: 0;
+  accent-color: var(--accent);
+  flex: none;
+}
+
+.field input:focus-visible,
+.field select:focus-visible,
+.field textarea:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -1px;
+  border-color: var(--accent);
 }
 
 .input {
@@ -1544,7 +1588,9 @@ body.compact .cancel-btn {
 .edit-screen.sheet-edit {
   position: fixed;
   inset: 0;
-  z-index: 20;
+  /* Выше нижнего дока (20) и шторки меню (30): полноэкранная форма
+     редактирования не должна перекрываться навигацией. */
+  z-index: 40;
   display: flex;
   flex-direction: column;
   width: 100%;
@@ -1615,6 +1661,7 @@ body.compact .cancel-btn {
 
 .edit-screen .sheet-input {
   width: 100%;
+  min-width: 0;
   padding: 10px 12px;
   border: 1px solid var(--border);
   border-radius: 9px;
@@ -1629,15 +1676,25 @@ body.compact .cancel-btn {
   min-height: 64px;
 }
 
-.edit-screen .sheet-input-time {
-  max-width: 110px;
-}
-
+/* Срок: дата и время в одной строке, чекбокс «без времени» — под ними.
+   Ширина time достаточна для формата с AM/PM (иначе браузер обрезает «PM»). */
 .edit-screen .sheet-due-row {
   display: flex;
   gap: 8px;
   align-items: center;
   flex-wrap: wrap;
+}
+
+.edit-screen .sheet-due-row > input[type='date'] {
+  flex: 1 1 150px;
+  order: 1;
+}
+
+.edit-screen .sheet-input-time {
+  flex: 0 0 132px;
+  width: 132px;
+  max-width: none;
+  order: 2;
 }
 
 .edit-screen .sheet-checkbox-row {
@@ -1647,6 +1704,8 @@ body.compact .cancel-btn {
   font-size: 13px;
   color: var(--hint);
   white-space: nowrap;
+  flex: 1 0 100%;
+  order: 3;
 }
 
 .edit-screen .sheet-checkbox {
@@ -2272,6 +2331,12 @@ body.theme-light .drag-overlay {
 .network-guard .state-hint {
   margin: 0;
   max-width: 32ch;
+}
+
+.connection-form {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
 }
 
 /* ── Секции каркаса (0.6.0-5) ──────────────────────────────────────────── */

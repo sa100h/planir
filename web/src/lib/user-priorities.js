@@ -233,4 +233,5 @@ export function resetUserPriorities(storage) {
  */
 export function prioritiesForMatrix(storage = defaultStorage()) {
   return loadUserPriorities(storage);
+
 }
