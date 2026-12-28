@@ -493,16 +493,21 @@ try {
   // ── 0.7.11-т2: матрица — drag в соседний квадрант, PATCH, undo ────────────
   // m1: t-4 (priorities a=false,b=false → квадрант 3) перетаскивается в квадрант 0.
   await step('check 15 (0.7.11-т2): drag задачи в квадрант — подсветка data-drop-target, PATCH, undo-тост', async () => {
+    // Состояние может быть изменено предыдущими проверками (check 6b переносил
+    // t-2 в P1, check 12-13 выполнили t-1) — вернём задачи в предсказуемое
+    // состояние через API, чтобы матрица была стабильной.
+    await page.evaluate(async () => {
+      await fetch('/api/v1/tasks/t-1', { method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ status: 'active' }) });
+      await fetch('/api/v1/tasks/t-2', { method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ priority: 2 }) });
+    });
+    await page.waitForTimeout(400);
     await page.locator('.view-seg .v-btn[data-view="matrix"]').click();
     await page.waitForSelector('.matrix', { timeout: 8000 });
-    // t-4 (priorities a=false,b=false → квадрант 3) должна быть в квадранте 3.
-    const item = page.locator('.q-item[data-task-id="t-4"]');
-    await item.waitFor({ timeout: 8000 });
-    const inQ3 = await page.evaluate(() => {
+    // Перерисовка после PATCH (mock delay 300ms): t-4 должна оказаться в квадранте 3.
+    await page.waitForFunction(() => {
       const el = document.querySelector('.q-item[data-task-id="t-4"]');
-      return el?.closest('.quad')?.getAttribute('data-quad') ?? null;
-    });
-    if (inQ3 !== '3') throw new Error(`t-4 не в квадранте 3, а в ${inQ3}`);
+      return el?.closest('.quad')?.getAttribute('data-quad') === '3';
+    }, { timeout: 5000 });
     // Long-press через Playwright dispatchEvent (как в check 6b — работает).
     const card = page.locator('.q-item[data-task-id="t-4"]');
     const cardBox = await card.boundingBox();
@@ -512,27 +517,27 @@ try {
     await card.dispatchEvent('pointerdown', { pointerId: 210, pointerType: 'touch', isPrimary: true, clientX: startX, clientY: startY });
     await page.waitForTimeout(450);
     await page.waitForSelector('.drag-overlay', { timeout: 4000 });
-    // Двигаем ghost к зоне P0 (Срочно + Важно).
+    // Ждём подсветку квадранта 0: pointermove на документ (capture) срабатывает
+    // через zoneAtPoint — проверяем data-drop-target.
     const zoneBox = await page.locator('.drag-zone[data-priority="0"]').boundingBox();
     if (!zoneBox) throw new Error('зона P0 не найдена');
     const targetX = zoneBox.x + zoneBox.width / 2;
     const targetY = zoneBox.y + zoneBox.height / 2;
     await card.dispatchEvent('pointermove', { pointerId: 210, isPrimary: true, clientX: targetX, clientY: targetY });
-    await page.waitForTimeout(200);
-    // Подсветка цели: data-drop-target="true" на .quad[data-quad="0"].
-    const dropTarget = await page.evaluate(() => {
+    await page.waitForFunction(() => {
       const q = document.querySelector('.quad[data-quad="0"]');
-      return q?.getAttribute('data-drop-target') ?? null;
-    });
-    if (dropTarget !== 'true') throw new Error(`нет подсветки квадранта 0: data-drop-target=${dropTarget}`);
+      return q?.getAttribute('data-drop-target') === 'true';
+    }, { timeout: 4000 });
     await card.dispatchEvent('pointerup', { pointerId: 210, isPrimary: true, clientX: targetX, clientY: targetY });
-    // Ждём PATCH и undo-тоста. Матрица перерисовывается после PATCH (mock delay 300ms).
+    // Ждём undo-тост (появляется после PATCH + ответа сервера).
     await page.waitForSelector('.undo-toast', { timeout: 5000 });
     const toastText = await page.locator('.undo-toast-text').innerText();
     if (toastText !== 'Приоритет изменён') {
       throw new Error(`текст тоста «${toastText}», ожидался «Приоритет изменён»`);
     }
-    // PATCH с priority=0 для t-4 отправлен.
+    // PATCH с priority=0 для t-4 отправлен — мок записал в PATCHED_TASKS (Node-контекст).
+    // Даём mock-серверу время записать запись (обработчик асинхронный).
+    await page.waitForTimeout(400);
     if (!PATCHED_TASKS.some((p) => p.id === 't-4' && p.priority === 0)) {
       throw new Error(`нет PATCH /tasks/t-4 {priority:0}: ${JSON.stringify(PATCHED_TASKS)}`);
     }
@@ -552,7 +557,8 @@ try {
       const el = document.querySelector('.q-item[data-task-id="t-4"]');
       return el?.closest('.quad')?.getAttribute('data-quad') === '3';
     }, { timeout: 5000 });
-    // PATCH с priority=3 (возврат) отправлен.
+    // PATCH с priority=3 (возврат) отправлен — даём mock-серверу время записать запись.
+    await page.waitForTimeout(400);
     if (!PATCHED_TASKS.some((p) => p.id === 't-4' && p.priority === 3)) {
       throw new Error(`нет PATCH /tasks/t-4 {priority:3} после undo: ${JSON.stringify(PATCHED_TASKS)}`);
     }
