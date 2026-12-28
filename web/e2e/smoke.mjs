@@ -552,9 +552,14 @@ try {
     // Ждём появления кнопки undo в тосте (может появиться с задержкой после check 15).
     await page.waitForSelector('.undo-toast-btn', { timeout: 5000 });
     // Убедимся, что тост виден и кнопка кликабельна.
+    // undo-toast использует position:fixed, у которого offsetParent === null
+    // (это не баг, а свойство CSS). Проверяем видимость через display и rect.
     const toastVisible = await page.evaluate(() => {
       const toast = document.querySelector('.undo-toast');
-      return toast !== null && toast.offsetParent !== null;
+      if (!toast) return false;
+      const style = getComputedStyle(toast);
+      const rect = toast.getBoundingClientRect();
+      return style.display !== 'none' && style.visibility !== 'hidden' && rect.width > 0 && rect.height > 0;
     });
     if (!toastVisible) {
       throw new Error('undo-toast не виден в DOM');

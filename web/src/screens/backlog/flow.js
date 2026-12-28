@@ -406,8 +406,13 @@ export async function setTaskPriority(ctx, task, priority) {
   state.busy = true;
   const rollback = optimisticUpdate(state, task.id, { priority: value });
   render();
+  // Актуальный объект задачи после PATCH: undo-тост передаёт его в
+  // undoTaskPriority, где guard «value === task.priority» сравнивает с
+  // текущим приоритетом. Если вернуть исходный (устаревший) снимок задачи,
+  // undo к прежнему приоритету сочтётся no-op'ом и PATCH не уйдёт.
+  let saved = null;
   try {
-    const saved = await client.patch(`/tasks/${task.id}`, { priority: value });
+    saved = await client.patch(`/tasks/${task.id}`, { priority: value });
     const index = state.tasks.findIndex((item) => item.id === task.id);
     if (index >= 0) {
       state.tasks[index] = saved;
@@ -428,7 +433,7 @@ export async function setTaskPriority(ctx, task, priority) {
     state.busy = false;
     render();
   }
-  return { task, prevPriority };
+  return { task: saved ?? task, prevPriority };
 }
 
 /**
