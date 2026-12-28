@@ -1,9 +1,16 @@
 // Живой UI-кит «Планир»: рендерит токены, компоненты из web/src и 6 живых экранов.
+// 0.7.11: добавлены карточки превью undo-тоста, матрицы и календаря (8 карточек компонентов).
 import { el } from '/src/components/dom.js';
 import { createDock } from '/src/components/nav.js';
 import { createTagsDropdown } from '/src/components/tags-dropdown.js';
 import { createFilterChips } from '/src/components/filters.js';
 import { createQuickAddSheet } from '/src/components/quick-add.js';
+import { showUndoToast } from '/src/components/undo-toast.js';
+import { createMonthPickerSheet } from '/src/components/month-picker-sheet.js';
+import { createTaskMenuSheet } from '/src/components/task-menu-sheet.js';
+import { calendarView } from '/src/screens/backlog/calendar-view.js';
+import { matrixView } from '/src/screens/backlog/matrix-view.js';
+import { defaultFilters } from '/src/components/filters.js';
 
 const COLOR_TOKENS = [
   ['--bg', 'bg'],
@@ -285,7 +292,228 @@ function renderComponents() {
     ],
   });
 
-  root.replaceChildren(buttonsCard, fieldsCard, cardsCard, navCard, quickCard);
+  const swipeCard = buildUndoToastCard();
+  const matrixCard = buildMatrixCard();
+  const calendarCard = buildCalendarCard();
+
+  root.replaceChildren(buttonsCard, fieldsCard, cardsCard, navCard, quickCard, swipeCard, matrixCard, calendarCard);
+}
+
+/* ---------------------------------------------------------------------------
+ * 0.7.11: превью свайпов, матрицы и календаря.
+ * ------------------------------------------------------------------------- */
+
+/** Мок-задачи для превью 0.7.11 (детерминированные, относительно «сегодня»). */
+function kitMockTasks() {
+  const now = new Date();
+  const iso = (days, hour = 12) => {
+    const d = new Date(now.getFullYear(), now.getMonth(), now.getDate() + days, hour, 0, 0);
+    const pad = (n) => String(n).padStart(2, '0');
+    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(hour)}:00:00`;
+  };
+  return [
+    { id: 'kit-1', title: 'Свайп вправо: выполнено', status: 'active', priority: 0, dueAt: iso(0, 18), dueHasTime: true, tags: ['kit'] },
+    { id: 'kit-2', title: 'Свайп влево: меню действий', status: 'active', priority: 1, dueAt: iso(0), dueHasTime: false, tags: ['kit'] },
+    { id: 'kit-3', title: 'Перетащить в квадрант', status: 'active', priority: 0, dueAt: iso(1), dueHasTime: false, tags: ['kit', 'матрица'] },
+  ];
+}
+
+const KIT_PRIORITIES = [
+  { position: 0, name: 'срочно', negativeName: 'не срочно', isActive: true },
+  { position: 1, name: 'важно', negativeName: 'не важно', isActive: true },
+];
+
+/**
+ * Превью undo-тоста (живой `undo-toast.js`): «Задача выполнена» + «Вернуть».
+ * Тост рендерится статически внутри карточки (ms=0 — без автоскрытия),
+ * чтобы доска не мигала тостом каждые 5 секунд.
+ */
+function buildUndoToastCard() {
+  const host = el('div', { className: 'kit-toast-preview', attrs: { 'data-kit-undo-host': 'true' } });
+  // showUndoToast append'ит в document.body; для превью нужен статичный узел —
+  // строим тот же DOM вручную из реальных классов компонента.
+  const toast = el('div', {
+    className: 'undo-toast',
+    attrs: { role: 'status', 'aria-live': 'polite', 'data-kit-undo-static': 'true' },
+    children: [
+      el('span', { className: 'undo-toast-text', text: 'Задача выполнена' }),
+      el('button', {
+        className: 'undo-toast-btn',
+        text: 'Вернуть',
+        attrs: { type: 'button', 'aria-label': 'Вернуть' },
+        on: {
+          click: () => {
+            // Демонстрация: показываем тост ещё раз (живой показ через showUndoToast).
+            showUndoToast({ text: 'Задача выполнена (демо)', onUndo: () => {}, ms: 1500 });
+          },
+        },
+      }),
+      el('button', {
+        className: 'undo-toast-close',
+        text: '×',
+        attrs: { type: 'button', 'aria-label': 'Закрыть' },
+        on: { click: () => toast.remove() },
+      }),
+    ],
+  });
+  host.append(toast);
+  // И сразу показываем живой тост на 1.5 с — чтобы было видно реальное поведение.
+  showUndoToast({ text: 'Задача выполнена', onUndo: () => {}, ms: 1500 });
+
+  return el('div', {
+    className: 'kit-card',
+    attrs: { 'data-kit-card': 'undo-toast' },
+    children: [
+      el('h3', { text: '0.7.11: undo-тост (свайп вправо / кнопка)' }),
+      el('div', {
+        className: 'kit-col',
+        children: [
+          host,
+          el('div', {
+            className: 'kit-tag',
+            text: 'Право ≥ ⅓ ширины — выполнено + тост «Вернуть» (5 с, один активный); влево — меню «Перенести на завтра» / «Выполнено»; < порога — отмена.',
+          }),
+        ],
+      }),
+    ],
+  });
+}
+
+/** Превью меню действий задачи (свайп влево): «Перенести на завтра» / «Выполнено». */
+function buildTaskMenuCard() {
+  const menu = createTaskMenuSheet({
+    task: kitMockTasks()[1],
+    onEdit: () => {},
+    onPriority: () => {},
+    onTomorrow: () => {},
+    onDone: () => {},
+    onDelete: () => {},
+    onClose: () => {},
+    priorities: KIT_PRIORITIES,
+  });
+  menu.root.classList.add('kit-quick-mask');
+
+  return el('div', {
+    className: 'kit-card',
+    attrs: { 'data-kit-card': 'task-menu' },
+    children: [
+      el('h3', { text: '0.7.11: меню действий (свайп влево / «⇄»)' }),
+      el('div', {
+        className: 'kit-col',
+        children: [
+          el('div', { className: 'kit-sheet-preview kit-col', children: [menu.root] }),
+          el('div', {
+            className: 'kit-tag',
+            text: 'В свайпе влево и в кнопке «⇄» на карточке матрицы — одинаковое меню: квадранты, «Перенести на завтра», «Выполнено».',
+          }),
+        ],
+      }),
+    ],
+  });
+}
+
+/** Превью матрицы: квадрант-цель с подсветкой (data-drop-target) + карточка в drag-состоянии. */
+function buildMatrixCard() {
+  const tasks = kitMockTasks();
+  const state = { tasks, filters: defaultFilters() };
+  // matrixView возвращает HTMLElement (см. JSDoc @returns {HTMLElement}).
+  const matrixEl = matrixView(state, {
+    onOpen: () => {},
+    onDragAction: () => {},
+    onMoveTo: () => {},
+    priorities: KIT_PRIORITIES,
+  });
+
+  // Подсветка квадранта-цели: атрибут, который ставит drag-overlay.js при drag.
+  const targetQuad = matrixEl.querySelector('.quad[data-quad="0"]');
+  targetQuad?.setAttribute('data-drop-target', 'true');
+  // Карточка в drag-состоянии: класс, который даёт attachTaskDrag.
+  const dragItem = matrixEl.querySelector('.quad[data-quad="0"] .q-item');
+  dragItem?.classList.add('q-item-dragging');
+
+  const preview = el('div', {
+    className: 'kit-matrix-preview',
+    children: [matrixEl],
+  });
+
+  return el('div', {
+    className: 'kit-card',
+    attrs: { 'data-kit-card': 'matrix' },
+    children: [
+      el('h3', { text: '0.7.11: матрица — подсветка цели и undo' }),
+      el('div', {
+        className: 'kit-col',
+        children: [
+          preview,
+          el('div', {
+            className: 'kit-tag',
+            text: 'Долгое нажатие → перетаскивание: квадрант-цель получает data-drop-target (контур accent); после переноса — undo-тост «Приоритет изменён». Перестановка внутри квадранта не реализована: API порядок не хранит (известное ограничение).',
+          }),
+        ],
+      }),
+    ],
+  });
+}
+
+/** Превью календаря: «Месяц/Неделя», шторка месяца/года, «Сегодня». */
+function buildCalendarCard() {
+  const now = new Date();
+  const tasks = kitMockTasks();
+  const pad = (n) => String(n).padStart(2, '0');
+  const todayIso = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
+
+  const calState = {
+    tasks,
+    filters: defaultFilters(),
+    calYear: now.getFullYear(),
+    calMonth: now.getMonth(),
+    calDay: todayIso,
+    calendarView: 'month',
+  };
+
+  const calEl = calendarView(calState, {
+    onOpen: () => {},
+    onSelectDay: () => {},
+    onMonthChange: () => {},
+    onCalendarView: () => {},
+    onMonthPicker: () => {},
+    now,
+    priorities: KIT_PRIORITIES,
+  });
+  calEl.classList.add('kit-calendar-preview');
+
+  // Шторка месяца/года — реальный компонент, внутри .kit-sheet-preview.
+  const picker = createMonthPickerSheet({
+    year: now.getFullYear(),
+    month: now.getMonth(),
+    onConfirm: () => {},
+    onClose: () => {},
+  });
+
+  const pickerHost = el('div', {
+    className: 'kit-sheet-preview kit-col',
+    attrs: { 'data-kit-month-picker': 'true' },
+    children: [picker.root],
+  });
+
+  return el('div', {
+    className: 'kit-card',
+    attrs: { 'data-kit-card': 'calendar' },
+    children: [
+      el('h3', { text: '0.7.11: календарь — «Месяц/Неделя» + шторка месяца/года' }),
+      el('div', {
+        className: 'kit-col',
+        children: [
+          calEl,
+          pickerHost,
+          el('div', {
+            className: 'kit-tag',
+            text: 'Заголовок месяца — кнопка: открывает шторку (сегменты «Месяц/Год», сетки, «Сегодня»). Недельный вид — локальные дни без UTC-сдвига. prefers-reduced-motion — мгновенно.',
+          }),
+        ],
+      }),
+    ],
+  });
 }
 
 function screenUrl(id) {

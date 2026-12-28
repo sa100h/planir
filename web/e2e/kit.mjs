@@ -62,11 +62,11 @@ try {
     if (count !== 6) throw new Error(`ожидали 6 экранов, получили ${count}`);
   });
 
-  await step('токены и компоненты: 13 свотчей, док с меню и шторка «Меню»', async () => {
+  await step('токены и компоненты: 13 свотчей, док с меню, шторка «Меню» и превью 0.7.11', async () => {
     const swatches = await page.locator('#kit-tokens .kit-token').count();
     if (swatches !== 13) throw new Error(`ожидали 13 токенов, получили ${swatches}`);
     const cards = await page.locator('#kit-components .kit-card').count();
-    if (cards !== 5) throw new Error(`ожидали 5 карточек компонентов, получили ${cards}`);
+    if (cards !== 8) throw new Error(`ожидали 8 карточек компонентов, получили ${cards}`);
     const menuBtn = await page.locator('#kit-components .kit-dock-preview .sq-menu').count();
     if (menuBtn !== 1) throw new Error('в превью дока нет кнопки меню ☰');
     const sheet = await page.locator('#kit-components .kit-sheet-preview .sheet-title').first().innerText();
@@ -75,6 +75,17 @@ try {
     if (chips < 3) throw new Error(`в превью фильтров нет чипсов: ${chips}`);
     const quick = await page.locator('#kit-components .quick-add-sheet .quick-title').count();
     if (quick !== 1) throw new Error('в превью быстрого создания нет поля');
+    // 0.7.11: undo-тост, матрица с подсветкой, календарь со шторкой месяца/года.
+    const undoToast = await page.locator('#kit-components [data-kit-card="undo-toast"] .undo-toast').count();
+    if (undoToast !== 1) throw new Error(`в превью нет undo-тоста: ${undoToast}`);
+    const undoBtn = await page.locator('#kit-components [data-kit-card="undo-toast"] .undo-toast-btn').first().innerText();
+    if (undoBtn.trim() !== 'Вернуть') throw new Error(`кнопка undo-тоста: ожидали «Вернуть», получили «${undoBtn}»`);
+    const dropTarget = await page.locator('#kit-components [data-kit-card="matrix"] .quad[data-drop-target]').count();
+    if (dropTarget !== 1) throw new Error(`в превью матрицы нет квадранта с data-drop-target: ${dropTarget}`);
+    const monthPicker = await page.locator('#kit-components [data-kit-card="calendar"] [data-kit-month-picker] .month-picker-seg').count();
+    if (monthPicker !== 1) throw new Error(`в превью календаря нет шторки месяца/года: ${monthPicker}`);
+    const calToggle = await page.locator('#kit-components [data-kit-card="calendar"] .cal-seg-btn').count();
+    if (calToggle !== 2) throw new Error(`в превью календаря нет переключателя «Месяц/Неделя»: ${calToggle}`);
   });
 
   await step('все 6 экранов монтируются внутри iframe без горизонтальной прокрутки', async () => {
