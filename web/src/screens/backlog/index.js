@@ -22,6 +22,7 @@ import { createTaskEditSheet, draftFromTask } from '../../components/task-edit.j
 import { createTaskMenuSheet } from '../../components/task-menu-sheet.js';
 import { showUndoToast, flushPendingUndo } from '../../components/undo-toast.js';
 import { createMonthPickerSheet } from '../../components/month-picker-sheet.js';
+import { createPullToRefresh } from '../../components/pull-to-refresh.js';
 import { matrixView } from './matrix-view.js';
 import { prioritiesForMatrix, PRIORITIES_CHANGED_EVENT } from '../../lib/user-priorities.js';
 import { ganttView } from './gantt-view.js';
@@ -456,6 +457,7 @@ export function createBacklogScreen({ client, container, view = 'list', now = ()
   };
 
   let listEl = null;
+  let ptr = null; // pull-to-refresh component
 
   /** Смена представления; неподдерживаемые id — список. */
   function setView(id) {
@@ -560,6 +562,23 @@ export function createBacklogScreen({ client, container, view = 'list', now = ()
     async mount() {
       render();
       await loadPage(ctx, { reset: true });
+      // Инициализировать pull-to-refresh после первого рендера.
+      if (!ptr && typeof container !== 'undefined') {
+        ptr = createPullToRefresh({
+          container,
+          onRefresh: async () => {
+            await loadPage(ctx, { reset: true });
+          },
+          onSuccess: () => {
+            // Успех — индикатор уже скрыт компонентом.
+          },
+          onError: (error) => {
+            // Ошибка — показать уведомление (если нужно).
+            console.error('Pull-to-refresh failed:', error);
+          },
+          isEmpty: () => state.tasks.length === 0,
+        });
+      }
     },
     /** Перезагрузить список с теми же фильтрами. */
     async reload() {
