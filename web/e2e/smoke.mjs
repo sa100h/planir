@@ -830,6 +830,108 @@ try {
     if (tooSmall.length) throw new Error(`поля create с font-size < 16px (автозум iOS): ${JSON.stringify(tooSmall)}`);
   });
 
+  // Доводка 0.7.12 (ревью 0.7.10, пп.1 и 5): возврат фокуса после закрытия
+  // листа и недоступность «Подробнее…» во время отправки.
+  await step('check 4e: закрытие листа по × / Escape возвращает фокус на «+» (доводка 0.7.12)', async () => {
+    // Закрываем форму создания и возвращаемся к списку.
+    await page.evaluate(() => window.plannir.show('backlog'));
+    await page.waitForSelector('.task-sections', { timeout: 8000 });
+    // Открываем лист и закрываем по × — фокус должен вернуться на «+».
+    await page.locator('[data-role="add"]').dispatchEvent('pointerdown', { pointerId: 91, clientX: 40, clientY: 40 });
+    await page.waitForTimeout(120);
+    await page.locator('[data-role="add"]').dispatchEvent('pointerup', { pointerId: 91, clientX: 40, clientY: 40 });
+    await page.waitForSelector('.quick-add-sheet .quick-title', { timeout: 8000 });
+    await page.locator('.quick-add-sheet [data-role="quick-close"]').click();
+    await page.waitForFunction(() => !document.querySelector('.quick-add-sheet'), { timeout: 8000 });
+    const focusAfterClose = await page.evaluate(() => {
+      const active = document.activeElement;
+      return {
+        role: active?.getAttribute?.('data-role') ?? null,
+        tag: active?.tagName ?? null,
+      };
+    });
+    if (focusAfterClose.role !== 'add') {
+      throw new Error(`после × фокус не на «+»: ${JSON.stringify(focusAfterClose)}`);
+    }
+    // Escape: открываем и закрываем Escape — фокус снова на «+».
+    await page.locator('[data-role="add"]').dispatchEvent('pointerdown', { pointerId: 92, clientX: 40, clientY: 40 });
+    await page.waitForTimeout(120);
+    await page.locator('[data-role="add"]').dispatchEvent('pointerup', { pointerId: 92, clientX: 40, clientY: 40 });
+    await page.waitForSelector('.quick-add-sheet .quick-title', { timeout: 8000 });
+    await page.locator('.quick-add-sheet .quick-title').press('Escape');
+    await page.waitForFunction(() => !document.querySelector('.quick-add-sheet'), { timeout: 8000 });
+    const focusAfterEsc = await page.evaluate(() => document.activeElement?.getAttribute?.('data-role') ?? null);
+    if (focusAfterEsc !== 'add') throw new Error(`после Escape фокус не на «+»: ${focusAfterEsc}`);
+    // Тап по маске: фокус тоже возвращается на «+».
+    await page.locator('[data-role="add"]').dispatchEvent('pointerdown', { pointerId: 93, clientX: 40, clientY: 40 });
+    await page.waitForTimeout(120);
+    await page.locator('[data-role="add"]').dispatchEvent('pointerup', { pointerId: 93, clientX: 40, clientY: 40 });
+    await page.waitForSelector('.quick-add-sheet .quick-title', { timeout: 8000 });
+    await page.locator('.sheet-mask').click({ position: { x: 10, y: 10 } });
+    await page.waitForFunction(() => !document.querySelector('.quick-add-sheet'), { timeout: 8000 });
+    const focusAfterMask = await page.evaluate(() => document.activeElement?.getAttribute?.('data-role') ?? null);
+    if (focusAfterMask !== 'add') throw new Error(`после тапа по маске фокус не на «+»: ${focusAfterMask}`);
+  });
+
+  await step('check 4f: «Подробнее…» недоступен во время отправки (доводка 0.7.12)', async () => {
+    // Перехватываем POST /tasks и держим ответ 600 мс, чтобы поймать busy-состояние.
+    await page.route('**/api/v1/tasks', async (route) => {
+      const request = route.request();
+      if (request.method() !== 'POST') return route.fallback();
+      await new Promise((resolve) => setTimeout(resolve, 600));
+      return route.fallback();
+    });
+    // Открываем лист, заполняем заголовок и жмём «Создать».
+    await page.locator('[data-role="add"]').dispatchEvent('pointerdown', { pointerId: 94, clientX: 40, clientY: 40 });
+    await page.waitForTimeout(120);
+    await page.locator('[data-role="add"]').dispatchEvent('pointerup', { pointerId: 94, clientX: 40, clientY: 40 });
+    await page.waitForSelector('.quick-add-sheet .quick-title', { timeout: 8000 });
+    await page.locator('.quick-add-sheet .quick-title').fill('Busy-проверка');
+    await page.locator('.quick-add-sheet [data-role="quick-submit"]').click();
+    // Пока POST не ответил — обе кнопки disabled.
+    const busyState = await page.evaluate(() => ({
+      submitDisabled: document.querySelector('.quick-add-sheet [data-role="quick-submit"]')?.disabled ?? null,
+      moreDisabled: document.querySelector('.quick-add-sheet [data-role="quick-more"]')?.disabled ?? null,
+      submitText: document.querySelector('.quick-add-sheet [data-role="quick-submit"]')?.textContent ?? '',
+    }));
+    if (busyState.submitDisabled !== true) throw new Error(`«Создать» не disabled во время busy: ${JSON.stringify(busyState)}`);
+    if (busyState.moreDisabled !== true) throw new Error(`«Подробнее…» не disabled во время busy: ${JSON.stringify(busyState)}`);
+    if (!busyState.submitText.includes('Создаю')) throw new Error(`текст «Создать» не сменился: ${busyState.submitText}`);
+    // Двойной тап по «Подробнее…» во время busy не уводит в форму.
+    await page.locator('.quick-add-sheet [data-role="quick-more"]').dispatchEvent('click', { force: true }).catch(() => {});
+    await page.waitForTimeout(80);
+    if (await page.locator('form.screen').count() > 0) {
+      throw new Error('двойной тап по «Подробнее…» во время busy открыл форму');
+    }
+    // Ждём завершения POST: лист закрыт, задача создана.
+    await page.waitForFunction(() => !document.querySelector('.quick-add-sheet'), { timeout: 8000 });
+    await page.locator('.view-seg .v-btn[data-view="list"]').click();
+    await page.waitForFunction(
+      (t) => [...document.querySelectorAll('.task-item')].some((n) => n.innerText.includes(t)),
+      'Busy-проверка',
+      { timeout: 8000 },
+    );
+    await page.unroute('**/api/v1/tasks');
+  });
+
+  await step('check 4g: после создания кнопки листа снова активны (доводка 0.7.12)', async () => {
+    await page.locator('[data-role="add"]').dispatchEvent('pointerdown', { pointerId: 95, clientX: 40, clientY: 40 });
+    await page.waitForTimeout(120);
+    await page.locator('[data-role="add"]').dispatchEvent('pointerup', { pointerId: 95, clientX: 40, clientY: 40 });
+    await page.waitForSelector('.quick-add-sheet .quick-title', { timeout: 8000 });
+    const state = await page.evaluate(() => ({
+      submitDisabled: document.querySelector('.quick-add-sheet [data-role="quick-submit"]')?.disabled ?? null,
+      moreDisabled: document.querySelector('.quick-add-sheet [data-role="quick-more"]')?.disabled ?? null,
+      submitText: document.querySelector('.quick-add-sheet [data-role="quick-submit"]')?.textContent ?? '',
+    }));
+    if (state.submitDisabled !== false || state.moreDisabled !== false) {
+      throw new Error(`кнопки не в рабочем состоянии: ${JSON.stringify(state)}`);
+    }
+    if (state.submitText !== 'Создать') throw new Error(`текст кнопки не восстановлен: ${state.submitText}`);
+    await page.locator('.quick-add-sheet [data-role="quick-close"]').click();
+    await page.waitForFunction(() => !document.querySelector('.quick-add-sheet'), { timeout: 8000 });
+  });
+
   await step('check 4d: секции списка по датам и фильтры-чипсы (0.7.10)', async () => {
     await page.evaluate(() => window.plannir.show('backlog'));
     await page.locator('.view-seg .v-btn[data-view="list"]').click();

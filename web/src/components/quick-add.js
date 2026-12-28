@@ -62,12 +62,19 @@ export function quickAddPayload(draft, now = new Date()) {
  *   перейти в полную форму с перенесёнными заголовком и датой.
  * @param {() => void} [options.onClose] закрыть без создания.
  * @param {() => Date} [options.now] источник времени (испытания).
- * @returns {{root: HTMLElement, close: () => void}}
+ * @param {HTMLElement|null} [options.returnFocus] элемент, на который вернуть
+ *   фокус при закрытии (кнопка «+»); если не задан — `document.activeElement`
+ *   на момент создания листа (ревью 0.7.10, п.1: фокус не уходил в `body`).
+ * @returns {{root: HTMLElement, close: () => void, focus: () => void}}
  */
-export function createQuickAddSheet({ onCreate, onMore, onClose, now = () => new Date() } = {}) {
+export function createQuickAddSheet({ onCreate, onMore, onClose, now = () => new Date(), returnFocus = null } = {}) {
   const draft = { title: '', due: 'none' };
   let busy = false;
   let closed = false;
+  // Элемент, с которого открыли лист: возвращаем на него фокус при закрытии
+  // любым способом (×, маска, Escape, успешное создание — ревью 0.7.10, п.1).
+  const opener =
+    returnFocus ?? (typeof document !== 'undefined' ? document.activeElement ?? null : null);
 
   const input = el('input', {
     className: 'quick-title',
@@ -81,6 +88,7 @@ export function createQuickAddSheet({ onCreate, onMore, onClose, now = () => new
   });
 
   const errorEl = el('p', { className: 'quick-error', attrs: { role: 'alert' } });
+  errorEl.style ??= {};
   errorEl.style.display = 'none';
 
   const submitBtn = el('button', {
@@ -139,7 +147,7 @@ export function createQuickAddSheet({ onCreate, onMore, onClose, now = () => new
   }
 
   async function submit() {
-    if (busy) return;
+    if (busy || closed) return;
     showError(null);
     draft.title = input.value ?? '';
     const checked = quickAddPayload(draft, now());
@@ -148,14 +156,19 @@ export function createQuickAddSheet({ onCreate, onMore, onClose, now = () => new
       return;
     }
     busy = true;
+    // Пока идёт POST, обе кнопки недоступны: повторный тап/Enter не создаёт
+    // дубль и не уводит в форму (ревью 0.7.10, п.5).
     submitBtn.disabled = true;
+    moreBtn.disabled = true;
     submitBtn.textContent = 'Создаю…';
     try {
       await onCreate?.(checked.payload);
       close();
     } catch (error) {
+      // Ошибка: кнопки возвращаются в рабочее состояние, ввод не теряется.
       busy = false;
       submitBtn.disabled = false;
+      moreBtn.disabled = false;
       submitBtn.textContent = 'Создать';
       showError(error?.message ? String(error.message) : 'Не удалось создать задачу.');
     }
@@ -173,6 +186,10 @@ export function createQuickAddSheet({ onCreate, onMore, onClose, now = () => new
 
   submitBtn.addEventListener('click', submit);
   moreBtn.addEventListener('click', () => {
+    // Во время отправки «Подробнее…» недоступен (disabled), но слушатель
+    // мог остаться от прежнего рендера — двойной тап не должен уводить в
+    // форму при незавершённом POST (ревью 0.7.10, п.5).
+    if (busy || closed) return;
     draft.title = input.value ?? '';
     const date = dateForChip(draft.due, now());
     onMore?.({ title: draft.title.trim(), dueDate: date });
@@ -206,6 +223,17 @@ export function createQuickAddSheet({ onCreate, onMore, onClose, now = () => new
     if (closed) return;
     closed = true;
     mask.remove?.();
+    // Фокус — на элемент, с которого открыли лист («+» в доке), а не в `body`
+    // (ревью 0.7.10, п.1). Если opener больше не в документе (перерисовка),
+    // тихо пропускаем. `contains` проверяется только у реального DOM;
+    // stub-узлы испытаний focus не имеют, и до этого строки не доходят.
+    try {
+      if (opener?.focus && typeof document?.contains === 'function' && document.contains(opener)) {
+        opener.focus();
+      }
+    } catch {
+      // Открытый документ уже мог смениться — не роняем закрытие.
+    }
   }
 
   mask = el('div', {

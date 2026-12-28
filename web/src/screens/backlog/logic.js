@@ -141,14 +141,19 @@ export function localDayStart(date) {
  * Разложить задачи по секциям дат: Просрочено → Сегодня → Завтра →
  * На этой неделе (послезавтра..+7 дней) → Позже → Без даты.
  *
- * Границы — по локальному календарному дню. Пустые секции не возвращаются;
- * внутри секции — по возрастанию срока, задачи без срока — в исходном порядке.
+ * Границы — по локальному календарному дню. Пустые секции не возвращаются.
+ * Порядок внутри секции — по выбранной сортировке (ревью 0.7.10, п.3):
+ *   'due' (дефолт) — по возрастанию срока, как раньше;
+ *   'priority' — по приоритету 0→3, затем по сроку; без приоритета — в конце;
+ *   'created' — новые сверху; без `createdAt` — в конце.
+ * Задачи без срока (секция «Без даты») — в исходном порядке.
  *
  * @param {Array} tasks
  * @param {Date} [now]
+ * @param {'due'|'priority'|'created'} [sort='due'] сортировка внутри секций.
  * @returns {Array<{id: string, title: string, tasks: Array}>}
  */
-export function groupTasksByDate(tasks = [], now = new Date()) {
+export function groupTasksByDate(tasks = [], now = new Date(), sort = 'due') {
   const today = localDayStart(now);
   const dayMs = 86_400_000;
   const buckets = { overdue: [], today: [], tomorrow: [], week: [], later: [], nodate: [] };
@@ -166,9 +171,31 @@ export function groupTasksByDate(tasks = [], now = new Date()) {
     else if (diffDays <= 7) buckets.week.push(task);
     else buckets.later.push(task);
   }
-  const byDue = (a, b) => new Date(a.dueAt).getTime() - new Date(b.dueAt).getTime();
+  const time = (raw) => {
+    const d = raw ? new Date(raw) : null;
+    return d && !Number.isNaN(d.getTime()) ? d.getTime() : Number.POSITIVE_INFINITY;
+  };
+  const byDue = (a, b) => time(a.dueAt) - time(b.dueAt);
+  const priorityRank = (t) => {
+    const n = Number(t?.priority);
+    return Number.isInteger(n) && n >= 0 && n <= 3 ? n : 99;
+  };
+  const comparators = {
+    due: byDue,
+    priority: (a, b) => priorityRank(a) - priorityRank(b) || byDue(a, b),
+    // Новые сверху; без createdAt — в конец (как Infinity-время в filterTasks).
+    created: (a, b) => {
+      const at = time(a?.createdAt);
+      const bt = time(b?.createdAt);
+      if (at === bt) return 0;
+      if (at === Number.POSITIVE_INFINITY) return 1;
+      if (bt === Number.POSITIVE_INFINITY) return -1;
+      return bt - at;
+    },
+  };
+  const compare = comparators[sort] ?? byDue;
   for (const key of ['overdue', 'today', 'tomorrow', 'week', 'later']) {
-    buckets[key].sort(byDue);
+    buckets[key].sort(compare);
   }
   return DATE_SECTIONS.map((section) => ({ ...section, tasks: buckets[section.id] })).filter(
     (section) => section.tasks.length > 0,
