@@ -88,6 +88,7 @@ export function createQuickAddSheet({ onCreate, onMore, onClose, now = () => new
   });
 
   const errorEl = el('p', { className: 'quick-error', attrs: { role: 'alert' } });
+  errorEl.style ??= {};
   errorEl.style.display = 'none';
 
   const submitBtn = el('button', {
@@ -224,9 +225,14 @@ export function createQuickAddSheet({ onCreate, onMore, onClose, now = () => new
     mask.remove?.();
     // Фокус — на элемент, с которого открыли лист («+» в доке), а не в `body`
     // (ревью 0.7.10, п.1). Если opener больше не в документе (перерисовка),
-    // тихо пропускаем. Stub-DOM в испытаниях focus не предоставляет.
-    if (opener?.focus && document?.contains?.(opener)) {
-      opener.focus();
+    // тихо пропускаем. `contains` проверяется только у реального DOM;
+    // stub-узлы испытаний focus не имеют, и до этого строки не доходят.
+    try {
+      if (opener?.focus && typeof document?.contains === 'function' && document.contains(opener)) {
+        opener.focus();
+      }
+    } catch {
+      // Открытый документ уже мог смениться — не роняем закрытие.
     }
   }
 

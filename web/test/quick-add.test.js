@@ -249,6 +249,7 @@ function findByClass(node, className) {
 /** Собрать лист и смонтировать маску в document.body. */
 function mountSheet(options) {
   const sheet = createQuickAddSheet(options);
+  // root — маска; sheet — внутри неё.
   stubDocument.body.append(sheet.root);
   return sheet;
 }
@@ -257,6 +258,7 @@ function mountSheet(options) {
 
 test('лист: закрытие по × возвращает фокус на opener', () => {
   const opener = new TestNode('button');
+  stubDocument.body.append(opener);
   const sheet = mountSheet({ onCreate: async () => {}, onClose: () => {}, returnFocus: opener });
   const closeBtn = findByData(sheet.root, 'data-role', 'quick-close');
   assert.ok(closeBtn, 'нет кнопки ×');
@@ -267,6 +269,7 @@ test('лист: закрытие по × возвращает фокус на op
 
 test('лист: закрытие по Escape возвращает фокус на opener', () => {
   const opener = new TestNode('button');
+  stubDocument.body.append(opener);
   const sheet = mountSheet({ onCreate: async () => {}, onClose: () => {}, returnFocus: opener });
   dispatch(sheet.root, 'keydown', { key: 'Escape' });
   assert.equal(opener.focusCount, 1);
@@ -274,6 +277,7 @@ test('лист: закрытие по Escape возвращает фокус н�
 
 test('лист: тап по маске возвращает фокус на opener', () => {
   const opener = new TestNode('button');
+  stubDocument.body.append(opener);
   const sheet = mountSheet({ onCreate: async () => {}, onClose: () => {}, returnFocus: opener });
   dispatch(sheet.root, 'click', { target: sheet.root });
   assert.equal(opener.focusCount, 1);
@@ -281,6 +285,7 @@ test('лист: тап по маске возвращает фокус на open
 
 test('лист: успешное создание возвращает фокус на opener', async () => {
   const opener = new TestNode('button');
+  stubDocument.body.append(opener);
   const sheet = mountSheet({
     onCreate: async () => {},
     onClose: () => {},
@@ -298,6 +303,7 @@ test('лист: успешное создание возвращает фоку�
 
 test('лист: повторное close() не возвращает фокус дважды', async () => {
   const opener = new TestNode('button');
+  stubDocument.body.append(opener);
   const sheet = mountSheet({ onCreate: async () => {}, onClose: () => {}, returnFocus: opener });
   sheet.close();
   sheet.close();
