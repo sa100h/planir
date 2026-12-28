@@ -1,10 +1,10 @@
-//! Bottom-sheet выбор месяца/года в календаре (0.7.11-fix).
+//! Bottom-sheet выбор месяца/года в календаре (0.7.11).
 //!
 //! Сегменты «Месяц / Год», свайп между ними, кнопки выбора, «Сегодня»,
-//! подтверждение. Сохраняет выбранную дату и позицию скролла.
+//! подтверждение. Сохраняет выбранную дату и возвращает фокус на кнопку,
+//! открывшую шторку.
 
 import { el } from './dom.js';
-import { renderIcon } from './icons.js';
 
 const MONTHS_RU = [
   'Январь', 'Февраль', 'Март', 'Апрель', 'Май', 'Июнь',
@@ -18,27 +18,33 @@ const MONTHS_RU = [
  * @param {number} options.year текущий год.
  * @param {number} options.month текущий месяц (0-индексированный).
  * @param {(year: number, month: number) => void} options.onConfirm подтвердить.
- * @param {() => void} options.onClose закрыть.
+ * @param {() => void} [options.onClose] закрыть.
+ * @param {HTMLElement|null} [options.returnFocus] куда вернуть фокус после закрытия.
  * @returns {{root: HTMLElement, close: () => void}}
  */
-export function createMonthPickerSheet({ year, month, onConfirm, onClose } = {}) {
+export function createMonthPickerSheet({ year, month, onConfirm, onClose, returnFocus = null } = {}) {
   const selYear = year;
   const selMonth = month;
-  const view = 'month'; // 'month' | 'year'
+  let view = 'month'; // 'month' | 'year'
+  const opener = returnFocus ?? (typeof document !== 'undefined' ? document.activeElement : null);
 
   const monthGrid = el('div', {
     className: 'month-picker-grid',
     children: MONTHS_RU.map((name, idx) =>
       el('button', {
-        className: `month-picker-btn${idx === selMonth && year === selYear ? ' selected' : ''}`,
-        attrs: { type: 'button', 'data-month': String(idx), 'aria-pressed': idx === selMonth && year === selYear ? 'true' : 'false' },
+        className: `month-picker-btn${idx === selMonth ? ' selected' : ''}`,
+        attrs: {
+          type: 'button',
+          'data-month': String(idx),
+          'aria-pressed': idx === selMonth ? 'true' : 'false',
+        },
         text: name,
-        on: { click: () => { onConfirm?.(year, idx); close(); } },
+        on: { click: () => { onConfirm?.(selYear, idx); close(); } },
       }),
     ),
   });
 
-  const yearRange = Array.from({ length: 10 }, (_, i) => year - 5 + i);
+  const yearRange = Array.from({ length: 10 }, (_, i) => selYear - 5 + i);
   const yearGrid = el('div', {
     className: 'month-picker-grid month-picker-year-grid',
     children: yearRange.map((y) =>
@@ -64,41 +70,40 @@ export function createMonthPickerSheet({ year, month, onConfirm, onClose } = {})
     },
   });
 
+  const monthBtn = el('button', {
+    className: 'sheet-segment selected',
+    attrs: { type: 'button', 'data-view': 'month', 'aria-pressed': 'true' },
+    text: 'Месяц',
+    on: { click: () => setView('month') },
+  });
+  const yearBtn = el('button', {
+    className: 'sheet-segment',
+    attrs: { type: 'button', 'data-view': 'year', 'aria-pressed': 'false' },
+    text: 'Год',
+    on: { click: () => setView('year') },
+  });
+
   const seg = el('div', {
     className: 'sheet-segmented month-picker-seg',
-    children: [
-      el('button', {
-        className: 'sheet-segment selected',
-        attrs: { type: 'button', 'data-view': 'month', 'aria-pressed': 'true' },
-        text: 'Месяц',
-        on: {
-          click: (e) => {
-            e.currentTarget.parentElement.querySelectorAll('.sheet-segment').forEach((btn) => btn.classList.remove('selected'));
-            e.currentTarget.classList.add('selected');
-            monthGrid.style.display = 'grid';
-            yearGrid.style.display = 'none';
-          },
-        },
-      }),
-      el('button', {
-        className: 'sheet-segment',
-        attrs: { type: 'button', 'data-view': 'year', 'aria-pressed': 'false' },
-        text: 'Год',
-        on: {
-          click: (e) => {
-            e.currentTarget.parentElement.querySelectorAll('.sheet-segment').forEach((btn) => btn.classList.remove('selected'));
-            e.currentTarget.classList.add('selected');
-            monthGrid.style.display = 'none';
-            yearGrid.style.display = 'grid';
-          },
-        },
-      }),
-    ],
+    attrs: { role: 'group', 'aria-label': 'Месяц или год' },
+    children: [monthBtn, yearBtn],
   });
+
+  /** Переключить «Месяц/Год»: видимость, активный класс и aria-pressed. */
+  function setView(next) {
+    view = next === 'year' ? 'year' : 'month';
+    monthGrid.style.display = view === 'month' ? 'grid' : 'none';
+    yearGrid.style.display = view === 'year' ? 'grid' : 'none';
+    for (const [btn, id] of [[monthBtn, 'month'], [yearBtn, 'year']]) {
+      const active = view === id;
+      btn.className = active ? 'sheet-segment selected' : 'sheet-segment';
+      btn.setAttribute?.('aria-pressed', active ? 'true' : 'false');
+    }
+  }
 
   const sheet = el('div', {
     className: 'sheet sheet-month-picker',
-    attrs: { role: 'dialog', 'aria-modal': 'true', 'aria-label': 'Выбрать месяц' },
+    attrs: { role: 'dialog', 'aria-modal': 'true', 'aria-label': 'Выбрать месяц или год' },
     children: [
       el('div', { className: 'sheet-bar' }),
       el('div', { className: 'sheet-title', text: 'Выбрать месяц' }),
@@ -109,16 +114,35 @@ export function createMonthPickerSheet({ year, month, onConfirm, onClose } = {})
     ],
   });
 
-  yearGrid.style.display = 'none';
+  // Свайп между «Месяц» и «Год» (горизонтальный, с порогом 40 px; вертикаль не мешает).
+  let startX = null;
+  let startY = null;
+  sheet.addEventListener?.('touchstart', (event) => {
+    if (event.touches?.length !== 1) return;
+    startX = event.touches[0].clientX;
+    startY = event.touches[0].clientY;
+  }, { passive: true });
+  sheet.addEventListener?.('touchend', (event) => {
+    const touch = event.changedTouches?.[0];
+    if (!touch || startX === null) return;
+    const dx = touch.clientX - startX;
+    const dy = touch.clientY - startY;
+    startX = null;
+    if (Math.abs(dx) < 40 || Math.abs(dy) > 60) return;
+    // Свайп влево — на «Год», вправо — назад на «Месяц».
+    setView(dx < 0 ? 'year' : 'month');
+  }, { passive: true });
+
+  setView('month');
 
   let closed = false;
   let mask;
   function close() {
-    if (!closed) {
-      closed = true;
-      mask?.remove?.();
-      onClose?.();
-    }
+    if (closed) return;
+    closed = true;
+    mask?.remove?.();
+    onClose?.();
+    opener?.focus?.();
   }
 
   mask = el('div', {

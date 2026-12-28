@@ -38,9 +38,10 @@ export function showUndoToast({ text, onUndo, isBusy, ms = UNDO_TOAST_MS } = {})
       clearTimeout(timer);
       timer = null;
     }
-    root?.remove?.();
+    const own = root;
+    own?.remove?.();
     root = null;
-    if (activeToast && activeToast.root === root) {
+    if (activeToast && activeToast.root === own) {
       activeToast = null;
     }
   };

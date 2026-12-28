@@ -278,6 +278,7 @@ export function createBacklogScreen({ client, container, view = 'list', now = ()
     onStatus: (status) => setSelectedStatus(ctx, status),
     onDelete: () => removeSelectedTask(ctx),
     onDone: (task) => doneTask(ctx, task).then((result) => {
+      flushPendingUndo();
       if (result) {
         showUndoToast({
           text: 'Задача выполнена',
@@ -296,6 +297,7 @@ export function createBacklogScreen({ client, container, view = 'list', now = ()
       }
       if (action.type === 'priority') {
         setTaskPriority(ctx, task, action.priority).then((result) => {
+          flushPendingUndo();
           if (result) {
             showUndoToast({
               text: 'Приоритет изменён',
@@ -329,6 +331,7 @@ export function createBacklogScreen({ client, container, view = 'list', now = ()
       state.menuTask = null;
       state.cardError = null;
       setTaskPriority(ctx, task, priority).then((result) => {
+        flushPendingUndo();
         if (result) {
           showUndoToast({
             text: `Приоритет: ${priority}`,
@@ -360,6 +363,7 @@ export function createBacklogScreen({ client, container, view = 'list', now = ()
       state.menuTask = null;
       state.cardError = null;
       doneTask(ctx, task).then((result) => {
+        flushPendingUndo();
         if (result) {
           showUndoToast({
             text: 'Задача выполнена',
@@ -429,12 +433,19 @@ export function createBacklogScreen({ client, container, view = 'list', now = ()
     },
     // 0.7.11: шторка выбора месяца/года.
     onMonthPicker: () => {
+      const returnFocus = typeof document !== 'undefined' ? document.activeElement : null;
       const sheet = createMonthPickerSheet({
         year: state.calYear,
         month: state.calMonth,
+        returnFocus,
         onConfirm: (year, month) => {
           state.calYear = year;
           state.calMonth = month;
+          // День мог не существовать в новом месяце (например 31 → февраль): клампим.
+          const maxDay = daysInMonth(year, month);
+          const currentDay = Number.parseInt(String(state.calDay).slice(8, 10), 10) || 1;
+          const day = Math.min(currentDay, maxDay);
+          state.calDay = `${year}-${String(month + 1).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
           renderList();
         },
         onClose: () => { /* закрыть */ },
