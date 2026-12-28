@@ -19,6 +19,9 @@ const DIST_DIR = path.join(WEB_DIR, 'dist');
 
 const todayIso = new Date().toISOString().slice(0, 10);
 const tomorrowIso = new Date(Date.now() + 86400000).toISOString().slice(0, 10);
+const now = new Date();
+const nowYear = now.getFullYear();
+const nowMonth = now.getMonth();
 
 const MOCK_TASKS = [
   { id: 't-1', title: 'Подготовить презентацию', status: 'active', priority: 1, dueAt: `${todayIso}T18:00:00`, dueHasTime: true, tags: ['work'] },
@@ -93,7 +96,11 @@ function apiHandler(req, res) {
   }
   if (req.method === 'GET' && p === '/api/v1/tasks') return json(res, 200, { tasks: [...MOCK_TASKS, ...POSTED_TASKS], hasMore: false, cursor: null });
   if (req.method === 'PATCH' && p.startsWith('/api/v1/tasks/')) {
-    const id = p.slice('/api/v1/tasks/'.length);
+    // Strip trailing /status or other sub-routes to get the real task id.
+    let id = p.slice('/api/v1/tasks/'.length);
+    // Remove /status suffix if present (doneTask uses /tasks/:id/status).
+    const statusRoute = id.endsWith('/status');
+    id = id.replace(/\/status$/, '');
     let body = '';
     req.on('data', (chunk) => { body += chunk; });
     return req.on('end', () => {
@@ -102,7 +109,9 @@ function apiHandler(req, res) {
       let task = [...MOCK_TASKS, ...POSTED_TASKS].find((t) => t.id === id);
       if (!task) task = { id, title: 'Задача', status: 'todo', priority: 1, dueAt: null, tags: [] };
       Object.assign(task, payload, { id, updatedAt: new Date().toISOString() });
-      PATCHED_TASKS.push({ id, priority: task.priority, title: task.title });
+      // Сохраняем фактические изменения для проверок e2e: id задачи, поле
+      // (status | priority | dueAt) и новое значение.
+      PATCHED_TASKS.push({ id, priority: task.priority, status: task.status, dueAt: task.dueAt, route: statusRoute ? 'status' : 'priority' });
       return json(res, 200, task);
     });
   }
@@ -403,7 +412,7 @@ try {
     // Свайп влево на -140px — больше порога, открывается меню.
     await simulateSwipe(page, '.task-item[data-task-id="t-1"]', -140, 202);
     await page.waitForSelector('.sheet-mask-menu', { timeout: 4000 });
-    const labels = await page.$$eval('.sheet-menu-action span', (els) => els.map((el) => el.textContent.trim()));
+    const labels = await page.$$eval('.sheet-menu-action div > div', (els) => els.map((el) => el.textContent.trim()));
     if (!labels.includes('Перенести на завтра')) {
       throw new Error(`в меню нет «Перенести на завтра»: ${JSON.stringify(labels)}`);
     }
@@ -428,10 +437,15 @@ try {
     if (undoLabel !== 'Вернуть') {
       throw new Error(`кнопка тоста «${undoLabel}», ожидалась «Вернуть»`);
     }
-    // busy-анимация схлопывания (~360ms) — ждём, пока класс снимется.
-    await page.waitForTimeout(800);
-    const doneCount = await page.evaluate(() => document.querySelectorAll('.task-item-done').length);
-    if (doneCount < 1) throw new Error('задача не перешла в «выполнено»');
+    // busy-анимация схлопывания (~360ms) + PATCH mock delay (300ms) — ждём достаточно.
+    await page.waitForTimeout(1500);
+    // Задача t-1 исключена из «активного» списка (фильтр done скрыт по умолчанию) —
+    // проверим это через PATCHED_TASKS (мок записал status=done) и через отсутствие
+    // карточки в списке.
+    const t1Patched = PATCHED_TASKS.some((p) => p.id === 't-1' && p.status === 'done');
+    if (!t1Patched) throw new Error(`нет PATCH /tasks/t-1 {status:done}: ${JSON.stringify(PATCHED_TASKS)}`);
+    const t1Visible = await page.locator('.task-item[data-task-id="t-1"]').count();
+    if (t1Visible !== 0) throw new Error(`выполненная задача t-1 осталась в списке`);
   });
 
   await step('check 13 (0.7.11-т2): «Вернуть» в undo-тосте возвращает задачу в прежний статус', async () => {
@@ -443,10 +457,9 @@ try {
       throw new Error(`после «Вернуть» выполненная задача осталась: ${doneCount}`);
     }
     if (await page.locator('.undo-toast').count()) throw new Error('undo-тост не закрылся после «Вернуть»');
-    // PATCH на возврат статуса отправлен (сервер пишет в PATCHED_TASKS).
-    // Мок записывает id как 't-1/status' для PATCH /tasks/t-1/status.
-    if (!PATCHED_TASKS.some((p) => p.id.startsWith('t-1'))) {
-      throw new Error(`нет PATCH для t-1 после «Вернуть»: ${JSON.stringify(PATCHED_TASKS)}`);
+    // PATCH на возврат статуса отправлен (мок записывает id + поле status).
+    if (!PATCHED_TASKS.some((p) => p.id.startsWith('t-1') && p.status === 'active')) {
+      throw new Error(`нет PATCH /tasks/t-1 {status:active} после «Вернуть»: ${JSON.stringify(PATCHED_TASKS)}`);
     }
   });
 
@@ -478,7 +491,7 @@ try {
   });
 
   // ── 0.7.11-т2: матрица — drag в соседний квадрант, PATCH, undo ────────────
-
+  // m1: t-4 (priorities a=false,b=false → квадрант 3) перетаскивается в квадрант 0.
   await step('check 15 (0.7.11-т2): drag задачи в квадрант — подсветка data-drop-target, PATCH, undo-тост', async () => {
     await page.locator('.view-seg .v-btn[data-view="matrix"]').click();
     await page.waitForSelector('.matrix', { timeout: 8000 });
@@ -490,24 +503,30 @@ try {
       return el?.closest('.quad')?.getAttribute('data-quad') ?? null;
     });
     if (inQ3 !== '3') throw new Error(`t-4 не в квадранте 3, а в ${inQ3}`);
-    // Long-press: палец не двигается, через 400 мс включается drag.
-    await item.dispatchEvent('pointerdown', { pointerId: 210, pointerType: 'touch', isPrimary: true, clientX: 60, clientY: 60 });
+    // Long-press через Playwright dispatchEvent (как в check 6b — работает).
+    const card = page.locator('.q-item[data-task-id="t-4"]');
+    const cardBox = await card.boundingBox();
+    if (!cardBox) throw new Error('карточка t-4 не видна');
+    const startX = cardBox.x + cardBox.width * 0.5;
+    const startY = cardBox.y + cardBox.height / 2;
+    await card.dispatchEvent('pointerdown', { pointerId: 210, pointerType: 'touch', isPrimary: true, clientX: startX, clientY: startY });
     await page.waitForTimeout(450);
     await page.waitForSelector('.drag-overlay', { timeout: 4000 });
     // Двигаем ghost к зоне P0 (Срочно + Важно).
-    const zone = page.locator('.drag-zone[data-priority="0"]');
-    const zoneBox = await zone.boundingBox();
+    const zoneBox = await page.locator('.drag-zone[data-priority="0"]').boundingBox();
     if (!zoneBox) throw new Error('зона P0 не найдена');
-    await item.dispatchEvent('pointermove', { pointerId: 210, isPrimary: true, clientX: zoneBox.x + zoneBox.width / 2, clientY: zoneBox.y + zoneBox.height / 2 });
-    await page.waitForTimeout(150);
+    const targetX = zoneBox.x + zoneBox.width / 2;
+    const targetY = zoneBox.y + zoneBox.height / 2;
+    await card.dispatchEvent('pointermove', { pointerId: 210, isPrimary: true, clientX: targetX, clientY: targetY });
+    await page.waitForTimeout(200);
     // Подсветка цели: data-drop-target="true" на .quad[data-quad="0"].
     const dropTarget = await page.evaluate(() => {
       const q = document.querySelector('.quad[data-quad="0"]');
       return q?.getAttribute('data-drop-target') ?? null;
     });
     if (dropTarget !== 'true') throw new Error(`нет подсветки квадранта 0: data-drop-target=${dropTarget}`);
-    await item.dispatchEvent('pointerup', { pointerId: 210, isPrimary: true, clientX: zoneBox.x + zoneBox.width / 2, clientY: zoneBox.y + zoneBox.height / 2 });
-    // Ждём PATCH и undo-тоста.
+    await card.dispatchEvent('pointerup', { pointerId: 210, isPrimary: true, clientX: targetX, clientY: targetY });
+    // Ждём PATCH и undo-тоста. Матрица перерисовывается после PATCH (mock delay 300ms).
     await page.waitForSelector('.undo-toast', { timeout: 5000 });
     const toastText = await page.locator('.undo-toast-text').innerText();
     if (toastText !== 'Приоритет изменён') {
@@ -517,25 +536,22 @@ try {
     if (!PATCHED_TASKS.some((p) => p.id === 't-4' && p.priority === 0)) {
       throw new Error(`нет PATCH /tasks/t-4 {priority:0}: ${JSON.stringify(PATCHED_TASKS)}`);
     }
-    // Карточка переехала в квадрант 0.
-    await page.waitForTimeout(500);
-    const movedQuad = await page.evaluate(() => {
+    // Карточка переехала в квадрант 0 — ждём перерисовку матрицы.
+    await page.waitForFunction(() => {
       const el = document.querySelector('.q-item[data-task-id="t-4"]');
-      return el?.closest('.quad')?.getAttribute('data-quad') ?? null;
-    });
-    if (movedQuad !== '0') throw new Error(`t-4 не переехала в квадрант 0, а в ${movedQuad}`);
+      return el?.closest('.quad')?.getAttribute('data-quad') === '0';
+    }, { timeout: 5000 });
   });
 
+  // m2: undo после drag — t-4 возвращается в квадрант 3.
   await step('check 16 (0.7.11-т2): «Вернуть» после drag в матрице возвращает прежний приоритет', async () => {
     await page.waitForSelector('.undo-toast-btn', { timeout: 3000 });
     await page.locator('.undo-toast-btn').click();
-    await page.waitForTimeout(1000);
-    // Карточка вернулась в квадрант 3.
-    const backQuad = await page.evaluate(() => {
+    // Ждём PATCH (mock delay 300ms) и перерисовку — карточка возвращается в квадрант 3.
+    await page.waitForFunction(() => {
       const el = document.querySelector('.q-item[data-task-id="t-4"]');
-      return el?.closest('.quad')?.getAttribute('data-quad') ?? null;
-    });
-    if (backQuad !== '3') throw new Error(`t-4 не вернулась в квадрант 3 после undo, а в ${backQuad}`);
+      return el?.closest('.quad')?.getAttribute('data-quad') === '3';
+    }, { timeout: 5000 });
     // PATCH с priority=3 (возврат) отправлен.
     if (!PATCHED_TASKS.some((p) => p.id === 't-4' && p.priority === 3)) {
       throw new Error(`нет PATCH /tasks/t-4 {priority:3} после undo: ${JSON.stringify(PATCHED_TASKS)}`);
@@ -577,13 +593,13 @@ try {
     // Сегмент «Месяц» активен по умолчанию.
     const segLabel = await page.locator('.month-picker-seg .sheet-segment.selected').innerText();
     if (segLabel.trim() !== 'Месяц') throw new Error(`активный сегмент «${segLabel}», ожидался «Месяц»`);
-    // Сетка месяцев: 12 кнопок .month-picker-btn.
-    const monthCount = await page.evaluate(() => document.querySelectorAll('.month-picker-grid .month-picker-btn').length);
+    // Сетка месяцев: 12 кнопок .month-picker-btn в month-гриде (не year-grid).
+    const monthCount = await page.evaluate(() => document.querySelectorAll('.month-picker-grid:not(.month-picker-year-grid) .month-picker-btn').length);
     if (monthCount !== 12) throw new Error(`в сетке месяцев ${monthCount} кнопок, ожидалось 12`);
     // Текущий месяц подсвечен (класс selected).
-    if (!(await page.locator('.month-picker-grid .month-picker-btn.selected').count())) throw new Error('текущий месяц не подсвечен');
+    if (!(await page.locator('.month-picker-grid:not(.month-picker-year-grid) .month-picker-btn.selected').count())) throw new Error('текущий месяц не подсвечен');
     // Выбираем другой месяц: июль (индекс 6). Клик сразу вызывает onConfirm + close.
-    const allMonthBtns = await page.locator('.month-picker-grid .month-picker-btn').all();
+    const allMonthBtns = await page.locator('.month-picker-grid:not(.month-picker-year-grid) .month-picker-btn').all();
     await allMonthBtns[6].click();
     await page.waitForTimeout(600);
     // Шторка закрылась автоматически.
@@ -626,20 +642,21 @@ try {
     // Переключаем на сегмент «Год».
     await page.locator('.month-picker-seg .sheet-segment[data-view="year"]').click();
     await page.waitForTimeout(150);
-    // Сетка годов: минимум 10 кнопок.
-    const yearCount = await page.evaluate(() => document.querySelectorAll('.month-picker-grid .month-picker-btn').length);
+    // Сетка годов: от (текущий - 5) до (текущий + 4), 10 кнопок.
+    const yearCount = await page.evaluate(() => document.querySelectorAll('.month-picker-grid.month-picker-year-grid .month-picker-btn').length);
     if (yearCount < 10) throw new Error(`в сетке годов ${yearCount} кнопок`);
     // Текущий год подсвечен.
-    if (!(await page.locator('.month-picker-grid .month-picker-btn.selected').count())) throw new Error('текущий год не подсвечен');
-    // Выбираем последний год в сетке (текущий + 5). Клик сразу вызывает onConfirm + close.
-    const allYearBtns = await page.locator('.month-picker-grid .month-picker-btn').all();
+    if (!(await page.locator('.month-picker-grid.month-picker-year-grid .month-picker-btn.selected').count())) throw new Error('текущий год не подсвечен');
+    // Выбираем последний год в сетке (текущий + 4). Клик сразу вызывает onConfirm + close.
+    const allYearBtns = await page.locator('.month-picker-grid.month-picker-year-grid .month-picker-btn').all();
     await allYearBtns[allYearBtns.length - 1].click();
     await page.waitForTimeout(600);
     // Шторка закрылась.
     if (await page.locator('.sheet-month-picker').count()) throw new Error('шторка не закрылась после выбора года');
     const title = await page.locator('.cal-title').innerText();
-    if (!title.includes(String(nowYear + 5))) {
-      throw new Error(`заголовок «${title}» не содержит ${nowYear + 5}`);
+    const expectedYear = nowYear + 4;
+    if (!title.includes(String(expectedYear))) {
+      throw new Error(`заголовок «${title}» не содержит ${expectedYear}`);
     }
     // Возвращаем «Сегодня», чтобы не ломать последующие проверки.
     await page.locator('.cal-title-btn').click();
@@ -651,29 +668,18 @@ try {
   // ── 0.7.11-т2: тач-цели ≥ 44px (computed) на 390×844 и 320×568 ───────────
 
   await step('check 21 (0.7.11-т2): тач-цели ≥ 44px на 390×844 — q-move-btn, undo-toast-btn, cal-seg, month-picker', async () => {
-    // Убедимся, что мы в режиме списка с задачей, у которой есть свайп-меню.
+    // Убедимся, что мы в режиме списка.
     await page.locator('.view-seg .v-btn[data-view="list"]').click();
     await page.waitForSelector('.task-item', { timeout: 8000 });
-    // Открываем меню задачи, чтобы проверить .undo-toast-btn и .q-move-btn.
-    // Сначала выполним задачу свайпом, чтобы появился undo-тост.
-    const card = page.locator('.task-item[data-task-id="t-2"]');
-    const box = await card.boundingBox();
-    if (!box) throw new Error('карточка t-2 не видна');
-    const startX = box.x + box.width * 0.5;
-    const y = box.y + box.height / 2;
-    await card.dispatchEvent('pointerdown', { pointerId: 220, pointerType: 'touch', isPrimary: true, clientX: startX, clientY: y });
-    for (let i = 1; i <= 7; i += 1) {
-      await card.dispatchEvent('pointermove', { pointerId: 220, isPrimary: true, clientX: startX + i * 20, clientY: y });
-    }
-    await card.dispatchEvent('pointerup', { pointerId: 220, isPrimary: true, clientX: startX + 140, clientY: y });
+    // Замеряем .undo-toast-btn — создаём undo-тост через свайп.
+    await simulateSwipe(page, '.task-item[data-task-id="t-2"]', 140, 220);
     await page.waitForSelector('.undo-toast', { timeout: 5000 });
-    // Замеряем высоту .undo-toast-btn.
     const undoBtnHeight = await page.evaluate(() => {
       const btn = document.querySelector('.undo-toast-btn');
       return btn ? parseFloat(getComputedStyle(btn).minHeight) || btn.getBoundingClientRect().height : 0;
     });
     if (undoBtnHeight < 44) throw new Error(`.undo-toast-btn height ${undoBtnHeight}px < 44px`);
-    // Возвращаем задачу, чтобы не ломать последующие шаги.
+    // Возвращаем задачу.
     await page.locator('.undo-toast-btn').click();
     await page.waitForTimeout(800);
     // Замеряем .cal-seg-btn (переключатель Месяц/Неделя).
@@ -694,7 +700,7 @@ try {
     await page.locator('.cal-title-btn').click();
     await page.waitForSelector('.sheet-month-picker', { timeout: 4000 });
     const mpBtnHeight = await page.evaluate(() => {
-      const btn = document.querySelector('.month-picker-grid .month-picker-btn');
+      const btn = document.querySelector('.month-picker-grid:not(.month-picker-year-grid) .month-picker-btn');
       return btn ? parseFloat(getComputedStyle(btn).minHeight) || btn.getBoundingClientRect().height : 0;
     });
     if (mpBtnHeight < 44) throw new Error(`.month-picker-btn height ${mpBtnHeight}px < 44px`);
