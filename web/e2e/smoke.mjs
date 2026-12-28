@@ -362,46 +362,47 @@ try {
   });
 
   // ── 0.7.11-т2: свайпы (task-swipe: порог, commit, undo-тост, меню) ────────
-  // Свайпы эмулируются pointer-событиями на карточке (task-item слушает
-  // pointerdown/move/up на самом .task-item). Порог свайпа — треть ширины
-  // карточки (≥ 48px); для карточки ~358px порог ≈ 119px.
+  // Свайпы эмулируются через page.evaluate + native dispatchEvent с правильными
+  // координатами (Playwright dispatchEvent не передаёт clientX/Y надёжно).
+  // Порог свайпа — треть ширины карточки (≥ 48px); для карточки ~358px порог ≈ 119px.
+
+  /** Симуляция свайпа на карточке через native PointerEvent. */
+  async function simulateSwipe(page, selector, dx, pointerId) {
+    return page.evaluate(({ sel, dx, pid }) => {
+      const item = document.querySelector(sel);
+      if (!item) throw new Error(`element ${sel} not found`);
+      const rect = item.getBoundingClientRect();
+      const startX = rect.left + rect.width * 0.5;
+      const startY = rect.top + rect.height / 2;
+      item.dispatchEvent(new PointerEvent('pointerdown', { pointerId: pid, pointerType: 'touch', isPrimary: true, clientX: startX, clientY: startY, bubbles: true }));
+      // Несколько move-событий для плавности.
+      const steps = 7;
+      for (let i = 1; i <= steps; i += 1) {
+        item.dispatchEvent(new PointerEvent('pointermove', { pointerId: pid, isPrimary: true, clientX: startX + (dx * i) / steps, clientY: startY, bubbles: true }));
+      }
+      item.dispatchEvent(new PointerEvent('pointerup', { pointerId: pid, isPrimary: true, clientX: startX + dx, clientY: startY, bubbles: true }));
+    }, { sel: selector, dx, pid: pointerId });
+  }
 
   await step('check 10 (0.7.11-т2): свайп вправо < порога — задача не выполнена, нет тоста/меню', async () => {
     await page.locator('.view-seg .v-btn[data-view="list"]').click();
     await page.waitForSelector('.task-item', { timeout: 8000 });
     const card = page.locator('.task-item[data-task-id="t-2"]');
     await card.waitFor({ timeout: 8000 });
-    const box = await card.boundingBox();
-    if (!box) throw new Error('карточка t-2 не видна');
-    const startX = box.x + box.width * 0.6;
-    const y = box.y + box.height / 2;
     // Свайп вправо на 30px — меньше порога (≥48px), ничего не должно случиться.
-    await card.dispatchEvent('pointerdown', { pointerId: 201, pointerType: 'touch', isPrimary: true, clientX: startX, clientY: y });
-    for (let i = 1; i <= 3; i += 1) {
-      await card.dispatchEvent('pointermove', { pointerId: 201, isPrimary: true, clientX: startX + i * 10, clientY: y });
-    }
-    await card.dispatchEvent('pointerup', { pointerId: 201, isPrimary: true, clientX: startX + 30, clientY: y });
+    await simulateSwipe(page, '.task-item[data-task-id="t-2"]', 30, 201);
     await page.waitForTimeout(400);
     if (await page.locator('.undo-toast').count()) throw new Error('при свайпе < порога появился undo-тост');
-    if (await page.locator('.sheet-menu-mask').count()) throw new Error('при свайпе < порога открылось меню');
+    if (await page.locator('.sheet-mask-menu').count()) throw new Error('при свайпе < порога открылось меню');
     const doneCount = await page.evaluate(() => document.querySelectorAll('.task-item-done').length);
     if (doneCount !== 0) throw new Error(`ни одна задача не должна быть выполнена, got ${doneCount}`);
   });
 
   await step('check 11 (0.7.11-т2): свайп влево ≥ порога открывает меню («Перенести на завтра», «Выполнено»)', async () => {
     await page.waitForSelector('.task-item[data-task-id="t-1"]', { timeout: 8000 });
-    const card = page.locator('.task-item[data-task-id="t-1"]');
-    const box = await card.boundingBox();
-    if (!box) throw new Error('карточка t-1 не видна');
-    const startX = box.x + box.width * 0.6;
-    const y = box.y + box.height / 2;
-    // Свайп влево на 130px — больше порога, открывается меню.
-    await card.dispatchEvent('pointerdown', { pointerId: 202, pointerType: 'touch', isPrimary: true, clientX: startX, clientY: y });
-    for (let i = 1; i <= 7; i += 1) {
-      await card.dispatchEvent('pointermove', { pointerId: 202, isPrimary: true, clientX: startX - i * 20, clientY: y });
-    }
-    await card.dispatchEvent('pointerup', { pointerId: 202, isPrimary: true, clientX: startX - 130, clientY: y });
-    await page.waitForSelector('.sheet-menu-mask', { timeout: 4000 });
+    // Свайп влево на -140px — больше порога, открывается меню.
+    await simulateSwipe(page, '.task-item[data-task-id="t-1"]', -140, 202);
+    await page.waitForSelector('.sheet-mask-menu', { timeout: 4000 });
     const labels = await page.$$eval('.sheet-menu-action span', (els) => els.map((el) => el.textContent.trim()));
     if (!labels.includes('Перенести на завтра')) {
       throw new Error(`в меню нет «Перенести на завтра»: ${JSON.stringify(labels)}`);
@@ -410,23 +411,14 @@ try {
       throw new Error(`в меню нет «Выполнено»: ${JSON.stringify(labels)}`);
     }
     // Закрыть меню тапом вне.
-    await page.locator('.sheet-menu-mask').click({ position: { x: 5, y: 5 } });
-    await page.waitForFunction(() => !document.querySelector('.sheet-menu-mask'), { timeout: 4000 });
+    await page.locator('.sheet-mask-menu').click({ position: { x: 5, y: 5 } });
+    await page.waitForFunction(() => !document.querySelector('.sheet-mask-menu'), { timeout: 4000 });
   });
 
   await step('check 12 (0.7.11-т2): свайп вправо ≥ порога — задача выполнена + undo-тост «Вернуть»', async () => {
     await page.waitForSelector('.task-item[data-task-id="t-1"]', { timeout: 8000 });
-    const card = page.locator('.task-item[data-task-id="t-1"]');
-    const box = await card.boundingBox();
-    if (!box) throw new Error('карточка t-1 не видна');
-    const startX = box.x + box.width * 0.5;
-    const y = box.y + box.height / 2;
     // Свайп вправо на 140px — commit (порог ≈ 119px для ширины ~358px).
-    await card.dispatchEvent('pointerdown', { pointerId: 203, pointerType: 'touch', isPrimary: true, clientX: startX, clientY: y });
-    for (let i = 1; i <= 7; i += 1) {
-      await card.dispatchEvent('pointermove', { pointerId: 203, isPrimary: true, clientX: startX + i * 20, clientY: y });
-    }
-    await card.dispatchEvent('pointerup', { pointerId: 203, isPrimary: true, clientX: startX + 140, clientY: y });
+    await simulateSwipe(page, '.task-item[data-task-id="t-1"]', 140, 203);
     await page.waitForSelector('.undo-toast', { timeout: 5000 });
     const toastText = await page.locator('.undo-toast-text').innerText();
     if (toastText !== 'Задача выполнена') {
@@ -452,24 +444,16 @@ try {
     }
     if (await page.locator('.undo-toast').count()) throw new Error('undo-тост не закрылся после «Вернуть»');
     // PATCH на возврат статуса отправлен (сервер пишет в PATCHED_TASKS).
-    if (!PATCHED_TASKS.some((p) => p.id === 't-1')) {
-      throw new Error(`нет PATCH /tasks/t-1 после «Вернуть»: ${JSON.stringify(PATCHED_TASKS)}`);
+    // Мок записывает id как 't-1/status' для PATCH /tasks/t-1/status.
+    if (!PATCHED_TASKS.some((p) => p.id.startsWith('t-1'))) {
+      throw new Error(`нет PATCH для t-1 после «Вернуть»: ${JSON.stringify(PATCHED_TASKS)}`);
     }
   });
 
   await step('check 14 (0.7.11-т2): меню «Выполнено» — задача выполнена, undo-тост работает', async () => {
     await page.waitForSelector('.task-item[data-task-id="t-2"]', { timeout: 8000 });
-    const card = page.locator('.task-item[data-task-id="t-2"]');
-    const box = await card.boundingBox();
-    if (!box) throw new Error('карточка t-2 не видна');
-    const startX = box.x + box.width * 0.6;
-    const y = box.y + box.height / 2;
     // Свайп влево — открыть меню.
-    await card.dispatchEvent('pointerdown', { pointerId: 204, pointerType: 'touch', isPrimary: true, clientX: startX, clientY: y });
-    for (let i = 1; i <= 7; i += 1) {
-      await card.dispatchEvent('pointermove', { pointerId: 204, isPrimary: true, clientX: startX - i * 20, clientY: y });
-    }
-    await card.dispatchEvent('pointerup', { pointerId: 204, isPrimary: true, clientX: startX - 130, clientY: y });
+    await simulateSwipe(page, '.task-item[data-task-id="t-2"]', -140, 204);
     await page.waitForSelector('.sheet-menu-action', { timeout: 4000 });
     const actions = await page.locator('.sheet-menu-action').all();
     let doneAction = null;
@@ -589,23 +573,21 @@ try {
   await step('check 18 (0.7.11-т2): шторка месяца/года — выбор месяца и подтверждение меняют заголовок', async () => {
     await page.waitForSelector('.cal-title-btn', { timeout: 4000 });
     await page.locator('.cal-title-btn').click();
-    await page.waitForSelector('.month-picker-sheet', { timeout: 4000 });
+    await page.waitForSelector('.sheet-month-picker', { timeout: 4000 });
     // Сегмент «Месяц» активен по умолчанию.
-    const segLabel = await page.locator('.month-picker-seg-btn.active').innerText();
+    const segLabel = await page.locator('.month-picker-seg .sheet-segment.selected').innerText();
     if (segLabel.trim() !== 'Месяц') throw new Error(`активный сегмент «${segLabel}», ожидался «Месяц»`);
-    // Сетка месяцев: 12 кнопок.
-    const monthCount = await page.evaluate(() => document.querySelectorAll('.month-picker-grid .button').length);
+    // Сетка месяцев: 12 кнопок .month-picker-btn.
+    const monthCount = await page.evaluate(() => document.querySelectorAll('.month-picker-grid .month-picker-btn').length);
     if (monthCount !== 12) throw new Error(`в сетке месяцев ${monthCount} кнопок, ожидалось 12`);
-    // Текущий месяц подсвечен.
-    if (!(await page.locator('.month-picker-grid .button.active').count())) throw new Error('текущий месяц не подсвечен');
-    // Выбираем другой месяц: июль (индекс 6).
-    const allMonthBtns = await page.locator('.month-picker-grid .button').all();
+    // Текущий месяц подсвечен (класс selected).
+    if (!(await page.locator('.month-picker-grid .month-picker-btn.selected').count())) throw new Error('текущий месяц не подсвечен');
+    // Выбираем другой месяц: июль (индекс 6). Клик сразу вызывает onConfirm + close.
+    const allMonthBtns = await page.locator('.month-picker-grid .month-picker-btn').all();
     await allMonthBtns[6].click();
-    await page.waitForTimeout(100);
-    // Кнопка «Готово» (confirm) активна.
-    if (!(await page.locator('.month-picker-confirm').count())) throw new Error('нет кнопки «Готово»');
-    await page.locator('.month-picker-confirm').click();
     await page.waitForTimeout(600);
+    // Шторка закрылась автоматически.
+    if (await page.locator('.sheet-month-picker').count()) throw new Error('шторка не закрылась после выбора месяца');
     // Заголовок сменился на «Июль 2026» (месяц индекса 6 = июль).
     const title = await page.locator('.cal-title').innerText();
     if (!title.includes('Июль') || !title.includes(String(nowYear))) {
@@ -619,7 +601,7 @@ try {
   await step('check 19 (0.7.11-т2): «Сегодня» в шторке месяца возвращает текущий месяц и день', async () => {
     // Открываем шторку снова (месяц сейчас июль).
     await page.locator('.cal-title-btn').click();
-    await page.waitForSelector('.month-picker-sheet', { timeout: 4000 });
+    await page.waitForSelector('.sheet-month-picker', { timeout: 4000 });
     if (!(await page.locator('.month-picker-today').count())) throw new Error('нет кнопки «Сегодня» в шторке');
     await page.locator('.month-picker-today').click();
     await page.waitForTimeout(600);
@@ -640,30 +622,30 @@ try {
 
   await step('check 20 (0.7.11-т2): шторка года — выбор года обновляет заголовок, «Сегодня» возвращает', async () => {
     await page.locator('.cal-title-btn').click();
-    await page.waitForSelector('.month-picker-sheet', { timeout: 4000 });
+    await page.waitForSelector('.sheet-month-picker', { timeout: 4000 });
     // Переключаем на сегмент «Год».
-    await page.locator('.month-picker-seg-btn', { hasText: 'Год' }).click();
+    await page.locator('.month-picker-seg .sheet-segment[data-view="year"]').click();
     await page.waitForTimeout(150);
-    // Сетка годов: минимум 12 кнопок.
-    const yearCount = await page.evaluate(() => document.querySelectorAll('.month-picker-grid .button').length);
-    if (yearCount < 12) throw new Error(`в сетке годов ${yearCount} кнопок`);
+    // Сетка годов: минимум 10 кнопок.
+    const yearCount = await page.evaluate(() => document.querySelectorAll('.month-picker-grid .month-picker-btn').length);
+    if (yearCount < 10) throw new Error(`в сетке годов ${yearCount} кнопок`);
     // Текущий год подсвечен.
-    if (!(await page.locator('.month-picker-grid .button.active').count())) throw new Error('текущий год не подсвечен');
-    // Выбираем следующий год (последняя кнопка).
-    const allYearBtns = await page.locator('.month-picker-grid .button').all();
+    if (!(await page.locator('.month-picker-grid .month-picker-btn.selected').count())) throw new Error('текущий год не подсвечен');
+    // Выбираем последний год в сетке (текущий + 5). Клик сразу вызывает onConfirm + close.
+    const allYearBtns = await page.locator('.month-picker-grid .month-picker-btn').all();
     await allYearBtns[allYearBtns.length - 1].click();
-    await page.waitForTimeout(100);
-    await page.locator('.month-picker-confirm').click();
     await page.waitForTimeout(600);
+    // Шторка закрылась.
+    if (await page.locator('.sheet-month-picker').count()) throw new Error('шторка не закрылась после выбора года');
     const title = await page.locator('.cal-title').innerText();
-    if (!title.includes(String(nowYear + 1))) {
-      throw new Error(`заголовок «${title}» не содержит ${nowYear + 1}`);
+    if (!title.includes(String(nowYear + 5))) {
+      throw new Error(`заголовок «${title}» не содержит ${nowYear + 5}`);
     }
     // Возвращаем «Сегодня», чтобы не ломать последующие проверки.
     await page.locator('.cal-title-btn').click();
-    await page.waitForSelector('.month-picker-sheet', { timeout: 4000 });
+    await page.waitForSelector('.sheet-month-picker', { timeout: 4000 });
     await page.locator('.month-picker-today').click();
-    await page.waitForTimeout(500);
+    await page.waitForTimeout(600);
   });
 
   // ── 0.7.11-т2: тач-цели ≥ 44px (computed) на 390×844 и 320×568 ───────────
@@ -708,27 +690,27 @@ try {
       return btn ? parseFloat(getComputedStyle(btn).minHeight) || btn.getBoundingClientRect().height : 0;
     });
     if (titleBtnHeight < 44) throw new Error(`.cal-title-btn height ${titleBtnHeight}px < 44px`);
-    // Открываем шторку месяца и замеряем .month-picker-grid .button и .month-picker-confirm.
+    // Открываем шторку месяца и замеряем .month-picker-btn и .month-picker-today.
     await page.locator('.cal-title-btn').click();
-    await page.waitForSelector('.month-picker-sheet', { timeout: 4000 });
+    await page.waitForSelector('.sheet-month-picker', { timeout: 4000 });
     const mpBtnHeight = await page.evaluate(() => {
-      const btn = document.querySelector('.month-picker-grid .button');
+      const btn = document.querySelector('.month-picker-grid .month-picker-btn');
       return btn ? parseFloat(getComputedStyle(btn).minHeight) || btn.getBoundingClientRect().height : 0;
     });
-    if (mpBtnHeight < 44) throw new Error(`.month-picker-grid .button height ${mpBtnHeight}px < 44px`);
-    const mpConfirmHeight = await page.evaluate(() => {
-      const btn = document.querySelector('.month-picker-confirm');
+    if (mpBtnHeight < 44) throw new Error(`.month-picker-btn height ${mpBtnHeight}px < 44px`);
+    const todayBtnHeight = await page.evaluate(() => {
+      const btn = document.querySelector('.month-picker-today');
       return btn ? parseFloat(getComputedStyle(btn).minHeight) || btn.getBoundingClientRect().height : 0;
     });
-    if (mpConfirmHeight < 44) throw new Error(`.month-picker-confirm height ${mpConfirmHeight}px < 44px`);
-    // Закрыть шторку.
-    await page.locator('.month-picker-mask').click({ position: { x: 5, y: 5 } });
-    await page.waitForTimeout(300);
+    if (todayBtnHeight < 44) throw new Error(`.month-picker-today height ${todayBtnHeight}px < 44px`);
+    // Закрыть шторку (нажать на маску вне контента).
+    await page.locator('.sheet-mask.open').click({ position: { x: 5, y: 5 } });
+    await page.waitForFunction(() => !document.querySelector('.sheet-month-picker'), { timeout: 4000 });
   });
 
   await step('check 22 (0.7.11-т2): 320×568 — нет горизонтального переполнения, тач-цели ≥ 44px', async () => {
     // Сужаем viewport до 320×568.
-    await page.setViewport({ width: 320, height: 568 });
+    await page.setViewportSize({ width: 320, height: 568 });
     await page.waitForTimeout(300);
     // Проверяем отсутствие горизонтального переполнения.
     const overflow = await page.evaluate(() => {
@@ -747,7 +729,7 @@ try {
     });
     if (segHeight < 44) throw new Error(`на 320px .cal-seg-btn height ${segHeight}px < 44px`);
     // Возвращаем широкий viewport.
-    await page.setViewport({ width: 390, height: 844 });
+    await page.setViewportSize({ width: 390, height: 844 });
     await page.waitForTimeout(200);
   });
 

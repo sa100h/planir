@@ -2390,9 +2390,13 @@ body.theme-light .drag-overlay {
 /* Calendar title as button (0.7.11): клик открывает шторку месяца/года. */
 .cal-title-btn {
   cursor: pointer;
+  min-height: 44px;
   padding: 4px 8px;
   border-radius: 8px;
   transition: background 0.15s ease;
+  display: flex;
+  align-items: center;
+  justify-content: center;
 }
 
 .cal-title-btn:hover,
@@ -3201,4 +3205,10 @@ body.theme-light .drag-overlay {
 .quick-actions .button {
   flex: 1 1 0;
   min-height: 46px;
+}
+
+/* Month-picker sheet (0.7.11): кнопки месяцев/годов и «Сегодня» ≥ 44px. */
+.month-picker-btn,
+.month-picker-today {
+  min-height: 44px;
 }
