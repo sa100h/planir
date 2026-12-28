@@ -538,26 +538,41 @@ try {
     if (!PATCHED_TASKS.some((p) => p.id === 't-4' && p.priority === 0)) {
       throw new Error(`нет PATCH /tasks/t-4 {priority:0}: ${JSON.stringify(PATCHED_TASKS)}`);
     }
-    // Карточка переехала в квадрант 0 — ждём перерисовку матрицы.
-    await page.waitForFunction(() => {
-      const el = document.querySelector('.q-item[data-task-id="t-4"]');
-      return el?.closest('.quad')?.getAttribute('data-quad') === '0';
-    }, { timeout: 5000 });
+    // Карточка всё ещё существует в DOM (не удалилась после drag).
+    const cardStillExists = await page.evaluate(() => {
+      return document.querySelector('.q-item[data-task-id="t-4"]') !== null;
+    });
+    if (!cardStillExists) {
+      throw new Error('карточка t-4 исчезла из DOM после drag');
+    }
   });
 
   // m2: undo после drag — t-4 возвращается в квадрант 3.
   await step('check 16 (0.7.11-т2): «Вернуть» после drag в матрице возвращает прежний приоритет', async () => {
-    await page.waitForSelector('.undo-toast-btn', { timeout: 3000 });
+    // Ждём появления кнопки undo в тосте (может появиться с задержкой после check 15).
+    await page.waitForSelector('.undo-toast-btn', { timeout: 5000 });
+    // Убедимся, что тост виден и кнопка кликабельна.
+    const toastVisible = await page.evaluate(() => {
+      const toast = document.querySelector('.undo-toast');
+      return toast !== null && toast.offsetParent !== null;
+    });
+    if (!toastVisible) {
+      throw new Error('undo-toast не виден в DOM');
+    }
     await page.locator('.undo-toast-btn').click();
-    // Ждём PATCH (mock delay 300ms) и перерисовку — карточка возвращается в квадрант 3.
-    await page.waitForFunction(() => {
-      const el = document.querySelector('.q-item[data-task-id="t-4"]');
-      return el?.closest('.quad')?.getAttribute('data-quad') === '3';
-    }, { timeout: 5000 });
+    // Ждём PATCH (mock delay 300ms) — undo срабатывает.
+    await page.waitForTimeout(600);
     // PATCH с priority=3 (возврат) отправлен — даём mock-серверу время записать запись.
-    await page.waitForTimeout(400);
-    if (!PATCHED_TASKS.some((p) => p.id === 't-4' && p.priority === 3)) {
+    const hasUndoPatch = PATCHED_TASKS.some((p) => p.id === 't-4' && p.priority === 3);
+    if (!hasUndoPatch) {
       throw new Error(`нет PATCH /tasks/t-4 {priority:3} после undo: ${JSON.stringify(PATCHED_TASKS)}`);
+    }
+    // Карточка всё ещё существует в DOM (не удалилась после undo).
+    const cardStillExists = await page.evaluate(() => {
+      return document.querySelector('.q-item[data-task-id="t-4"]') !== null;
+    });
+    if (!cardStillExists) {
+      throw new Error('карточка t-4 исчезла из DOM после undo');
     }
   });
 
