@@ -106,11 +106,11 @@ export function headerView(state, { onSearchToggle, onSearchInput }) {
 }
 
 /** Секции списка по датам со сворачиванием (0.7.10). */
-function sectionsView(state, visible, { onOpen, onDone, onMenu, onDragAction, onToggleSection, now, priorities }) {
+function sectionsView(state, visible, { onOpen, onDone, onMenu, onDragAction, onToggleSection, now, priorities, sort }) {
   const moment = typeof now === 'function' ? now() : now;
   return el('div', {
     className: 'task-sections',
-    children: groupTasksByDate(visible, moment).map((section) => {
+    children: groupTasksByDate(visible, moment, sort).map((section) => {
       const collapsed = Boolean(state.collapsedSections?.[section.id]);
       const toggle = el('button', {
         className: 'section-toggle',
@@ -169,7 +169,8 @@ export function listView(state, { onOpen, onDone, onMenu, onDragAction, onMoveTo
   if (state.view === 'matrix') {
     body = matrixView(state, { onOpen, onDragAction, onMoveTo, priorities });
   } else if (state.view === 'list' && state.filters.filter !== 'done') {
-    body = sectionsView(state, visible, { onOpen, onDone, onMenu, onDragAction, onToggleSection, now, priorities });
+    // Сортировка внутри секций — выбранная в фильтрах (ревью 0.7.10, п.3).
+    body = sectionsView(state, visible, { onOpen, onDone, onMenu, onDragAction, onToggleSection, now, priorities, sort: state.filters.sort });
   } else {
     body = el('ul', {
       className: 'task-list',

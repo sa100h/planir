@@ -3001,6 +3001,33 @@ body.theme-light .drag-overlay {
   }
 }
 
+/* 0.7.12 (ревью 0.7.10, п.4): при prefers-reduced-motion обнуляем переходы
+   и анимации компонентов, добавленных в 0.7.10–0.7.11: шеврон секций,
+   фильтры-чипсы, лист быстрого создания и шторки. Только transform/opacity/
+   цвета — макет не меняется, движение исчезает. */
+@media (prefers-reduced-motion: reduce) {
+  .section-chevron,
+  .filter-chip,
+  .filter-select,
+  .quick-chip,
+  .quick-close,
+  .quick-submit,
+  .quick-more,
+  .sheet,
+  .sheet-mask,
+  .undo-toast,
+  .undo-toast-btn,
+  .undo-toast-close,
+  .q-move-btn,
+  .cal-seg-btn,
+  .cal-title-btn,
+  .month-picker-btn,
+  .month-picker-today {
+    transition: none;
+    animation: none;
+  }
+}
+
 .edit-screen .sheet-axes {
   display: flex;
   flex-direction: column;

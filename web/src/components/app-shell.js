@@ -233,10 +233,26 @@ export function createAppShell({ client, dataLayer, offlineStore, outbox, isStan
     }
   }
 
+  // «Подробнее…» → фокус на поле Title полной формы (ревью 0.7.10, п.1).
+  // Форма монтируется асинхронно (`mount()` рендерит после prefill), поэтому
+  // ждём появления поля с ограничением по времени; stub-DOM focus не имеет.
+  function focusCreateTitle(attempt = 0) {
+    const focus = (node) => {
+      if (!node || typeof node.focus !== 'function') return false;
+      node.focus();
+      return true;
+    };
+    const found = body.querySelector?.('form.screen input[name="title"]');
+    if (focus(found) || attempt >= 10) return;
+    setTimeout(() => focusCreateTitle(attempt + 1), 50);
+  }
+
   // Быстрое создание задачи по «+» (0.7.10): лист с заголовком и сроком.
   function openQuickAdd() {
     closeSheet();
     const created = createQuickAddSheet({
+      // Фокус при закрытии — на кнопку «+» в доке (ревью 0.7.10, п.1).
+      returnFocus: dock.root.querySelector('[data-role="add"]'),
       onCreate: async (payload) => {
         await client.post('/tasks', payload);
         quickSheet = null;
@@ -250,6 +266,9 @@ export function createAppShell({ client, dataLayer, offlineStore, outbox, isStan
         // Лист закроет show() → closeSheet(); сначала открываем форму с предзаполнением.
         screens.create?.prefill?.({ title: draft.title, dueDate: draft.dueDate });
         show('create');
+        // «Подробнее…» — фокус получает поле Title полной формы (ревью 0.7.10, п.1):
+        // форма монтируется асинхронно, поэтому ждём появления поля.
+        focusCreateTitle();
       },
       onClose: () => {
         quickSheet = null;
