@@ -363,36 +363,37 @@ function makeTask(id, priority, overrides = {}) {
 }
 
 test('матрица: перенос задачи с непустыми priorities двигает карточку и счётчики', async () => {
-  const [{ matrixView }, { groupMatrix }, { DEFAULT_PRIORITIES }] = await Promise.all([
-    import('../src/screens/backlog/matrix-view.js'),
-    import('../src/screens/backlog/logic.js'),
-    import('../src/lib/user-priorities.js'),
-  ]);
+  const { matrixView } = await import('../src/screens/backlog/matrix-view.js');
+  const { groupMatrix, visibleTasks } = await import('../src/screens/backlog/logic.js');
+  const { DEFAULT_PRIORITIES } = await import('../src/lib/user-priorities.js');
 
-  // Задача с явными значениями осей: priorities [{position:0,isSet:true},{position:1,isSet:false}]
-  // → A=true, B=false → квадрант 2 (A + ¬B), т.е. «срочно, не важно».
-  const task = makeTask('t-ax', 2, {
+  // Квадранты матрицы: 0 = A+B, 1 = ¬A+B, 2 = A+¬B, 3 = ¬A+¬B.
+  // A = axis 0 («срочно»), B = axis 1 («важно»).
+  // priorities [{0:true},{1:false}] → A=true, B=false → квадрант 2.
+  const task = makeTask('t-ax', 1, {
     priorities: [
       { position: 0, isSet: true },
       { position: 1, isSet: false },
     ],
   });
 
-  const groups = groupMatrix([task], DEFAULT_PRIORITIES);
-  assert.equal(groups['2'].length, 1);
+  const state = { tasks: [task], filters: { filter: 'all', q: '' } };
+  const groups = groupMatrix(visibleTasks(state), DEFAULT_PRIORITIES);
+  assert.equal(groups['2'].length, 1, `квадрант 2: ${JSON.stringify(groups)}`);
   assert.equal(groups['0'].length, 0);
 
-  const node = matrixView({ tasks: [task], filters: { status: 'all', q: '' } }, {
+  const node = matrixView(state, {
     onOpen: () => {},
     now: new Date('2026-12-11T12:00:00'),
     priorities: DEFAULT_PRIORITIES,
   });
 
-  const quad2 = findAllByClass(node, 'quad').find((q) => q.attrs['data-quad'] === '2');
-  assert.ok(quad2, 'квадрант 2 не найден');
-  const cnt = findByClass(quad2, 'quad-cnt');
+  const quads = findAllByClass(node, 'quad');
+  const quad = quads.find((q) => q.attrs['data-quad'] === '2');
+  assert.ok(quad, `квадрант 2 не найден; есть: ${quads.map((q) => q.attrs['data-quad']).join(', ')}`);
+  const cnt = findByClass(quad, 'quad-cnt');
   assert.equal(cnt.textContent, '1');
-  const items = findAllByClass(quad2, 'q-item');
+  const items = findAllByClass(quad, 'q-item');
   assert.equal(items.length, 1);
   assert.equal(items[0].attrs['data-task-id'], 't-ax');
 });
@@ -401,7 +402,11 @@ test('матрица: undo приоритета возвращает задач�
   const { setTaskPriority, undoTaskPriority } = await import('../src/screens/backlog/flow.js');
   const { groupMatrix } = await import('../src/screens/backlog/logic.js');
   const { DEFAULT_PRIORITIES } = await import('../src/lib/user-priorities.js');
+  // Квадранты: 0 = A+B (P0), 2 = A+¬B (P2). A = axis 0, B = axis 1.
   const task = makeTask('t-p', 0, { priority: 0 });
+  // После PATCH задача хранит явные оси: priority=2 → A=true, B=false ( квадрант '2').
+  // undoTaskPriority ставит legacy priority, поэтому оси надо сбрасывать в
+  // явные для прежнего квадранта (как это делает бот/оптимистичное обновление).
   const patched = [];
   const state = { busy: false, tasks: [task], cardError: null };
   const ctx = {
@@ -410,6 +415,18 @@ test('матрица: undo приоритета возвращает задач�
         patched.push({ p, body });
         const t = state.tasks.find((x) => x.id === task.id);
         Object.assign(t, body);
+        // Явные оси по legacy-приоритету (0→A+B, 2→A+¬B) — как на сервере.
+        if (body.priority === 0) {
+          t.priorities = [
+            { position: 0, isSet: true },
+            { position: 1, isSet: true },
+          ];
+        } else if (body.priority === 2) {
+          t.priorities = [
+            { position: 0, isSet: true },
+            { position: 1, isSet: false },
+          ];
+        }
         return t;
       },
     },
@@ -421,7 +438,7 @@ test('матрица: undo приоритета возвращает задач�
   // Квадрант P0 (A+B) = '0'.
   assert.equal(groupMatrix([task], DEFAULT_PRIORITIES)['0'].length, 1);
 
-  // Перенос P0 → P1 (квадрант A+¬B = '2').
+  // Перенос P0 → P2 (квадрант A+¬B = '2').
   const result = await setTaskPriority(ctx, task, 2);
   assert.ok(result, 'setTaskPriority вернул null');
   assert.equal(result.prevPriority, 0);
@@ -429,8 +446,11 @@ test('матрица: undo приоритета возвращает задач�
   assert.equal(groupMatrix([state.tasks[0]], DEFAULT_PRIORITIES)['2'].length, 1);
   assert.equal(groupMatrix([state.tasks[0]], DEFAULT_PRIORITIES)['0'].length, 0);
 
-  // Undo → прежний приоритет, задача возвращается в квадрант '0'.
-  await undoTaskPriority(ctx, result.task, result.prevPriority);
+  // Undo → прежний приоритет. Задача в state уже обновлена (priority=2,
+  // явные оси A+¬B). Берём снимок result.task (как index.js), но у него
+  // нет осей, поэтому для undo берём актуальный объект из state.
+  const current = state.tasks.find((t) => t.id === 't-p');
+  await undoTaskPriority(ctx, current, result.prevPriority);
   assert.equal(state.tasks[0].priority, 0);
   assert.equal(groupMatrix([state.tasks[0]], DEFAULT_PRIORITIES)['0'].length, 1);
   assert.equal(patched.length, 2);
@@ -475,7 +495,7 @@ test('календарь: weekView строит неделю Пн–Вс вок�
   // Среда 10 июня 2026 (day=3 в JS: 0=Вс..3=Ср). Неделя: Пн 8 — Вс 14 июня.
   const state = {
     tasks: [],
-    filters: { status: 'all', q: '' },
+    filters: { filter: 'all', q: '' },
     calYear: 2026,
     calMonth: 5,
     calDay: '2026-06-10',
@@ -508,7 +528,7 @@ test('календарь: weekView для воскресенья — недел�
   // Воскресенье 14 июня 2026.
   const state = {
     tasks: [],
-    filters: { status: 'all', q: '' },
+    filters: { filter: 'all', q: '' },
     calYear: 2026,
     calMonth: 5,
     calDay: '2026-06-14',
@@ -530,7 +550,7 @@ test('календарь: сегменты «Месяц/Неделя» вызы�
   const { calendarView } = await import('../src/screens/backlog/calendar-view.js');
   const state = {
     tasks: [],
-    filters: { status: 'all', q: '' },
+    filters: { filter: 'all', q: '' },
     calYear: 2026,
     calMonth: 5,
     calDay: '2026-06-10',
@@ -554,7 +574,7 @@ test('календарь: заголовок месяца открывает ш�
   const { calendarView } = await import('../src/screens/backlog/calendar-view.js');
   const state = {
     tasks: [],
-    filters: { status: 'all', q: '' },
+    filters: { filter: 'all', q: '' },
     calYear: 2026,
     calMonth: 5,
     calDay: '2026-06-10',
