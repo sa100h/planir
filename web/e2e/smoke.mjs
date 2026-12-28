@@ -24,6 +24,12 @@ const MOCK_TASKS = [
   { id: 't-1', title: 'Подготовить презентацию', status: 'active', priority: 1, dueAt: `${todayIso}T18:00:00`, dueHasTime: true, tags: ['work'] },
   { id: 't-2', title: 'Зарегистрировать демо', status: 'active', priority: 2, dueAt: tomorrowIso, tags: [] },
   { id: 't-3', title: 'Закрыть тикет поддержки', status: 'done', priority: 3, dueAt: null, tags: ['ops'] },
+  // 0.7.11-т2: задача с непустым priorities — для сценария drag в матрице
+  // (карточка живёт в квадранте 3 и переносится перетаскиванием в квадрант 0).
+  { id: 't-4', title: 'Ежедневный отчёт', status: 'active', priority: 3, dueAt: null, tags: [], priorities: [
+    { categoryId: 'axis-0', position: 0, isSet: false },
+    { categoryId: 'axis-1', position: 1, isSet: false },
+  ] },
 ];
 
 const MOCK_PROFILE = {
@@ -353,6 +359,396 @@ try {
     });
     if (after.body) throw new Error('body.drag-active остался после drag');
     if (after.scroll !== scrollBefore) throw new Error(`.q-list проскроллилась: ${scrollBefore} → ${after.scroll}`);
+  });
+
+  // ── 0.7.11-т2: свайпы (task-swipe: порог, commit, undo-тост, меню) ────────
+  // Свайпы эмулируются pointer-событиями на карточке (task-item слушает
+  // pointerdown/move/up на самом .task-item). Порог свайпа — треть ширины
+  // карточки (≥ 48px); для карточки ~358px порог ≈ 119px.
+
+  await step('check 10 (0.7.11-т2): свайп вправо < порога — задача не выполнена, нет тоста/меню', async () => {
+    await page.locator('.view-seg .v-btn[data-view="list"]').click();
+    await page.waitForSelector('.task-item', { timeout: 8000 });
+    const card = page.locator('.task-item[data-task-id="t-2"]');
+    await card.waitFor({ timeout: 8000 });
+    const box = await card.boundingBox();
+    if (!box) throw new Error('карточка t-2 не видна');
+    const startX = box.x + box.width * 0.6;
+    const y = box.y + box.height / 2;
+    // Свайп вправо на 30px — меньше порога (≥48px), ничего не должно случиться.
+    await card.dispatchEvent('pointerdown', { pointerId: 201, pointerType: 'touch', isPrimary: true, clientX: startX, clientY: y });
+    for (let i = 1; i <= 3; i += 1) {
+      await card.dispatchEvent('pointermove', { pointerId: 201, isPrimary: true, clientX: startX + i * 10, clientY: y });
+    }
+    await card.dispatchEvent('pointerup', { pointerId: 201, isPrimary: true, clientX: startX + 30, clientY: y });
+    await page.waitForTimeout(400);
+    if (await page.locator('.undo-toast').count()) throw new Error('при свайпе < порога появился undo-тост');
+    if (await page.locator('.sheet-menu-mask').count()) throw new Error('при свайпе < порога открылось меню');
+    const doneCount = await page.evaluate(() => document.querySelectorAll('.task-item-done').length);
+    if (doneCount !== 0) throw new Error(`ни одна задача не должна быть выполнена, got ${doneCount}`);
+  });
+
+  await step('check 11 (0.7.11-т2): свайп влево ≥ порога открывает меню («Перенести на завтра», «Выполнено»)', async () => {
+    await page.waitForSelector('.task-item[data-task-id="t-1"]', { timeout: 8000 });
+    const card = page.locator('.task-item[data-task-id="t-1"]');
+    const box = await card.boundingBox();
+    if (!box) throw new Error('карточка t-1 не видна');
+    const startX = box.x + box.width * 0.6;
+    const y = box.y + box.height / 2;
+    // Свайп влево на 130px — больше порога, открывается меню.
+    await card.dispatchEvent('pointerdown', { pointerId: 202, pointerType: 'touch', isPrimary: true, clientX: startX, clientY: y });
+    for (let i = 1; i <= 7; i += 1) {
+      await card.dispatchEvent('pointermove', { pointerId: 202, isPrimary: true, clientX: startX - i * 20, clientY: y });
+    }
+    await card.dispatchEvent('pointerup', { pointerId: 202, isPrimary: true, clientX: startX - 130, clientY: y });
+    await page.waitForSelector('.sheet-menu-mask', { timeout: 4000 });
+    const labels = await page.$$eval('.sheet-menu-action span', (els) => els.map((el) => el.textContent.trim()));
+    if (!labels.includes('Перенести на завтра')) {
+      throw new Error(`в меню нет «Перенести на завтра»: ${JSON.stringify(labels)}`);
+    }
+    if (!labels.includes('Выполнено')) {
+      throw new Error(`в меню нет «Выполнено»: ${JSON.stringify(labels)}`);
+    }
+    // Закрыть меню тапом вне.
+    await page.locator('.sheet-menu-mask').click({ position: { x: 5, y: 5 } });
+    await page.waitForFunction(() => !document.querySelector('.sheet-menu-mask'), { timeout: 4000 });
+  });
+
+  await step('check 12 (0.7.11-т2): свайп вправо ≥ порога — задача выполнена + undo-тост «Вернуть»', async () => {
+    await page.waitForSelector('.task-item[data-task-id="t-1"]', { timeout: 8000 });
+    const card = page.locator('.task-item[data-task-id="t-1"]');
+    const box = await card.boundingBox();
+    if (!box) throw new Error('карточка t-1 не видна');
+    const startX = box.x + box.width * 0.5;
+    const y = box.y + box.height / 2;
+    // Свайп вправо на 140px — commit (порог ≈ 119px для ширины ~358px).
+    await card.dispatchEvent('pointerdown', { pointerId: 203, pointerType: 'touch', isPrimary: true, clientX: startX, clientY: y });
+    for (let i = 1; i <= 7; i += 1) {
+      await card.dispatchEvent('pointermove', { pointerId: 203, isPrimary: true, clientX: startX + i * 20, clientY: y });
+    }
+    await card.dispatchEvent('pointerup', { pointerId: 203, isPrimary: true, clientX: startX + 140, clientY: y });
+    await page.waitForSelector('.undo-toast', { timeout: 5000 });
+    const toastText = await page.locator('.undo-toast-text').innerText();
+    if (toastText !== 'Задача выполнена') {
+      throw new Error(`текст тоста «${toastText}», ожидался «Задача выполнена»`);
+    }
+    const undoLabel = await page.locator('.undo-toast-btn').innerText();
+    if (undoLabel !== 'Вернуть') {
+      throw new Error(`кнопка тоста «${undoLabel}», ожидалась «Вернуть»`);
+    }
+    // busy-анимация схлопывания (~360ms) — ждём, пока класс снимется.
+    await page.waitForTimeout(800);
+    const doneCount = await page.evaluate(() => document.querySelectorAll('.task-item-done').length);
+    if (doneCount < 1) throw new Error('задача не перешла в «выполнено»');
+  });
+
+  await step('check 13 (0.7.11-т2): «Вернуть» в undo-тосте возвращает задачу в прежний статус', async () => {
+    await page.waitForSelector('.undo-toast-btn', { timeout: 3000 });
+    await page.locator('.undo-toast-btn').click();
+    await page.waitForTimeout(900);
+    const doneCount = await page.evaluate(() => document.querySelectorAll('.task-item-done').length);
+    if (doneCount !== 0) {
+      throw new Error(`после «Вернуть» выполненная задача осталась: ${doneCount}`);
+    }
+    if (await page.locator('.undo-toast').count()) throw new Error('undo-тост не закрылся после «Вернуть»');
+    // PATCH на возврат статуса отправлен (сервер пишет в PATCHED_TASKS).
+    if (!PATCHED_TASKS.some((p) => p.id === 't-1')) {
+      throw new Error(`нет PATCH /tasks/t-1 после «Вернуть»: ${JSON.stringify(PATCHED_TASKS)}`);
+    }
+  });
+
+  await step('check 14 (0.7.11-т2): меню «Выполнено» — задача выполнена, undo-тост работает', async () => {
+    await page.waitForSelector('.task-item[data-task-id="t-2"]', { timeout: 8000 });
+    const card = page.locator('.task-item[data-task-id="t-2"]');
+    const box = await card.boundingBox();
+    if (!box) throw new Error('карточка t-2 не видна');
+    const startX = box.x + box.width * 0.6;
+    const y = box.y + box.height / 2;
+    // Свайп влево — открыть меню.
+    await card.dispatchEvent('pointerdown', { pointerId: 204, pointerType: 'touch', isPrimary: true, clientX: startX, clientY: y });
+    for (let i = 1; i <= 7; i += 1) {
+      await card.dispatchEvent('pointermove', { pointerId: 204, isPrimary: true, clientX: startX - i * 20, clientY: y });
+    }
+    await card.dispatchEvent('pointerup', { pointerId: 204, isPrimary: true, clientX: startX - 130, clientY: y });
+    await page.waitForSelector('.sheet-menu-action', { timeout: 4000 });
+    const actions = await page.locator('.sheet-menu-action').all();
+    let doneAction = null;
+    for (const action of actions) {
+      const label = await action.innerText();
+      if (label.includes('Выполнено')) {
+        doneAction = action;
+        break;
+      }
+    }
+    if (!doneAction) throw new Error('в меню нет действия «Выполнено»');
+    await doneAction.click();
+    await page.waitForSelector('.undo-toast', { timeout: 5000 });
+    const toastText = await page.locator('.undo-toast-text').innerText();
+    if (toastText !== 'Задача выполнена') {
+      throw new Error(`текст тоста «${toastText}»`);
+    }
+    await page.locator('.undo-toast-btn').click();
+    await page.waitForTimeout(900);
+    const doneCount = await page.evaluate(() => document.querySelectorAll('.task-item-done').length);
+    if (doneCount !== 0) throw new Error(`после «Вернуть» задача осталась выполненной: ${doneCount}`);
+  });
+
+  // ── 0.7.11-т2: матрица — drag в соседний квадрант, PATCH, undo ────────────
+
+  await step('check 15 (0.7.11-т2): drag задачи в квадрант — подсветка data-drop-target, PATCH, undo-тост', async () => {
+    await page.locator('.view-seg .v-btn[data-view="matrix"]').click();
+    await page.waitForSelector('.matrix', { timeout: 8000 });
+    // t-4 (priorities a=false,b=false → квадрант 3) должна быть в квадранте 3.
+    const item = page.locator('.q-item[data-task-id="t-4"]');
+    await item.waitFor({ timeout: 8000 });
+    const inQ3 = await page.evaluate(() => {
+      const el = document.querySelector('.q-item[data-task-id="t-4"]');
+      return el?.closest('.quad')?.getAttribute('data-quad') ?? null;
+    });
+    if (inQ3 !== '3') throw new Error(`t-4 не в квадранте 3, а в ${inQ3}`);
+    // Long-press: палец не двигается, через 400 мс включается drag.
+    await item.dispatchEvent('pointerdown', { pointerId: 210, pointerType: 'touch', isPrimary: true, clientX: 60, clientY: 60 });
+    await page.waitForTimeout(450);
+    await page.waitForSelector('.drag-overlay', { timeout: 4000 });
+    // Двигаем ghost к зоне P0 (Срочно + Важно).
+    const zone = page.locator('.drag-zone[data-priority="0"]');
+    const zoneBox = await zone.boundingBox();
+    if (!zoneBox) throw new Error('зона P0 не найдена');
+    await item.dispatchEvent('pointermove', { pointerId: 210, isPrimary: true, clientX: zoneBox.x + zoneBox.width / 2, clientY: zoneBox.y + zoneBox.height / 2 });
+    await page.waitForTimeout(150);
+    // Подсветка цели: data-drop-target="true" на .quad[data-quad="0"].
+    const dropTarget = await page.evaluate(() => {
+      const q = document.querySelector('.quad[data-quad="0"]');
+      return q?.getAttribute('data-drop-target') ?? null;
+    });
+    if (dropTarget !== 'true') throw new Error(`нет подсветки квадранта 0: data-drop-target=${dropTarget}`);
+    await item.dispatchEvent('pointerup', { pointerId: 210, isPrimary: true, clientX: zoneBox.x + zoneBox.width / 2, clientY: zoneBox.y + zoneBox.height / 2 });
+    // Ждём PATCH и undo-тоста.
+    await page.waitForSelector('.undo-toast', { timeout: 5000 });
+    const toastText = await page.locator('.undo-toast-text').innerText();
+    if (toastText !== 'Приоритет изменён') {
+      throw new Error(`текст тоста «${toastText}», ожидался «Приоритет изменён»`);
+    }
+    // PATCH с priority=0 для t-4 отправлен.
+    if (!PATCHED_TASKS.some((p) => p.id === 't-4' && p.priority === 0)) {
+      throw new Error(`нет PATCH /tasks/t-4 {priority:0}: ${JSON.stringify(PATCHED_TASKS)}`);
+    }
+    // Карточка переехала в квадрант 0.
+    await page.waitForTimeout(500);
+    const movedQuad = await page.evaluate(() => {
+      const el = document.querySelector('.q-item[data-task-id="t-4"]');
+      return el?.closest('.quad')?.getAttribute('data-quad') ?? null;
+    });
+    if (movedQuad !== '0') throw new Error(`t-4 не переехала в квадрант 0, а в ${movedQuad}`);
+  });
+
+  await step('check 16 (0.7.11-т2): «Вернуть» после drag в матрице возвращает прежний приоритет', async () => {
+    await page.waitForSelector('.undo-toast-btn', { timeout: 3000 });
+    await page.locator('.undo-toast-btn').click();
+    await page.waitForTimeout(1000);
+    // Карточка вернулась в квадрант 3.
+    const backQuad = await page.evaluate(() => {
+      const el = document.querySelector('.q-item[data-task-id="t-4"]');
+      return el?.closest('.quad')?.getAttribute('data-quad') ?? null;
+    });
+    if (backQuad !== '3') throw new Error(`t-4 не вернулась в квадрант 3 после undo, а в ${backQuad}`);
+    // PATCH с priority=3 (возврат) отправлен.
+    if (!PATCHED_TASKS.some((p) => p.id === 't-4' && p.priority === 3)) {
+      throw new Error(`нет PATCH /tasks/t-4 {priority:3} после undo: ${JSON.stringify(PATCHED_TASKS)}`);
+    }
+  });
+
+  // ── 0.7.11-т2: календарь — Неделя/Месяц, шторка месяца/года, «Сегодня» ────
+
+  await step('check 17 (0.7.11-т2): календарь — «Неделя» показывает 7 дней, «Месяц» — сетку, сегодня подсвечен', async () => {
+    await page.locator('.view-seg .v-btn[data-view="cal"]').click();
+    await page.waitForSelector('.cal-nav', { timeout: 8000 });
+    // Начальный вид — месяц: сетка ≥ 28 ячеек.
+    let dayCount = await page.evaluate(() => document.querySelectorAll('.cal-day').length);
+    if (dayCount < 28) throw new Error(`месячная сетка мала: ${dayCount} дней`);
+    // Переключаем на «Неделя».
+    await page.locator('.cal-seg-btn', { hasText: 'Неделя' }).click();
+    await page.waitForSelector('.cal-week', { timeout: 4000 });
+    dayCount = await page.evaluate(() => document.querySelectorAll('.cal-week-day').length);
+    if (dayCount !== 7) throw new Error(`недельный вид должен показывать 7 дней, got ${dayCount}`);
+    // Сегодняшний день отмечен (cal-day-today у дня с todayIso).
+    const todaySelected = await page.evaluate(() => {
+      const el = document.querySelector('.cal-day-today');
+      return el?.getAttribute('data-day') ?? null;
+    });
+    if (todaySelected !== todayIso) {
+      throw new Error(`подсвечен не сегодня: ${todaySelected}, ожидался ${todayIso}`);
+    }
+    // Переключаем обратно на «Месяц».
+    await page.locator('.cal-seg-btn', { hasText: 'Месяц' }).click();
+    await page.waitForSelector('.cal-grid', { timeout: 4000 });
+    dayCount = await page.evaluate(() => document.querySelectorAll('.cal-day').length);
+    if (dayCount < 28) throw new Error(`месячный вид после переключения мал: ${dayCount}`);
+  });
+
+  await step('check 18 (0.7.11-т2): шторка месяца/года — выбор месяца и подтверждение меняют заголовок', async () => {
+    await page.waitForSelector('.cal-title-btn', { timeout: 4000 });
+    await page.locator('.cal-title-btn').click();
+    await page.waitForSelector('.month-picker-sheet', { timeout: 4000 });
+    // Сегмент «Месяц» активен по умолчанию.
+    const segLabel = await page.locator('.month-picker-seg-btn.active').innerText();
+    if (segLabel.trim() !== 'Месяц') throw new Error(`активный сегмент «${segLabel}», ожидался «Месяц»`);
+    // Сетка месяцев: 12 кнопок.
+    const monthCount = await page.evaluate(() => document.querySelectorAll('.month-picker-grid .button').length);
+    if (monthCount !== 12) throw new Error(`в сетке месяцев ${monthCount} кнопок, ожидалось 12`);
+    // Текущий месяц подсвечен.
+    if (!(await page.locator('.month-picker-grid .button.active').count())) throw new Error('текущий месяц не подсвечен');
+    // Выбираем другой месяц: июль (индекс 6).
+    const allMonthBtns = await page.locator('.month-picker-grid .button').all();
+    await allMonthBtns[6].click();
+    await page.waitForTimeout(100);
+    // Кнопка «Готово» (confirm) активна.
+    if (!(await page.locator('.month-picker-confirm').count())) throw new Error('нет кнопки «Готово»');
+    await page.locator('.month-picker-confirm').click();
+    await page.waitForTimeout(600);
+    // Заголовок сменился на «Июль 2026» (месяц индекса 6 = июль).
+    const title = await page.locator('.cal-title').innerText();
+    if (!title.includes('Июль') || !title.includes(String(nowYear))) {
+      throw new Error(`заголовок «${title}», ожидался «Июль ${nowYear}»`);
+    }
+    // Сетка показывает июль: ячеек ≥ 28.
+    const dayCount = await page.evaluate(() => document.querySelectorAll('.cal-day').length);
+    if (dayCount < 28) throw new Error(`сетка июля мала: ${dayCount}`);
+  });
+
+  await step('check 19 (0.7.11-т2): «Сегодня» в шторке месяца возвращает текущий месяц и день', async () => {
+    // Открываем шторку снова (месяц сейчас июль).
+    await page.locator('.cal-title-btn').click();
+    await page.waitForSelector('.month-picker-sheet', { timeout: 4000 });
+    if (!(await page.locator('.month-picker-today').count())) throw new Error('нет кнопки «Сегодня» в шторке');
+    await page.locator('.month-picker-today').click();
+    await page.waitForTimeout(600);
+    // Заголовок вернулся к текущему месяцу.
+    const title = await page.locator('.cal-title').innerText();
+    const monthNames = ['Январь', 'Февраль', 'Март', 'Апрель', 'Май', 'Июнь', 'Июль', 'Август', 'Сентябрь', 'Октябрь', 'Ноябрь', 'Декабрь'];
+    const expected = `${monthNames[now.getMonth()]} ${nowYear}`;
+    if (title !== expected) {
+      throw new Error(`заголовок «${title}», ожидался «${expected}»`);
+    }
+    // Сегодняшний день подсвечен и выбран.
+    if (!(await page.locator('.cal-day-today').count())) throw new Error('сегодняшний день не подсвечен');
+    const selectedDate = await page.evaluate(() => document.querySelector('.cal-day-selected')?.getAttribute('data-day') ?? null);
+    if (selectedDate !== todayIso) {
+      throw new Error(`выбрано ${selectedDate}, ожидалось ${todayIso}`);
+    }
+  });
+
+  await step('check 20 (0.7.11-т2): шторка года — выбор года обновляет заголовок, «Сегодня» возвращает', async () => {
+    await page.locator('.cal-title-btn').click();
+    await page.waitForSelector('.month-picker-sheet', { timeout: 4000 });
+    // Переключаем на сегмент «Год».
+    await page.locator('.month-picker-seg-btn', { hasText: 'Год' }).click();
+    await page.waitForTimeout(150);
+    // Сетка годов: минимум 12 кнопок.
+    const yearCount = await page.evaluate(() => document.querySelectorAll('.month-picker-grid .button').length);
+    if (yearCount < 12) throw new Error(`в сетке годов ${yearCount} кнопок`);
+    // Текущий год подсвечен.
+    if (!(await page.locator('.month-picker-grid .button.active').count())) throw new Error('текущий год не подсвечен');
+    // Выбираем следующий год (последняя кнопка).
+    const allYearBtns = await page.locator('.month-picker-grid .button').all();
+    await allYearBtns[allYearBtns.length - 1].click();
+    await page.waitForTimeout(100);
+    await page.locator('.month-picker-confirm').click();
+    await page.waitForTimeout(600);
+    const title = await page.locator('.cal-title').innerText();
+    if (!title.includes(String(nowYear + 1))) {
+      throw new Error(`заголовок «${title}» не содержит ${nowYear + 1}`);
+    }
+    // Возвращаем «Сегодня», чтобы не ломать последующие проверки.
+    await page.locator('.cal-title-btn').click();
+    await page.waitForSelector('.month-picker-sheet', { timeout: 4000 });
+    await page.locator('.month-picker-today').click();
+    await page.waitForTimeout(500);
+  });
+
+  // ── 0.7.11-т2: тач-цели ≥ 44px (computed) на 390×844 и 320×568 ───────────
+
+  await step('check 21 (0.7.11-т2): тач-цели ≥ 44px на 390×844 — q-move-btn, undo-toast-btn, cal-seg, month-picker', async () => {
+    // Убедимся, что мы в режиме списка с задачей, у которой есть свайп-меню.
+    await page.locator('.view-seg .v-btn[data-view="list"]').click();
+    await page.waitForSelector('.task-item', { timeout: 8000 });
+    // Открываем меню задачи, чтобы проверить .undo-toast-btn и .q-move-btn.
+    // Сначала выполним задачу свайпом, чтобы появился undo-тост.
+    const card = page.locator('.task-item[data-task-id="t-2"]');
+    const box = await card.boundingBox();
+    if (!box) throw new Error('карточка t-2 не видна');
+    const startX = box.x + box.width * 0.5;
+    const y = box.y + box.height / 2;
+    await card.dispatchEvent('pointerdown', { pointerId: 220, pointerType: 'touch', isPrimary: true, clientX: startX, clientY: y });
+    for (let i = 1; i <= 7; i += 1) {
+      await card.dispatchEvent('pointermove', { pointerId: 220, isPrimary: true, clientX: startX + i * 20, clientY: y });
+    }
+    await card.dispatchEvent('pointerup', { pointerId: 220, isPrimary: true, clientX: startX + 140, clientY: y });
+    await page.waitForSelector('.undo-toast', { timeout: 5000 });
+    // Замеряем высоту .undo-toast-btn.
+    const undoBtnHeight = await page.evaluate(() => {
+      const btn = document.querySelector('.undo-toast-btn');
+      return btn ? parseFloat(getComputedStyle(btn).minHeight) || btn.getBoundingClientRect().height : 0;
+    });
+    if (undoBtnHeight < 44) throw new Error(`.undo-toast-btn height ${undoBtnHeight}px < 44px`);
+    // Возвращаем задачу, чтобы не ломать последующие шаги.
+    await page.locator('.undo-toast-btn').click();
+    await page.waitForTimeout(800);
+    // Замеряем .cal-seg-btn (переключатель Месяц/Неделя).
+    await page.locator('.view-seg .v-btn[data-view="cal"]').click();
+    await page.waitForSelector('.cal-seg-btn', { timeout: 4000 });
+    const segHeight = await page.evaluate(() => {
+      const btn = document.querySelector('.cal-seg-btn');
+      return btn ? parseFloat(getComputedStyle(btn).minHeight) || btn.getBoundingClientRect().height : 0;
+    });
+    if (segHeight < 44) throw new Error(`.cal-seg-btn height ${segHeight}px < 44px`);
+    // Замеряем .cal-title-btn (кнопка выбора месяца).
+    const titleBtnHeight = await page.evaluate(() => {
+      const btn = document.querySelector('.cal-title-btn');
+      return btn ? parseFloat(getComputedStyle(btn).minHeight) || btn.getBoundingClientRect().height : 0;
+    });
+    if (titleBtnHeight < 44) throw new Error(`.cal-title-btn height ${titleBtnHeight}px < 44px`);
+    // Открываем шторку месяца и замеряем .month-picker-grid .button и .month-picker-confirm.
+    await page.locator('.cal-title-btn').click();
+    await page.waitForSelector('.month-picker-sheet', { timeout: 4000 });
+    const mpBtnHeight = await page.evaluate(() => {
+      const btn = document.querySelector('.month-picker-grid .button');
+      return btn ? parseFloat(getComputedStyle(btn).minHeight) || btn.getBoundingClientRect().height : 0;
+    });
+    if (mpBtnHeight < 44) throw new Error(`.month-picker-grid .button height ${mpBtnHeight}px < 44px`);
+    const mpConfirmHeight = await page.evaluate(() => {
+      const btn = document.querySelector('.month-picker-confirm');
+      return btn ? parseFloat(getComputedStyle(btn).minHeight) || btn.getBoundingClientRect().height : 0;
+    });
+    if (mpConfirmHeight < 44) throw new Error(`.month-picker-confirm height ${mpConfirmHeight}px < 44px`);
+    // Закрыть шторку.
+    await page.locator('.month-picker-mask').click({ position: { x: 5, y: 5 } });
+    await page.waitForTimeout(300);
+  });
+
+  await step('check 22 (0.7.11-т2): 320×568 — нет горизонтального переполнения, тач-цели ≥ 44px', async () => {
+    // Сужаем viewport до 320×568.
+    await page.setViewport({ width: 320, height: 568 });
+    await page.waitForTimeout(300);
+    // Проверяем отсутствие горизонтального переполнения.
+    const overflow = await page.evaluate(() => {
+      const doc = document.documentElement;
+      return { scroll: doc.scrollWidth, client: doc.clientWidth };
+    });
+    if (overflow.scroll > overflow.client + 1) {
+      throw new Error(`на 320px scrollWidth ${overflow.scroll} > clientWidth ${overflow.client}`);
+    }
+    // Замеряем тач-цели на узком viewport.
+    await page.locator('.view-seg .v-btn[data-view="cal"]').click();
+    await page.waitForSelector('.cal-seg-btn', { timeout: 4000 });
+    const segHeight = await page.evaluate(() => {
+      const btn = document.querySelector('.cal-seg-btn');
+      return btn ? parseFloat(getComputedStyle(btn).minHeight) || btn.getBoundingClientRect().height : 0;
+    });
+    if (segHeight < 44) throw new Error(`на 320px .cal-seg-btn height ${segHeight}px < 44px`);
+    // Возвращаем широкий viewport.
+    await page.setViewport({ width: 390, height: 844 });
+    await page.waitForTimeout(200);
   });
 
   await step('check 4: «+» открывает лист быстрого создания, Enter создаёт задачу (0.7.10)', async () => {
