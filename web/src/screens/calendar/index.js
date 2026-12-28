@@ -20,6 +20,7 @@ import { el, mount } from '../../components/dom.js';
 import { confirmAction } from '../../components/confirm.js';
 import { createDataLayer } from '../../offline/data.js';
 import { renderCalendarList, renderConnectionForm, CONNECTION_HINT } from './sections.js';
+import { createPullToRefresh } from '../../components/pull-to-refresh.js';
 
 // Переносим подсказку формы из sections.js, чтобы внешний импорт не менялся.
 export { CONNECTION_HINT };
@@ -47,6 +48,7 @@ export function createCalendarScreen({ client, container, data = null }) {
   // Через слой данных (ТЗ §5.3): календари — сетевые сущности, но всё же
   // читаются через слой (а не напрямую из fetch).
   const dataLayer = data ?? createDataLayer({ api: client });
+  let ptr = null; // pull-to-refresh component
   const state = {
     calendars: [],
     loading: false,
@@ -233,6 +235,23 @@ export function createCalendarScreen({ client, container, data = null }) {
     /** Показать экран и загрузить список календарей. */
     async mount() {
       await load();
+      // Инициализировать pull-to-refresh после первого рендера.
+      if (!ptr && typeof container !== 'undefined') {
+        ptr = createPullToRefresh({
+          container,
+          onRefresh: async () => {
+            await load();
+          },
+          onSuccess: () => {
+            // Успех — индикатор уже скрыт компонентом.
+          },
+          onError: (error) => {
+            // Ошибка — показать уведомление (если нужно).
+            console.error('Calendar pull-to-refresh failed:', error);
+          },
+          isEmpty: () => state.calendars.length === 0,
+        });
+      }
     },
     /** Перезагрузить список. */
     async reload() {

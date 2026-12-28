@@ -254,7 +254,9 @@ export async function undoTaskPriority(ctx, task, prevPriority) {
 
 /**
  * Перенести задачу на завтра (меню «Перенести на завтра»).
- * Оптимистично меняет dueDate на завтра.
+ * Оптимистично меняет dueAt на завтра. Бэкенд знает только `dueAt`
+ * (ISO-дата, `due_has_time=false` — срок без времени, как в quick-add):
+ * поле `dueDate` сервер молча игнорирует, задача бы не перенеслась.
  *
  * @param {BacklogContext} ctx
  * @param {object} task
@@ -264,15 +266,18 @@ export async function rescheduleTomorrow(ctx, task) {
   if (!task || state.busy) {
     return null;
   }
-  // Локальная дата «завтра» (без UTC-сдвига)
+  // Локальная дата «завтра» (без UTC-сдвига) — начало дня, ISO в UTC.
   const tomorrow = new Date();
   tomorrow.setDate(tomorrow.getDate() + 1);
-  const tomorrowStr = `${tomorrow.getFullYear()}-${String(tomorrow.getMonth() + 1).padStart(2, '0')}-${String(tomorrow.getDate()).padStart(2, '0')}`;
+  const tomorrowStart = new Date(tomorrow.getFullYear(), tomorrow.getMonth(), tomorrow.getDate(), 0, 0, 0, 0);
+  const dueAt = tomorrowStart.toISOString();
+  // Прежний срок в ISO (для undo) или null, если срока не было.
+  const prevDueAt = task.dueAt ?? null;
   state.busy = true;
-  const rollback = optimisticUpdate(state, task.id, { dueDate: tomorrowStr });
+  const rollback = optimisticUpdate(state, task.id, { dueAt, dueHasTime: false });
   render();
   try {
-    const saved = await client.patch(`/tasks/${task.id}`, { dueDate: tomorrowStr });
+    const saved = await client.patch(`/tasks/${task.id}`, { dueAt, dueHasTime: false });
     const index = state.tasks.findIndex((item) => item.id === task.id);
     if (index >= 0) {
       state.tasks[index] = saved;
@@ -280,7 +285,7 @@ export async function rescheduleTomorrow(ctx, task) {
     state.cardError = null;
   } catch (error) {
     if (isRetryableError(error) && ctx.outbox) {
-      await ctx.outbox.enqueueUpdate(task, { dueDate: tomorrowStr }, { baseUpdatedAt: task.updatedAt });
+      await ctx.outbox.enqueueUpdate(task, { dueAt, dueHasTime: false }, { baseUpdatedAt: task.updatedAt });
       markPending(state, task.id);
       state.cardError = null;
     } else {
@@ -292,7 +297,7 @@ export async function rescheduleTomorrow(ctx, task) {
     state.busy = false;
     render();
   }
-  return { task, prevDueDate: task.dueDate ?? null };
+  return { task, prevDueAt };
 }
 
 /**

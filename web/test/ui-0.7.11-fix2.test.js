@@ -314,37 +314,49 @@ globalThis.Date = FakeDate;
 
 // rescheduleTomorrow возвращает исходную ссылку `task` (обновлённую в
 // state.tasks) — результат берём из state.tasks.
-test('rescheduleTomorrow: ставит завтрашнюю локальную дату и возвращает prevDueDate', async () => {
+// Бэкенд знает только dueAt (ISO): PATCH уходит с dueAt + dueHasTime=false.
+test('rescheduleTomorrow: ставит завтрашнюю локальную дату и возвращает prevDueAt', async () => {
   const { rescheduleTomorrow } = await import('../src/screens/backlog/flow.js');
-  const task = { id: 't1', title: 'Test', status: 'todo', priority: 1, dueDate: '2026-12-14' };
+  const prevDueAt = '2026-12-14T00:00:00.000Z';
+  const task = { id: 't1', title: 'Test', status: 'todo', priority: 1, dueAt: prevDueAt, dueHasTime: false };
   const { ctx, patched } = makeFlowCtx([task]);
 
   const result = await rescheduleTomorrow(ctx, task);
   assert.ok(result, 'rescheduleTomorrow вернул null');
-  assert.equal(result.prevDueDate, '2026-12-14');
+  assert.equal(result.prevDueAt, prevDueAt);
   const saved = ctx.state.tasks.find((t) => t.id === 't1');
   // Дата «завтра» — локальная: сравниваем с локальным завтрашним днём.
   const tomorrow = new OrigDate(TZ_TODAY.getTime());
   tomorrow.setDate(tomorrow.getDate() + 1);
-  const expected = `${tomorrow.getFullYear()}-${String(tomorrow.getMonth() + 1).padStart(2, '0')}-${String(tomorrow.getDate()).padStart(2, '0')}`;
-  assert.equal(saved.dueDate, expected);
+  const expected = new OrigDate(
+    tomorrow.getFullYear(),
+    tomorrow.getMonth(),
+    tomorrow.getDate(),
+    0, 0, 0, 0,
+  ).toISOString();
+  assert.equal(saved.dueAt, expected);
+  assert.equal(saved.dueHasTime, false);
   assert.equal(patched.length, 1);
   assert.equal(patched[0].p, '/tasks/t1');
-  assert.equal(patched[0].body.dueDate, expected);
+  // Сервер знает только dueAt — поле dueDate не должно уходить.
+  assert.equal(patched[0].body.dueAt, expected);
+  assert.equal(patched[0].body.dueDate, undefined);
+  assert.equal(patched[0].body.dueHasTime, false);
 });
 
-test('rescheduleTomorrow: undo возвращает прежний dueDate (через PATCH)', async () => {
+test('rescheduleTomorrow: undo возвращает прежний dueAt (через PATCH)', async () => {
   const { rescheduleTomorrow } = await import('../src/screens/backlog/flow.js');
-  const task = { id: 't1', title: 'Test', status: 'todo', priority: 1, dueDate: '2026-12-15' };
+  const prevDueAt = '2026-12-15T00:00:00.000Z';
+  const task = { id: 't1', title: 'Test', status: 'todo', priority: 1, dueAt: prevDueAt, dueHasTime: false };
   const { ctx, patched } = makeFlowCtx([task]);
 
   const result = await rescheduleTomorrow(ctx, task);
   assert.ok(result);
-  // Undo (как в index.js): PATCH прежним dueDate.
-  assert.equal(result.prevDueDate, '2026-12-15');
-  await ctx.client.patch(`/tasks/${result.task.id}`, { dueDate: result.prevDueDate });
+  // Undo (как в index.js): PATCH прежним dueAt.
+  assert.equal(result.prevDueAt, prevDueAt);
+  await ctx.client.patch(`/tasks/${result.task.id}`, { dueAt: result.prevDueAt });
   assert.equal(patched.length, 2);
-  assert.equal(patched[1].body.dueDate, '2026-12-15');
+  assert.equal(patched[1].body.dueAt, prevDueAt);
 });
 
 // --- 5. Матрица: перенос с undo при непустых task.priorities -------------------
