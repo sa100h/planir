@@ -275,3 +275,121 @@ body.kit-board {
   border-radius: 16px;
   border: 1px solid var(--border);
 }
+
+/* --- 0.7.11: превью свайпов, матрицы и календаря ------------------------- */
+
+/* Undo-тост: показывается через showUndoToast с ms=0 (без автоскрытия). */
+.kit-toast-preview {
+  min-height: 64px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.kit-toast-preview .undo-toast {
+  position: static;
+  transform: none;
+  max-width: 100%;
+}
+
+/* Сетка матрицы в превью: 2×2 квадранта как в экране, но в узкой колонке. */
+.kit-matrix-preview .matrix {
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+
+.kit-matrix-preview .quad {
+  min-height: 120px;
+  padding: 8px;
+}
+
+/* Карточка в drag-состоянии (класс как у attachTaskDrag: .q-item-dragging). */
+.kit-matrix-preview .q-item-dragging {
+  opacity: 0.55;
+  outline: 2px dashed var(--accent);
+}
+
+/* Шторка месяца/года внутри карточки: маска static, лист виден целиком. */
+.kit-sheet-preview .sheet-mask {
+  position: static;
+  display: flex;
+  background: transparent;
+  padding: 0;
+}
+
+.kit-sheet-preview .sheet {
+  border-radius: 14px;
+  border: 1px solid var(--border);
+  max-height: 340px;
+  overflow-y: auto;
+}
+
+/* Сегменты «Месяц / Год» внутри шторки (классы из month-picker-sheet.js). */
+.kit-sheet-preview .month-picker-seg {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 6px;
+}
+
+.kit-sheet-preview .month-picker-seg .sheet-segment {
+  padding: 8px 4px;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  background: var(--bg-secondary);
+  color: var(--text);
+  font: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  touch-action: manipulation;
+}
+
+.kit-sheet-preview .month-picker-seg .sheet-segment.selected {
+  background: var(--accent);
+  color: var(--accent-text);
+  border-color: transparent;
+}
+
+.kit-sheet-preview .month-picker-grid {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 6px;
+}
+
+.kit-sheet-preview .month-picker-btn {
+  min-height: 40px;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  background: var(--bg);
+  color: var(--text);
+  font: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  touch-action: manipulation;
+}
+
+.kit-sheet-preview .month-picker-btn.selected {
+  background: var(--accent);
+  color: var(--accent-text);
+  border-color: transparent;
+}
+
+.kit-sheet-preview .month-picker-today {
+  width: 100%;
+  min-height: 44px;
+}
+
+/* Календарное превью: переключатель + сетка/неделя в узкой колонке. */
+.kit-calendar-preview .cal-head {
+  margin-bottom: 8px;
+}
+
+.kit-calendar-preview .cal-grid {
+  gap: 2px;
+}
+
+.kit-calendar-preview .cal-day {
+  min-height: 44px;
+  font-size: 13px;
+}
