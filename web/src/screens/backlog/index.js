@@ -351,9 +351,9 @@ export function createBacklogScreen({ client, container, view = 'list', now = ()
           showUndoToast({
             text: 'Перенесено на завтра',
             onUndo: async () => {
-              // Undo — вернуть прежний dueDate
-              if (result.prevDueDate !== null) {
-                await ctx.client.patch(`/tasks/${result.task.id}`, { dueDate: result.prevDueDate });
+              // Undo — вернуть прежний срок (dueAt; сервер знает только его).
+              if (result.prevDueAt !== null) {
+                await ctx.client.patch(`/tasks/${result.task.id}`, { dueAt: result.prevDueAt });
                 render();
               }
             },

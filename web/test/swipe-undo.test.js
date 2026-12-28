@@ -6,7 +6,7 @@
 //! - отмена при < порога не меняет задачу (swipeAction → 'none');
 //! - undo статуса: done → todo/backlog (undoTaskStatus возвращает статус);
 //! - повторный done после undo не создаёт дублей/неправильного состояния;
-//! - rescheduleTomorrow: дата «завтра» — локальная (не UTC-сдвиг), есть undo (prevDueDate).
+//! - rescheduleTomorrow: PATCH с dueAt (бэкенд знает только его), есть undo (prevDueAt).
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -208,54 +208,57 @@ test('повторный done после undo: статус корректен, 
 });
 
 // ---------------------------------------------------------------------------
-// 4. rescheduleTomorrow: локальная дата «завтра» + undo
+// 4. rescheduleTomorrow: PATCH с dueAt (бэкенд знает только его) + undo
 // ---------------------------------------------------------------------------
 
-test('rescheduleTomorrow: dueDate = завтра (локальная дата, не UTC)', async () => {
-  const task = { id: 't8', title: 'Test', dueDate: '2026-06-10' };
+test('rescheduleTomorrow: dueAt = завтра (локальный день, ISO)', async () => {
+  const task = { id: 't8', title: 'Test', dueAt: '2026-06-10T00:00:00.000Z', dueHasTime: false };
   const ctx = makeCtx(okClient(), [task]);
 
   const result = await rescheduleTomorrow(ctx, ctx.state.tasks[0]);
   assert.ok(result);
-  assert.equal(result.prevDueDate, '2026-06-10');
+  assert.equal(result.prevDueAt, '2026-06-10T00:00:00.000Z');
 
   // Завтра — локальная дата: вычисляем от текущего момента локально.
   const tomorrow = new Date();
   tomorrow.setDate(tomorrow.getDate() + 1);
-  const expected = `${tomorrow.getFullYear()}-${String(tomorrow.getMonth() + 1).padStart(2, '0')}-${String(tomorrow.getDate()).padStart(2, '0')}`;
-  assert.equal(ctx.state.tasks[0].dueDate, expected);
-  // DueDate — строка YYYY-MM-DD, не ISO с сдвигом.
-  assert.match(ctx.state.tasks[0].dueDate, /^\d{4}-\d{2}-\d{2}$/);
+  const expected = new Date(
+    tomorrow.getFullYear(), tomorrow.getMonth(), tomorrow.getDate(), 0, 0, 0, 0,
+  ).toISOString();
+  assert.equal(ctx.state.tasks[0].dueAt, expected);
+  assert.equal(ctx.state.tasks[0].dueHasTime, false);
+  // ISO-дата с T/Z — формат, который принимает бэкенд.
+  assert.match(ctx.state.tasks[0].dueAt, /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/);
 });
 
-test('rescheduleTomorrow: есть undo — prevDueDate возвращён (null если срока не было)', async () => {
-  const task = { id: 't9', title: 'Test' }; // без dueDate
+test('rescheduleTomorrow: есть undo — prevDueAt возвращён (null если срока не было)', async () => {
+  const task = { id: 't9', title: 'Test' }; // без срока
   const ctx = makeCtx(okClient(), [task]);
 
   const result = await rescheduleTomorrow(ctx, ctx.state.tasks[0]);
   assert.ok(result);
-  assert.equal(result.prevDueDate, null); // undo вернёт «срок去除»
+  assert.equal(result.prevDueAt, null); // undo вернёт «срок去除»
 });
 
-test('rescheduleTomorrow при ошибке: откат dueDate, cardError', async () => {
-  const task = { id: 't10', title: 'Test', dueDate: '2026-06-10' };
+test('rescheduleTomorrow при ошибке: откат dueAt, cardError', async () => {
+  const task = { id: 't10', title: 'Test', dueAt: '2026-06-10T00:00:00.000Z', dueHasTime: false };
   const ctx = makeCtx(failClient(), [task]);
 
   const result = await rescheduleTomorrow(ctx, ctx.state.tasks[0]);
   assert.equal(result, null);
   // Откат: прежняя дата восстановлена.
-  assert.equal(ctx.state.tasks[0].dueDate, '2026-06-10');
+  assert.equal(ctx.state.tasks[0].dueAt, '2026-06-10T00:00:00.000Z');
   assert.ok(ctx.state.cardError);
 });
 
 test('rescheduleTomorrow: busy — не выполняется', async () => {
-  const task = { id: 't11', title: 'Test', dueDate: '2026-06-10' };
+  const task = { id: 't11', title: 'Test', dueAt: '2026-06-10T00:00:00.000Z', dueHasTime: false };
   const ctx = makeCtx(okClient(), [task]);
   ctx.state.busy = true;
 
   const result = await rescheduleTomorrow(ctx, ctx.state.tasks[0]);
   assert.equal(result, null);
-  assert.equal(ctx.state.tasks[0].dueDate, '2026-06-10');
+  assert.equal(ctx.state.tasks[0].dueAt, '2026-06-10T00:00:00.000Z');
 });
 
 test('rescheduleTomorrow в UTC+3: «завтра» не «сегодня-1» (UTC-сдвиг исключён)', async () => {
