@@ -54,9 +54,9 @@ function quadItem(task, { onOpen, onDragAction, onMoveTo, now, priorities }) {
       el('span', { className: 'q-title', text: task.title ?? '' }),
       el('span', { className: 'q-due', text: due || 'без срока' }),
       // Клавиатурная альтернатива переносу (0.7.11): кнопка «В…» открывает меню переноса.
-      el('span', {
+      el('button', {
         className: 'q-move-btn',
-        attrs: { role: 'button', 'aria-label': `Перенести: ${task.title ?? ''}`, tabindex: '0' },
+        attrs: { type: 'button', 'aria-label': `Перенести: ${task.title ?? ''}`, tabindex: '0' },
         text: '⇄',
         on: {
           click: (event) => {

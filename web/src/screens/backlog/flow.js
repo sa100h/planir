@@ -262,12 +262,12 @@ export async function undoTaskPriority(ctx, task, prevPriority) {
 export async function rescheduleTomorrow(ctx, task) {
   const { client, state, render } = ctx;
   if (!task || state.busy) {
-    return;
+    return null;
   }
+  // Локальная дата «завтра» (без UTC-сдвига)
   const tomorrow = new Date();
   tomorrow.setDate(tomorrow.getDate() + 1);
-  const tomorrowStr = tomorrow.toISOString().slice(0, 10);
-  const prevDueDate = task.dueDate ?? null;
+  const tomorrowStr = `${tomorrow.getFullYear()}-${String(tomorrow.getMonth() + 1).padStart(2, '0')}-${String(tomorrow.getDate()).padStart(2, '0')}`;
   state.busy = true;
   const rollback = optimisticUpdate(state, task.id, { dueDate: tomorrowStr });
   render();
@@ -286,11 +286,13 @@ export async function rescheduleTomorrow(ctx, task) {
     } else {
       rollback();
       state.cardError = error?.userMessage ?? error?.message ?? String(error);
+      return null;
     }
   } finally {
     state.busy = false;
     render();
   }
+  return { task, prevDueDate: task.dueDate ?? null };
 }
 
 /**

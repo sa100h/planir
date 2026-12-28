@@ -74,7 +74,7 @@ function weekView(state, { byDay, selected, today, onSelectDay, onOpen, prioriti
   for (let i = 0; i < 7; i++) {
     const d = new Date(monday);
     d.setDate(monday.getDate() + i);
-    const iso = d.toISOString().slice(0, 10);
+    const iso = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
     const tasks = byDay[iso] ?? [];
     const dayName = ['Пн', 'Вт', 'Ср', 'Чт', 'Пт', 'Сб', 'Вс'][i];
     const classes = ['cal-week-day'];
@@ -158,13 +158,13 @@ export function calendarView(state, { onOpen, onSelectDay, onMonthChange, onCale
     children: [
       el('button', {
         className: `cal-seg-btn${view === 'month' ? ' cal-seg-active' : ''}`,
-        attrs: { type: 'button', 'aria-label': 'Месяц' },
+        attrs: { type: 'button', 'aria-label': 'Месяц', 'aria-pressed': view === 'month' ? 'true' : 'false' },
         on: { click: () => onCalendarView?.('month') },
         text: 'Месяц',
       }),
       el('button', {
         className: `cal-seg-btn${view === 'week' ? ' cal-seg-active' : ''}`,
-        attrs: { type: 'button', 'aria-label': 'Неделя' },
+        attrs: { type: 'button', 'aria-label': 'Неделя', 'aria-pressed': view === 'week' ? 'true' : 'false' },
         on: { click: () => onCalendarView?.('week') },
         text: 'Неделя',
       }),

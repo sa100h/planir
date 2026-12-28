@@ -252,6 +252,7 @@ export function createTaskItem(task, { onOpen, onDone, onMenu, onDragAction, now
           suppressClick = true;
         }
         if (action === 'done') {
+          item.classList.add('task-item-collapsing');
           onDone?.(task);
         } else if (action === 'menu') {
           onMenu?.(task);

@@ -2274,7 +2274,7 @@ body.theme-light .drag-overlay {
 
 .undo-toast-btn {
   flex-shrink: 0;
-  min-height: 36px;
+  min-height: 44px;
   min-width: 44px;
   padding: 6px 12px;
   border-radius: 10px;
@@ -2327,8 +2327,8 @@ body.theme-light .drag-overlay {
   position: absolute;
   top: 4px;
   right: 4px;
-  width: 28px;
-  height: 28px;
+  min-width: 44px;
+  min-height: 44px;
   border-radius: 8px;
   border: 1px solid var(--border-head);
   background: var(--surface-raised, #26262b);

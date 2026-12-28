@@ -1,23 +1,35 @@
-//! Undo-тост: всплывающее уведомление с кнопкой «Вернуть» (0.7.11).
+//! Undo-тост: всплывающее уведомление с кнопкой «Вернуть» (0.7.11-fix).
 //!
-//! Показывается после действия (свайп «выполнено», перенос в квадранте),
-//! исчезает через UNSYNC_UNDO_MS или при нажатии «×».
+//! Один активный тост: повторный show вытесняет предыдущий. При busy
+//! onUndo откладывается и вызывается послеBusy.
 
 import { el } from './dom.js';
 
 /** Время жизни тоста до автоскрытия (мс). */
 export const UNDO_TOAST_MS = 5000;
 
+/** Единственный активный тост (для вытеснения). */
+let activeToast = null;
+
+/** Отложенный undo — вызывается после busy. */
+let pendingUndoCallback = null;
+
 /**
  * Показать undo-тост.
  *
  * @param {object} options
  * @param {string} options.text заголовок (например «Задача выполнена»).
- * @param {() => void} [options.onUndo] «Вернуть».
+ * @param {() => void|Promise<void>} [options.onUndo] «Вернуть».
+ * @param {() => boolean} [options.isBusy] если true — отложить undo.
  * @param {number} [options.ms=UNDO_TOAST_MS] время до автоскрытия.
  * @returns {{root: HTMLElement, dismiss: () => void}}
  */
-export function showUndoToast({ text, onUndo, ms = UNDO_TOAST_MS } = {}) {
+export function showUndoToast({ text, onUndo, isBusy, ms = UNDO_TOAST_MS } = {}) {
+  // Вытеснить предыдущий тост
+  if (activeToast) {
+    activeToast.dismiss();
+  }
+
   let timer = null;
   let root = null;
 
@@ -28,6 +40,20 @@ export function showUndoToast({ text, onUndo, ms = UNDO_TOAST_MS } = {}) {
     }
     root?.remove?.();
     root = null;
+    if (activeToast && activeToast.root === root) {
+      activeToast = null;
+    }
+  };
+
+  const doUndo = () => {
+    if (isBusy && isBusy()) {
+      // Отложить undo — вызывается через flushPendingUndo после busy
+      pendingUndoCallback = onUndo;
+      dismiss();
+      return;
+    }
+    onUndo?.();
+    dismiss();
   };
 
   root = el('div', {
@@ -39,7 +65,7 @@ export function showUndoToast({ text, onUndo, ms = UNDO_TOAST_MS } = {}) {
         className: 'undo-toast-btn',
         text: 'Вернуть',
         attrs: { type: 'button', 'aria-label': 'Вернуть' },
-        on: { click: () => { onUndo?.(); dismiss(); } },
+        on: { click: doUndo },
       }),
       el('button', {
         className: 'undo-toast-close',
@@ -51,10 +77,20 @@ export function showUndoToast({ text, onUndo, ms = UNDO_TOAST_MS } = {}) {
   });
 
   document.body?.append?.(root);
+  activeToast = { root, dismiss };
 
   if (ms > 0) {
     timer = setTimeout(dismiss, ms);
   }
 
   return { root, dismiss };
+}
+
+/** Вызвать отложенный undo после busy (из index.js в finally). */
+export function flushPendingUndo() {
+  if (pendingUndoCallback) {
+    const cb = pendingUndoCallback;
+    pendingUndoCallback = null;
+    cb();
+  }
 }

@@ -20,7 +20,8 @@ import { emptyBlock, errorBlock, loadingBlock } from '../../components/states.js
 import { createTaskItem } from '../../components/task-item.js';
 import { createTaskEditSheet, draftFromTask } from '../../components/task-edit.js';
 import { createTaskMenuSheet } from '../../components/task-menu-sheet.js';
-import { showUndoToast } from '../../components/undo-toast.js';
+import { showUndoToast, flushPendingUndo } from '../../components/undo-toast.js';
+import { createMonthPickerSheet } from '../../components/month-picker-sheet.js';
 import { matrixView } from './matrix-view.js';
 import { prioritiesForMatrix, PRIORITIES_CHANGED_EVENT } from '../../lib/user-priorities.js';
 import { ganttView } from './gantt-view.js';
@@ -294,12 +295,12 @@ export function createBacklogScreen({ client, container, view = 'list', now = ()
         return; // отмена жеста (вне зон / Escape / отмена) — ничего не делаем
       }
       if (action.type === 'priority') {
-        const prevPriority = task.priority ?? 3;
         setTaskPriority(ctx, task, action.priority).then((result) => {
           if (result) {
             showUndoToast({
-              text: `Перенесено в квадрант`,
+              text: 'Приоритет изменён',
               onUndo: () => undoTaskPriority(ctx, result.task, result.prevPriority),
+              isBusy: () => state.busy,
             });
           }
         });
@@ -332,6 +333,7 @@ export function createBacklogScreen({ client, container, view = 'list', now = ()
           showUndoToast({
             text: `Приоритет: ${priority}`,
             onUndo: () => undoTaskPriority(ctx, result.task, result.prevPriority),
+            isBusy: () => state.busy,
           });
         }
       });
@@ -339,7 +341,20 @@ export function createBacklogScreen({ client, container, view = 'list', now = ()
     onMenuTomorrow: (task) => {
       state.menuTask = null;
       state.cardError = null;
-      rescheduleTomorrow(ctx, task);
+      rescheduleTomorrow(ctx, task).then((result) => {
+        if (result) {
+          showUndoToast({
+            text: 'Перенесено на завтра',
+            onUndo: async () => {
+              // Undo — вернуть прежний dueDate
+              if (result.prevDueDate !== null) {
+                await ctx.client.patch(`/tasks/${result.task.id}`, { dueDate: result.prevDueDate });
+                render();
+              }
+            },
+          });
+        }
+      });
     },
     onMenuDone: (task) => {
       state.menuTask = null;
@@ -412,13 +427,19 @@ export function createBacklogScreen({ client, container, view = 'list', now = ()
       state.calendarView = view;
       renderList();
     },
-    // 0.7.11: шторка выбора месяца/года (пока — открываем меню даты).
-    onMonthPicker: (year, month) => {
-      // TODO: bottom sheet с сегментами «Месяц / Год», свайп между ними, выбор года/месяца.
-      // Пока — сразу переходим к выбранному месяцу.
-      state.calYear = year;
-      state.calMonth = month;
-      renderList();
+    // 0.7.11: шторка выбора месяца/года.
+    onMonthPicker: () => {
+      const sheet = createMonthPickerSheet({
+        year: state.calYear,
+        month: state.calMonth,
+        onConfirm: (year, month) => {
+          state.calYear = year;
+          state.calMonth = month;
+          renderList();
+        },
+        onClose: () => { /* закрыть */ },
+      });
+      document.body?.append?.(sheet.root);
     },
   };
 
