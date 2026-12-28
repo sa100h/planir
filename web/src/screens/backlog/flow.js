@@ -242,18 +242,75 @@ export async function removeSelectedTask(ctx) {
 }
 
 /**
+ * Undo смены приоритета: вернуть прежний приоритет.
+ *
+ * @param {BacklogContext} ctx
+ * @param {object} task
+ * @param {number} prevPriority исходный приоритет.
+ */
+export async function undoTaskPriority(ctx, task, prevPriority) {
+  await setTaskPriority(ctx, task, prevPriority);
+}
+
+/**
+ * Перенести задачу на завтра (меню «Перенести на завтра»).
+ * Оптимистично меняет dueDate на завтра.
+ *
+ * @param {BacklogContext} ctx
+ * @param {object} task
+ */
+export async function rescheduleTomorrow(ctx, task) {
+  const { client, state, render } = ctx;
+  if (!task || state.busy) {
+    return null;
+  }
+  // Локальная дата «завтра» (без UTC-сдвига)
+  const tomorrow = new Date();
+  tomorrow.setDate(tomorrow.getDate() + 1);
+  const tomorrowStr = `${tomorrow.getFullYear()}-${String(tomorrow.getMonth() + 1).padStart(2, '0')}-${String(tomorrow.getDate()).padStart(2, '0')}`;
+  state.busy = true;
+  const rollback = optimisticUpdate(state, task.id, { dueDate: tomorrowStr });
+  render();
+  try {
+    const saved = await client.patch(`/tasks/${task.id}`, { dueDate: tomorrowStr });
+    const index = state.tasks.findIndex((item) => item.id === task.id);
+    if (index >= 0) {
+      state.tasks[index] = saved;
+    }
+    state.cardError = null;
+  } catch (error) {
+    if (isRetryableError(error) && ctx.outbox) {
+      await ctx.outbox.enqueueUpdate(task, { dueDate: tomorrowStr }, { baseUpdatedAt: task.updatedAt });
+      markPending(state, task.id);
+      state.cardError = null;
+    } else {
+      rollback();
+      state.cardError = error?.userMessage ?? error?.message ?? String(error);
+      return null;
+    }
+  } finally {
+    state.busy = false;
+    render();
+  }
+  return { task, prevDueDate: task.dueDate ?? null };
+}
+
+/**
  * Выполнить задачу по свайпу вправо: оптимистично меняем статус в списке,
  * при ошибке возвращаем прежнее состояние. Вибрация — на best-effort (не
  * роняет действие, если API Telegram/браузера её не даёт).
  *
  * @param {BacklogContext} ctx
  * @param {object} task
+ * @returns {Promise<{task: object, prevStatus: string}|null>} откат для undo-тоста
+ *   (или null, если действие не выполнялось).
  */
 export async function doneTask(ctx, task) {
   const { client, state, render } = ctx;
   if (!task || task.status === 'done' || state.busy) {
-    return;
+    return null;
   }
+  const prevStatus = task.status ?? 'todo';
   state.busy = true;
   const rollback = optimisticUpdate(state, task.id, { status: 'done' });
   // Тихая вибрация при подтверждении свайпа (Telegram/Android; иначе — тишина).
@@ -281,6 +338,46 @@ export async function doneTask(ctx, task) {
     } else {
       rollback();
       state.cardError = error?.userMessage ?? error?.message ?? String(error);
+      return null;
+    }
+  } finally {
+    state.busy = false;
+    render();
+  }
+  return { task, prevStatus };
+}
+
+/**
+ *Undo свайпа «выполнено»: вернуть статус задаче исходным (обычный PATCH статуса).
+ * Откат оптимистичный; при ошибке состояние откатывается.
+ *
+ * @param {BacklogContext} ctx
+ * @param {object} task
+ * @param {string} status исходный статус ('todo' | 'in_progress' | ...).
+ */
+export async function undoTaskStatus(ctx, task, status) {
+  const { client, state, render } = ctx;
+  if (!task || state.busy) {
+    return;
+  }
+  state.busy = true;
+  const rollback = optimisticUpdate(state, task.id, { status });
+  render();
+  try {
+    const saved = await client.patch(`/tasks/${task.id}/status`, { status });
+    const index = state.tasks.findIndex((item) => item.id === task.id);
+    if (index >= 0) {
+      state.tasks[index] = saved;
+    }
+    state.cardError = null;
+  } catch (error) {
+    if (isRetryableError(error) && ctx.outbox) {
+      await ctx.outbox.enqueueStatus(task, status, { baseUpdatedAt: task.updatedAt });
+      markPending(state, task.id);
+      state.cardError = null;
+    } else {
+      rollback();
+      state.cardError = error?.userMessage ?? error?.message ?? String(error);
     }
   } finally {
     state.busy = false;
@@ -294,21 +391,28 @@ export async function doneTask(ctx, task) {
  * @param {BacklogContext} ctx
  * @param {object} task
  * @param {number} priority 0–3
+ * @returns {Promise<{task: object, prevPriority: number}|null>} откат для undo-тоста.
  */
 export async function setTaskPriority(ctx, task, priority) {
   const { client, state, render } = ctx;
   if (!task || state.busy) {
-    return;
+    return null;
   }
   const value = Number(priority);
   if (!Number.isInteger(value) || value < 0 || value > 3 || value === task.priority) {
-    return;
+    return null;
   }
+  const prevPriority = task.priority ?? 3;
   state.busy = true;
   const rollback = optimisticUpdate(state, task.id, { priority: value });
   render();
+  // Актуальный объект задачи после PATCH: undo-тост передаёт его в
+  // undoTaskPriority, где guard «value === task.priority» сравнивает с
+  // текущим приоритетом. Если вернуть исходный (устаревший) снимок задачи,
+  // undo к прежнему приоритету сочтётся no-op'ом и PATCH не уйдёт.
+  let saved = null;
   try {
-    const saved = await client.patch(`/tasks/${task.id}`, { priority: value });
+    saved = await client.patch(`/tasks/${task.id}`, { priority: value });
     const index = state.tasks.findIndex((item) => item.id === task.id);
     if (index >= 0) {
       state.tasks[index] = saved;
@@ -323,11 +427,13 @@ export async function setTaskPriority(ctx, task, priority) {
     } else {
       rollback();
       state.cardError = error?.userMessage ?? error?.message ?? String(error);
+      return null;
     }
   } finally {
     state.busy = false;
     render();
   }
+  return { task: saved ?? task, prevPriority };
 }
 
 /**

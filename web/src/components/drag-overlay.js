@@ -110,6 +110,15 @@ export function attachTaskDrag(item, task, { onAction, draggingClass = 'task-ite
       if (activeZone) activeZone.node.classList.remove('drag-zone-active');
       activeZone = entry;
       if (activeZone) activeZone.node.classList.add('drag-zone-active');
+      // 0.7.11: подсветить квадрант-цель в матрице (data-drop-target на .quad).
+      const quadId = entry?.action?.priority;
+      document.querySelectorAll?.('.quad[data-quad]').forEach((q) => {
+        if (q.getAttribute('data-quad') === String(quadId)) {
+          q.setAttribute('data-drop-target', 'true');
+        } else {
+          q.removeAttribute('data-drop-target');
+        }
+      });
     };
 
     for (const entry of overlay.entries) {
@@ -165,6 +174,8 @@ export function attachTaskDrag(item, task, { onAction, draggingClass = 'task-ite
       if (item.style) item.style.touchAction = prevTouchAction || '';
       overlay.root.remove?.();
       item.classList.remove(draggingClass);
+      // 0.7.11: снять подсветку квадрантов.
+      document.querySelectorAll?.('.quad[data-drop-target]').forEach((q) => q.removeAttribute('data-drop-target'));
     };
 
     const done = (zone) => {

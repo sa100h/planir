@@ -4,6 +4,9 @@
 //! бледные. Сверху — навигация по месяцам. Под сеткой — список задач выбранного
 //! дня (сортировка по времени), внизу — секция «Без даты». Разметка — только
 //! `el()` (textContent).
+//!
+//! 0.7.11: сегментированный переключатель «Месяц / Неделя», шторка выбора
+//! месяца/года с «Сегодня», сохранение выбранной даты и позиции скролла.
 
 import { el } from '../../components/dom.js';
 import { renderIcon } from '../../components/icons.js';
@@ -57,6 +60,50 @@ function dayCell(cell, { byDay, selected, today, onSelectDay, priorities }) {
   });
 }
 
+/** Недельный вид: вертикальный список дней с задачами. */
+function weekView(state, { byDay, selected, today, onSelectDay, onOpen, priorities }) {
+  const { calYear: year, calMonth: month, calDay: sel } = state;
+  // Вычислить ISO-неделю для выбранного дня.
+  const selDate = new Date(sel + 'T00:00:00');
+  const dayOfWeek = selDate.getDay(); // 0=Вс, 1=Пн, …
+  const mondayOffset = dayOfWeek === 0 ? -6 : 1 - dayOfWeek; // Пн=0, Вс=6
+  const monday = new Date(selDate);
+  monday.setDate(selDate.getDate() + mondayOffset);
+
+  const weekDays = [];
+  for (let i = 0; i < 7; i++) {
+    const d = new Date(monday);
+    d.setDate(monday.getDate() + i);
+    const iso = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+    const tasks = byDay[iso] ?? [];
+    const dayName = ['Пн', 'Вт', 'Ср', 'Чт', 'Пт', 'Сб', 'Вс'][i];
+    const classes = ['cal-week-day'];
+    if (iso === today) classes.push('cal-day-today');
+    if (iso === sel) classes.push('cal-day-selected');
+
+    weekDays.push(
+      el('div', {
+        className: classes.join(' '),
+        attrs: { 'data-day': iso },
+        on: { click: () => onSelectDay(iso) },
+        children: [
+          el('div', { className: 'cal-week-header', children: [
+            el('span', { className: 'cal-week-name', text: dayName }),
+            el('span', { className: 'cal-week-num', text: String(d.getDate()) }),
+          ] }),
+          tasks.length === 0
+            ? el('div', { className: 'cal-week-empty', text: '—' })
+            : el('ul', { className: 'cal-week-tasks', children: tasks.map((task) =>
+                createTaskItem(task, { onOpen, priorities }),
+              ) }),
+        ],
+      }),
+    );
+  }
+
+  return el('div', { className: 'cal-week', children: weekDays });
+}
+
 /**
  * Собрать вид календаря.
  *
@@ -65,17 +112,20 @@ function dayCell(cell, { byDay, selected, today, onSelectDay, priorities }) {
  * @param {(task: object) => void} options.onOpen открыть карточку задачи.
  * @param {(day: string) => void} options.onSelectDay выбрать день ('YYYY-MM-DD').
  * @param {(delta: number) => void} options.onMonthChange сдвинуть месяц на delta.
+ * @param {(view: 'month'|'week') => void} [options.onCalendarView] переключить режим.
+ * @param {(year: number, month: number) => void} [options.onMonthPicker] открыть шторку месяца/года.
  * @param {Date} [options.now] текущее время (для «Сегодня» и испытаний).
  * @param {Array} [options.priorities] две пользовательские оси — для бейджа карточек.
  * @returns {HTMLElement}
  */
-export function calendarView(state, { onOpen, onSelectDay, onMonthChange, now = new Date(), priorities = null } = {}) {
-  const { calYear: year, calMonth: month, calDay: selected } = state;
+export function calendarView(state, { onOpen, onSelectDay, onMonthChange, onCalendarView, onMonthPicker, now = new Date(), priorities = null } = {}) {
+  const { calYear: year, calMonth: month, calDay: selected, calendarView: view = 'month' } = state;
   const tasks = visibleTasks(state);
   const byDay = groupByDay(tasks);
   const { noDate } = splitByDue(tasks);
   const today = toLocalDay(now.toISOString());
 
+  // Сегментированный переключатель «Месяц / Неделя» + кнопка выбора месяца/года.
   const header = el('div', {
     className: 'cal-head',
     children: [
@@ -85,7 +135,15 @@ export function calendarView(state, { onOpen, onSelectDay, onMonthChange, now = 
         on: { click: () => onMonthChange(-1) },
         children: [renderIcon('chevron-left')],
       }),
-      el('div', { className: 'cal-title', text: monthLabel(year, month) }),
+      el('div', {
+        className: 'cal-title cal-title-btn',
+        attrs: { role: 'button', tabindex: '0', 'aria-label': `Выбрать месяц: ${monthLabel(year, month)}` },
+        on: {
+          click: () => onMonthPicker?.(year, month),
+          keydown: (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); onMonthPicker?.(year, month); } },
+        },
+        text: monthLabel(year, month),
+      }),
       el('button', {
         className: 'cal-nav',
         attrs: { type: 'button', 'aria-label': 'Следующий месяц' },
@@ -95,17 +153,41 @@ export function calendarView(state, { onOpen, onSelectDay, onMonthChange, now = 
     ],
   });
 
+  const segToggle = el('div', {
+    className: 'cal-seg-toggle',
+    children: [
+      el('button', {
+        className: `cal-seg-btn${view === 'month' ? ' cal-seg-active' : ''}`,
+        attrs: { type: 'button', 'aria-label': 'Месяц', 'aria-pressed': view === 'month' ? 'true' : 'false' },
+        on: { click: () => onCalendarView?.('month') },
+        text: 'Месяц',
+      }),
+      el('button', {
+        className: `cal-seg-btn${view === 'week' ? ' cal-seg-active' : ''}`,
+        attrs: { type: 'button', 'aria-label': 'Неделя', 'aria-pressed': view === 'week' ? 'true' : 'false' },
+        on: { click: () => onCalendarView?.('week') },
+        text: 'Неделя',
+      }),
+    ],
+  });
+
   const weekdays = el('div', {
     className: 'cal-weekdays',
     children: weekdayHeaders().map((day) => el('div', { className: 'cal-wd', text: day })),
   });
 
-  const grid = el('div', {
-    className: 'cal-grid',
-    children: calendarCells(year, month).map((cell) =>
-      dayCell(cell, { byDay, selected, today, onSelectDay, priorities }),
-    ),
-  });
+  const grid = view === 'month'
+    ? el('div', {
+        className: 'cal-grid',
+        children: calendarCells(year, month).map((cell) =>
+          dayCell(cell, { byDay, selected, today, onSelectDay, priorities }),
+        ),
+      })
+    : null;
+
+  const weekEl = view === 'week'
+    ? weekView(state, { byDay, selected, today, onSelectDay, onOpen, priorities })
+    : null;
 
   const dayTasks = byDay[selected] ?? [];
   const sorted = [...dayTasks].sort((a, b) => new Date(a.dueAt) - new Date(b.dueAt));
@@ -127,6 +209,6 @@ export function calendarView(state, { onOpen, onSelectDay, onMonthChange, now = 
 
   return el('div', {
     className: 'cal',
-    children: [header, weekdays, grid, dayList, noDateEl].filter(Boolean),
+    children: [header, segToggle, weekdays, grid, weekEl, dayList, noDateEl].filter(Boolean),
   });
 }

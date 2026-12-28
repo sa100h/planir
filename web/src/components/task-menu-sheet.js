@@ -20,13 +20,15 @@ import { matrixQuadrants, taskPriority } from '../screens/backlog/logic.js';
  *   действия (показана внутри листа).
  * @param {(task: object) => void} [options.onEdit] «Редактировать».
  * @param {(task: object, priority: number) => void} [options.onPriority] приоритет.
+ * @param {(task: object) => void} [options.onTomorrow] «Перенести на завтра» (0.7.11).
+ * @param {(task: object) => void} [options.onDone] «Выполнено» (0.7.11).
  * @param {(task: object) => void} [options.onDelete] «Удалить» (с подтверждением снаружи).
  * @param {() => void} [options.onClose] закрыть меню без действия.
  * @param {Array} [options.priorities] две пользовательские оси — подписи кнопок
  *   квадрантов; без них — дефолтные заголовки.
  * @returns {{root: HTMLElement, close: () => void}}
  */
-export function createTaskMenuSheet({ task, errorMessage = null, onEdit, onPriority, onDelete, onClose, priorities = null } = {}) {
+export function createTaskMenuSheet({ task, errorMessage = null, onEdit, onPriority, onTomorrow, onDone, onDelete, onClose, priorities = null } = {}) {
   const quadrants = matrixQuadrants(priorities);
   const selectedPriority = taskPriority(task, priorities);
   const priorityButtons = new Map();
@@ -65,6 +67,24 @@ export function createTaskMenuSheet({ task, errorMessage = null, onEdit, onPrior
         el('div', { children: [el('div', { text: 'Приоритет' })] }),
         seg,
       ] }),
+      el('button', {
+        className: 'pop-row sheet-menu-action',
+        attrs: { type: 'button', 'data-role': 'tomorrow' },
+        on: { click: () => { close(); onTomorrow?.(task); } },
+        children: [
+          el('span', { className: 'pop-chevron', children: [renderIcon('calendar')] }),
+          el('div', { children: [el('div', { text: 'Перенести на завтра' })] }),
+        ],
+      }),
+      el('button', {
+        className: 'pop-row sheet-menu-action',
+        attrs: { type: 'button', 'data-role': 'done' },
+        on: { click: () => { close(); onDone?.(task); } },
+        children: [
+          el('span', { className: 'pop-chevron', children: [renderIcon('check')] }),
+          el('div', { children: [el('div', { text: 'Выполнено' })] }),
+        ],
+      }),
       el('button', {
         className: 'pop-row sheet-menu-action sheet-menu-danger',
         attrs: { type: 'button', 'data-role': 'delete' },

@@ -252,7 +252,19 @@ export function createTaskItem(task, { onOpen, onDone, onMenu, onDragAction, now
           suppressClick = true;
         }
         if (action === 'done') {
-          onDone?.(task);
+          // 0.7.11: анимация схлопывания должна успеть проиграть до re-render.
+          const reduceMotion = globalThis.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches;
+          // В stub-DOM (юнит-тесты) нет раскладки: анимировать нечего — вызываем сразу.
+          const canAnimate = item.isConnected === true && typeof item.scrollHeight === 'number' && item.scrollHeight > 0;
+          if (reduceMotion || !canAnimate || typeof globalThis.setTimeout !== 'function') {
+            onDone?.(task);
+          } else {
+            item.style.maxHeight = `${item.scrollHeight}px`;
+            // Принудительный reflow, чтобы transition увидел стартовое значение.
+            void item.getBoundingClientRect?.();
+            item.classList.add('task-item-collapsing');
+            globalThis.setTimeout(() => onDone?.(task), 240);
+          }
         } else if (action === 'menu') {
           onMenu?.(task);
         }

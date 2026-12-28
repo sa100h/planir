@@ -20,6 +20,8 @@ import { emptyBlock, errorBlock, loadingBlock } from '../../components/states.js
 import { createTaskItem } from '../../components/task-item.js';
 import { createTaskEditSheet, draftFromTask } from '../../components/task-edit.js';
 import { createTaskMenuSheet } from '../../components/task-menu-sheet.js';
+import { showUndoToast, flushPendingUndo } from '../../components/undo-toast.js';
+import { createMonthPickerSheet } from '../../components/month-picker-sheet.js';
 import { matrixView } from './matrix-view.js';
 import { prioritiesForMatrix, PRIORITIES_CHANGED_EVENT } from '../../lib/user-priorities.js';
 import { ganttView } from './gantt-view.js';
@@ -43,8 +45,11 @@ import {
   loadPage,
   removeSelectedTask,
   removeTask,
+  rescheduleTomorrow,
   setSelectedStatus,
   setTaskPriority,
+  undoTaskPriority,
+  undoTaskStatus,
 } from './flow.js';
 
 /** Допустимые представления экрана «Задачи» — единый источник правды (переключатель в tma.js/nav.js ссылается на этот список). */
@@ -140,7 +145,7 @@ function sectionsView(state, visible, { onOpen, onDone, onMenu, onDragAction, on
 }
 
 /** Список задач (или заглушка вместо него). */
-export function listView(state, { onOpen, onDone, onMenu, onDragAction, onMore, onRetry, onSelectDay, onMonthChange, onToggleSection, now, priorities = null }) {
+export function listView(state, { onOpen, onDone, onMenu, onDragAction, onMoveTo, onCalendarView, onMonthPicker, onMore, onRetry, onSelectDay, onMonthChange, onToggleSection, now, priorities = null }) {
   const placeholder = listPlaceholder(state);
   if (placeholder === 'loading') {
     return loadingBlock('Загружаю задачи…');
@@ -156,13 +161,13 @@ export function listView(state, { onOpen, onDone, onMenu, onDragAction, onMore, 
     return ganttView(state, { onOpen, now, priorities });
   }
   if (state.view === 'cal') {
-    return calendarView(state, { onOpen, onSelectDay, onMonthChange, now, priorities });
+    return calendarView(state, { onOpen, onSelectDay, onMonthChange, onCalendarView, onMonthPicker, now, priorities });
   }
 
   const visible = visibleTasks(state);
   let body;
   if (state.view === 'matrix') {
-    body = matrixView(state, { onOpen, onDragAction, priorities });
+    body = matrixView(state, { onOpen, onDragAction, onMoveTo, priorities });
   } else if (state.view === 'list' && state.filters.filter !== 'done') {
     body = sectionsView(state, visible, { onOpen, onDone, onMenu, onDragAction, onToggleSection, now, priorities });
   } else {
@@ -233,6 +238,7 @@ export function createBacklogScreen({ client, container, view = 'list', now = ()
     state.calYear = today.getFullYear();
     state.calMonth = today.getMonth();
     state.calDay = toLocalDay(today.toISOString());
+    state.calendarView = 'month'; // 0.7.11: сегментированный переключатель «Месяц / Неделя».
   }
   const ctx = {
     client,
@@ -271,7 +277,15 @@ export function createBacklogScreen({ client, container, view = 'list', now = ()
     onRefresh: () => loadPage(ctx, { reset: true }),
     onStatus: (status) => setSelectedStatus(ctx, status),
     onDelete: () => removeSelectedTask(ctx),
-    onDone: (task) => doneTask(ctx, task),
+    onDone: (task) => doneTask(ctx, task).then((result) => {
+      flushPendingUndo();
+      if (result) {
+        showUndoToast({
+          text: 'Задача выполнена',
+          onUndo: () => undoTaskStatus(ctx, result.task, result.prevStatus),
+        });
+      }
+    }),
     onMenu: (task) => {
       state.menuTask = task;
       state.cardError = null;
@@ -282,10 +296,26 @@ export function createBacklogScreen({ client, container, view = 'list', now = ()
         return; // отмена жеста (вне зон / Escape / отмена) — ничего не делаем
       }
       if (action.type === 'priority') {
-        setTaskPriority(ctx, task, action.priority);
+        setTaskPriority(ctx, task, action.priority).then((result) => {
+          flushPendingUndo();
+          if (result) {
+            showUndoToast({
+              text: 'Приоритет изменён',
+              onUndo: () => undoTaskPriority(ctx, result.task, result.prevPriority),
+              isBusy: () => state.busy,
+            });
+          }
+        });
       } else if (action.type === 'delete') {
         removeTask(ctx, task);
       }
+    },
+    onMoveTo: (task) => {
+      // Клавиатурная альтернатива переносу: открыть меню с квадрантами.
+      // Пока — открываем обычное меню задачи (там уже есть приоритет).
+      state.menuTask = task;
+      state.cardError = null;
+      render();
     },
     onMenuEdit: (task) => {
       state.menuTask = null;
@@ -300,7 +330,47 @@ export function createBacklogScreen({ client, container, view = 'list', now = ()
     onMenuPriority: (task, priority) => {
       state.menuTask = null;
       state.cardError = null;
-      setTaskPriority(ctx, task, priority);
+      setTaskPriority(ctx, task, priority).then((result) => {
+        flushPendingUndo();
+        if (result) {
+          showUndoToast({
+            text: `Приоритет: ${priority}`,
+            onUndo: () => undoTaskPriority(ctx, result.task, result.prevPriority),
+            isBusy: () => state.busy,
+          });
+        }
+      });
+    },
+    onMenuTomorrow: (task) => {
+      state.menuTask = null;
+      state.cardError = null;
+      rescheduleTomorrow(ctx, task).then((result) => {
+        if (result) {
+          showUndoToast({
+            text: 'Перенесено на завтра',
+            onUndo: async () => {
+              // Undo — вернуть прежний dueDate
+              if (result.prevDueDate !== null) {
+                await ctx.client.patch(`/tasks/${result.task.id}`, { dueDate: result.prevDueDate });
+                render();
+              }
+            },
+          });
+        }
+      });
+    },
+    onMenuDone: (task) => {
+      state.menuTask = null;
+      state.cardError = null;
+      doneTask(ctx, task).then((result) => {
+        flushPendingUndo();
+        if (result) {
+          showUndoToast({
+            text: 'Задача выполнена',
+            onUndo: () => undoTaskStatus(ctx, result.task, result.prevStatus),
+          });
+        }
+      });
     },
     onMenuDelete: (task) => {
       state.menuTask = null;
@@ -355,6 +425,32 @@ export function createBacklogScreen({ client, container, view = 'list', now = ()
       const day = Math.min(currentDay, maxDay);
       state.calDay = `${next.year}-${String(next.month + 1).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
       renderList();
+    },
+    // 0.7.11: сегментированный переключатель «Месяц / Неделя».
+    onCalendarView: (view) => {
+      state.calendarView = view;
+      renderList();
+    },
+    // 0.7.11: шторка выбора месяца/года.
+    onMonthPicker: () => {
+      const returnFocus = typeof document !== 'undefined' ? document.activeElement : null;
+      const sheet = createMonthPickerSheet({
+        year: state.calYear,
+        month: state.calMonth,
+        returnFocus,
+        onConfirm: (year, month) => {
+          state.calYear = year;
+          state.calMonth = month;
+          // День мог не существовать в новом месяце (например 31 → февраль): клампим.
+          const maxDay = daysInMonth(year, month);
+          const currentDay = Number.parseInt(String(state.calDay).slice(8, 10), 10) || 1;
+          const day = Math.min(currentDay, maxDay);
+          state.calDay = `${year}-${String(month + 1).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+          renderList();
+        },
+        onClose: () => { /* закрыть */ },
+      });
+      document.body?.append?.(sheet.root);
     },
   };
 
@@ -424,6 +520,8 @@ export function createBacklogScreen({ client, container, view = 'list', now = ()
         errorMessage: state.cardError,
         onEdit: handlers.onMenuEdit,
         onPriority: handlers.onMenuPriority,
+        onTomorrow: handlers.onMenuTomorrow,
+        onDone: handlers.onMenuDone,
         onDelete: handlers.onMenuDelete,
         onClose: handlers.onMenuClose,
         priorities,
