@@ -829,6 +829,186 @@ async fn list_pagination_walks_all_pages_without_duplicates() -> Result<(), Box<
     Ok(())
 }
 
+/// Курсор задачи без срока (`due_at IS NULL`) — регрессия 500 «Показать ещё».
+///
+/// `COALESCE(due_at,'infinity')` в `cursor_key()` не декодируется в chrono
+/// (`infinity` — i64::MAX микросекунд от 2000-01-01, sqlx: "Postgres TIMESTAMP
+/// out of range") → 500 database_error на каждой странице, заканчивающейся
+/// задачей без срока (карта t_8644c34b). Раньше тесты пагинации создавали
+/// только задачи со сроком, поэтому ветка не была покрыта.
+///
+/// Раскладка (priority=2 у всех; dueAt — единственный ключ порядка внутри
+/// группы): 5 задач со сроком, затем 4 без срока. При limit=5 страница 1 =
+/// 5 задач со сроком (курсор — последняя, со сроком), страница 2 = 4 задачи
+/// без срока. Курсор страницы 2 — задача без срока: до фикса она давала 500.
+#[tokio::test]
+async fn pagination_cursor_after_task_without_due() -> Result<(), Box<dyn Error>> {
+    let Some(app) = live_app().await? else {
+        return Ok(());
+    };
+    let uid = unique_uid();
+    app.consented_user(uid).await?;
+
+    let mut with_due = Vec::new();
+    for index in 0..5 {
+        let task = app
+            .create(
+                uid,
+                &format!("Со сроком {index}"),
+                json!({ "priority": 2, "dueAt": in_hours(24 + index) }),
+            )
+            .await?;
+        with_due.push(id_of(&task));
+    }
+    let mut without_due = Vec::new();
+    for index in 0..4 {
+        let task = app
+            .create(uid, &format!("Без срока {index}"), json!({ "priority": 2 }))
+            .await?;
+        without_due.push(id_of(&task));
+    }
+
+    // Страница 1 (limit=5): 5 задач со сроком; курсор — последняя (со сроком).
+    let page = app.page(uid, "limit=5").await?;
+    let tasks1 = page["tasks"].as_array().unwrap();
+    assert_eq!(tasks1.len(), 5, "страница 1: {page}");
+    assert_eq!(page["hasMore"], json!(true));
+    assert!(
+        tasks1.iter().all(|task| task["dueAt"] != json!(null)),
+        "страница 1 — задачи со сроком: {tasks1:?}"
+    );
+    let cursor = page["cursor"].as_str().unwrap_or_default().to_owned();
+    assert!(
+        with_due.contains(&Uuid::parse_str(&cursor).unwrap_or_default()),
+        "курсор страницы 1 — задача со сроком: {cursor}"
+    );
+
+    // Страница 2: 4 задачи без срока; курсор — задача БЕЗ срока (триггер 500).
+    let page2 = app.page(uid, &format!("limit=5&cursor={cursor}")).await?;
+    let tasks2 = page2["tasks"].as_array().unwrap();
+    assert_eq!(tasks2.len(), 4, "страница 2: {page2}");
+    assert_eq!(page2["hasMore"], json!(false));
+    assert!(tasks2.iter().all(|task| task["dueAt"] == json!(null)));
+    assert_eq!(
+        page2["cursor"],
+        json!(null),
+        "последняя страница: без курсора"
+    );
+    let ids2: Vec<Uuid> = tasks2.iter().map(id_of).collect();
+    assert!(
+        ids2.iter().all(|id| without_due.contains(id)),
+        "страница 2: только задачи без срока: {ids2:?}"
+    );
+
+    // Полный обход (limit=3): 3 страницы (3+3+3), все 9 задач без дублей.
+    let mut collected: Vec<Uuid> = Vec::new();
+    let mut cursor: Option<String> = None;
+    let mut pages = 0;
+    loop {
+        let query = match &cursor {
+            Some(cursor) => format!("limit=3&cursor={cursor}"),
+            None => "limit=3".to_owned(),
+        };
+        let page = app.page(uid, &query).await?;
+        pages += 1;
+        assert!(pages <= 6, "пагинация не должна зацикливаться: {page}");
+        for task in page["tasks"].as_array().cloned().unwrap_or_default() {
+            collected.push(id_of(&task));
+        }
+        if page["hasMore"] == json!(true) {
+            cursor = Some(page["cursor"].as_str().unwrap_or_default().to_owned());
+        } else {
+            break;
+        }
+    }
+    assert_eq!(pages, 3, "9 задач по 3 — три страницы");
+    assert_eq!(collected.len(), 9);
+    let unique: std::collections::BTreeSet<Uuid> = collected.iter().copied().collect();
+    assert_eq!(
+        unique.len(),
+        collected.len(),
+        "дубли между страницами: {collected:?}"
+    );
+    for id in with_due.iter().chain(without_due.iter()) {
+        assert!(unique.contains(id), "задача {id} пропущена пагинацией");
+    }
+    Ok(())
+}
+
+/// Курсор задачи без срока при поиске по тексту (q) — tsquery-ветка SQL,
+/// до фикса тоже давала 500.
+#[tokio::test]
+async fn pagination_cursor_without_due_with_search() -> Result<(), Box<dyn Error>> {
+    let Some(app) = live_app().await? else {
+        return Ok(());
+    };
+    let uid = unique_uid();
+    app.consented_user(uid).await?;
+
+    // 3 задачи со сроком и 2 без срока; все заголовки содержат «проект»,
+    // поэтому q=проект матчит все 5 (поиск идёт с префиксом `:*`).
+    // При limit=2: страница 1 = 2 задачи со сроком (курсор — со сроком),
+    // страница 2 = 1 задача со сроком + 1 без срока (курсор — БЕЗ срока:
+    // до фикса здесь был 500), страница 3 = 1 задача без срока.
+    let mut with_due = Vec::new();
+    for index in 0..3 {
+        let task = app
+            .create(
+                uid,
+                &format!("Проектный этап {index}"),
+                json!({ "priority": 1, "dueAt": in_hours(24 + index) }),
+            )
+            .await?;
+        with_due.push(id_of(&task));
+    }
+    let mut without_due = Vec::new();
+    for index in 0..2 {
+        let task = app
+            .create(
+                uid,
+                &format!("Проект без срока {index}"),
+                json!({ "priority": 1 }),
+            )
+            .await?;
+        without_due.push(id_of(&task));
+    }
+
+    let page1 = app.page(uid, "limit=2&q=проект").await?;
+    assert_eq!(page1["tasks"].as_array().unwrap().len(), 2);
+    assert_eq!(page1["hasMore"], json!(true));
+    let cursor1 = page1["cursor"].as_str().unwrap_or_default().to_owned();
+    assert!(
+        with_due.contains(&Uuid::parse_str(&cursor1).unwrap_or_default()),
+        "курсор страницы 1 — задача со сроком: {cursor1}"
+    );
+
+    // Страница 2: последняя задача со сроком + первая без срока. Курсор —
+    // задача БЕЗ срока: до фикса здесь был 500.
+    let page2 = app
+        .page(uid, &format!("limit=2&q=проект&cursor={cursor1}"))
+        .await?;
+    let tasks2 = page2["tasks"].as_array().unwrap();
+    assert_eq!(tasks2.len(), 2, "страница 2: {page2}");
+    assert_eq!(page2["hasMore"], json!(true));
+    assert!(tasks2[0]["dueAt"] != json!(null), "2-я задача со сроком");
+    assert_eq!(tasks2[1]["dueAt"], json!(null), "3-я задача уже без срока");
+    let cursor2 = page2["cursor"].as_str().unwrap_or_default().to_owned();
+    assert!(
+        without_due.contains(&Uuid::parse_str(&cursor2).unwrap_or_default()),
+        "курсор страницы 2 — задача без срока (триггер 500): {cursor2}"
+    );
+
+    // Страница 3: остаток задач без срока; курсора больше нет.
+    let page3 = app
+        .page(uid, &format!("limit=2&q=проект&cursor={cursor2}"))
+        .await?;
+    assert_eq!(page3["hasMore"], json!(false));
+    assert_eq!(page3["tasks"].as_array().unwrap().len(), 1);
+    assert_eq!(page3["tasks"][0]["dueAt"], json!(null));
+    assert_eq!(page3["cursor"], json!(null));
+    Ok(())
+}
+
 #[tokio::test]
 async fn pagination_has_no_gaps_or_duplicates_when_inserting() -> Result<(), Box<dyn Error>> {
     let Some(app) = live_app().await? else {

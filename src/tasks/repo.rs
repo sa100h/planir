@@ -318,9 +318,12 @@ pub struct TaskFilter {
 ///
 /// Из БД читается `limit + 1` строка: лишняя отвечает на вопрос «есть ещё», не
 /// требуя второго запроса. Курсор — позиция в порядке отображения
-/// `(rank(status), COALESCE(due_at,'infinity'), priority, created_at, id)`:
+/// `(rank(status), COALESCE(due_at,'infinity'), priority, created_at, id)`;
 /// в отличие от `OFFSET`, вставка задач между страницами не даёт ни пропусков,
-/// ни дублей (проверяется `tests/tasks_api.rs`).
+/// ни дублей (проверяется `tests/tasks_api.rs`). Курсор задачи без срока
+/// (`due_at IS NULL`) раскрывается явно: `COALESCE`-сравнение в SQL с
+/// привязанным параметром `infinity` не выразимо (chrono не декодирует
+/// `infinity` — sqlx-ошибка, 500; карта t_8644c34b).
 ///
 /// Курсор отсутствующий или чужой — отказ [`DomainError::Invalid`] с полем
 /// `cursor` (422): продолжать по чужой позиции нельзя, а молча начать с начала
@@ -350,16 +353,15 @@ pub async fn list(
         },
         None => None,
     };
-    let (rank, due_key, priority_key, created_at_key, id_key) = match cursor {
-        Some(key) => (
-            Some(key.rank),
-            Some(key.due_key),
-            Some(key.priority),
-            Some(key.created_at),
-            Some(key.id),
-        ),
-        None => (None, None, None, None, None),
-    };
+    let rank = cursor.map(|key| key.rank);
+    let priority_key = cursor.map(|key| key.priority);
+    let created_at_key = cursor.map(|key| key.created_at);
+    let id_key = cursor.map(|key| key.id);
+    // Курсор с `None` (задача без срока) — `infinity` в chrono не декодируется
+    // (см. [`CursorKey::due_key`]): предикат раскрывается явно, а не через
+    // `COALESCE`-сравнение с привязанным `infinity`.
+    let due_key = cursor.map(|key| key.due_key);
+    let cursor_no_due = cursor.map(|key| key.due_key.is_none()).unwrap_or(false);
     let tags = (!filter.tags.is_empty()).then(|| filter.tags.clone());
 
     // P2-T2b-fix-3: предикат полнотекстового поиска вынесен из дизъюнкции
@@ -389,9 +391,14 @@ pub async fn list(
                AND ($6::text[] IS NULL OR tags && $6) \
                AND search @@ $7::tsquery \
                AND ($8::int IS NULL \
-                    OR (array_position(ARRAY['backlog','todo','doing','done','canceled'], status), \
-                        COALESCE(due_at, 'infinity'::timestamptz), priority, created_at, id) \
-                       > ($8::int, $9::timestamptz, $10::int, $11::timestamptz, $12::uuid)) \
+                    OR (CASE WHEN $14::bool \
+                             THEN array_position(ARRAY['backlog','todo','doing','done','canceled'], status) \
+                                  = $8::int AND due_at IS NULL \
+                                  AND (priority, created_at, id) > ($10::int, $11::timestamptz, $12::uuid) \
+                             ELSE (array_position(ARRAY['backlog','todo','doing','done','canceled'], status), \
+                                   COALESCE(due_at, 'infinity'::timestamptz), priority, created_at, id) \
+                                  > ($8::int, $9::timestamptz, $10::int, $11::timestamptz, $12::uuid) \
+                        END)) \
              ORDER BY array_position(ARRAY['backlog','todo','doing','done','canceled'], status), \
                       COALESCE(due_at, 'infinity'::timestamptz), priority, created_at, id \
              LIMIT $13",
@@ -409,6 +416,7 @@ pub async fn list(
         .bind(created_at_key)
         .bind(id_key)
         .bind(limit + 1)
+        .bind(cursor_no_due)
         .fetch_all(pool)
         .await?,
         None => sqlx::query(
@@ -422,9 +430,14 @@ pub async fn list(
                AND ($5::int IS NULL OR priority = $5) \
                AND ($6::text[] IS NULL OR tags && $6) \
                AND ($7::int IS NULL \
-                    OR (array_position(ARRAY['backlog','todo','doing','done','canceled'], status), \
-                        COALESCE(due_at, 'infinity'::timestamptz), priority, created_at, id) \
-                       > ($7::int, $8::timestamptz, $9::int, $10::timestamptz, $11::uuid)) \
+                    OR (CASE WHEN $13::bool \
+                             THEN array_position(ARRAY['backlog','todo','doing','done','canceled'], status) \
+                                  = $7::int AND due_at IS NULL \
+                                  AND (priority, created_at, id) > ($9::int, $10::timestamptz, $11::uuid) \
+                             ELSE (array_position(ARRAY['backlog','todo','doing','done','canceled'], status), \
+                                   COALESCE(due_at, 'infinity'::timestamptz), priority, created_at, id) \
+                                  > ($7::int, $8::timestamptz, $9::int, $10::timestamptz, $11::uuid) \
+                        END)) \
              ORDER BY array_position(ARRAY['backlog','todo','doing','done','canceled'], status), \
                       COALESCE(due_at, 'infinity'::timestamptz), priority, created_at, id \
              LIMIT $12",
@@ -441,6 +454,7 @@ pub async fn list(
         .bind(created_at_key)
         .bind(id_key)
         .bind(limit + 1)
+        .bind(cursor_no_due)
         .fetch_all(pool)
         .await?,
     };
@@ -488,6 +502,12 @@ async fn search_tsquery(pool: &PgPool, q: &str) -> Result<Option<String>, TaskRe
 }
 
 /// Ключ сортировки задачи-курсора; `None` — задачи нет (или она чужая).
+///
+/// `due_at` читается как `Option`, **не** через `COALESCE(due_at,'infinity')`:
+/// `infinity` — это `i64::MAX` микросекунд от эпохи 2000-01-01, что chrono
+/// не представляет, и sqlx возвращает ошибку декодирования (500 на «Показать
+/// ещё», карта t_8644c34b). У задачи без срока `due_key = None`, а [`list`]
+/// раскрывает для такого курсора предикат явно (`due_at IS NULL`).
 async fn cursor_key(
     pool: &PgPool,
     user_id: Uuid,
@@ -495,7 +515,7 @@ async fn cursor_key(
 ) -> Result<Option<CursorKey>, TaskRepoError> {
     let row = sqlx::query(
         "SELECT array_position(ARRAY['backlog','todo','doing','done','canceled'], status) AS rank, \
-         COALESCE(due_at, 'infinity'::timestamptz) AS due_key, priority, created_at, id \
+         due_at AS due_key, priority, created_at, id \
          FROM tasks WHERE user_id = $1 AND id = $2",
     )
     .bind(user_id)
@@ -520,8 +540,9 @@ async fn cursor_key(
 struct CursorKey {
     /// Позиция статуса в цепочке.
     rank: i32,
-    /// Срок; у задач без срока — `infinity` (они идут в конце).
-    due_key: DateTime<Utc>,
+    /// Срок; `None` — у задачи нет срока (в сортировке такие идут в конце
+    /// группы статуса: `COALESCE(due_at,'infinity')`).
+    due_key: Option<DateTime<Utc>>,
     /// Приоритет.
     priority: i32,
     /// Время создания.
