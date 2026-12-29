@@ -48,6 +48,18 @@ export function formatTagsSummary(selected = []) {
 }
 
 /**
+ * Отфильтровать список тегов по поисковому запросу (подстрока без учёта регистра).
+ * Пустой запрос возвращает весь исходный список.
+ */
+export function filterTagOptions(options = [], query = '') {
+  const needle = String(query ?? '').trim().toLowerCase();
+  if (!needle) return Array.isArray(options) ? [...options] : [];
+  return (Array.isArray(options) ? options : []).filter((name) =>
+    String(name).toLowerCase().includes(needle),
+  );
+}
+
+/**
  * Создать выпадающее меню с чекбоксами тегов.
  *
  * @param {object} options
@@ -110,6 +122,12 @@ export function createTagsDropdown({
     panel.style.display = 'none';
   }
 
+  let query = '';
+  let searchInput = null;
+  let listHost = null;
+  let emptySearchEl = null;
+  const optionRows = [];
+
   function syncSummary() {
     summaryEl.textContent = formatTagsSummary(current);
     if (current.length === 0) {
@@ -123,6 +141,21 @@ export function createTagsDropdown({
     }
   }
 
+  function applyFilter() {
+    const visibleSet = new Set(filterTagOptions(options, query));
+    let shown = 0;
+    for (const row of optionRows) {
+      const match = visibleSet.has(row.name);
+      if (row.node.style) {
+        row.node.style.display = match ? '' : 'none';
+      }
+      if (match) shown += 1;
+    }
+    if (emptySearchEl?.style) {
+      emptySearchEl.style.display = shown === 0 ? '' : 'none';
+    }
+  }
+
   function setOpen(nextOpen) {
     const wasOpen = open;
     open = Boolean(nextOpen);
@@ -133,14 +166,26 @@ export function createTagsDropdown({
     }
     if (open && !wasOpen) {
       bindDocumentListeners();
+      // В прокручиваемых формах скроллим в видимую область всю панель целиком,
+      // чтобы нижние пункты не обрезались прилипающей панелью действий.
       if (typeof panel.scrollIntoView === 'function') {
-        // В прокручиваемых формах прокручиваем панель в видимую область, не уходя под футер.
         queueMicrotask(() => {
           try { panel.scrollIntoView({ block: 'nearest' }); } catch { /* noop */ }
         });
       }
+      // На длинных/непрокручиваемых карточках или в тестах скроллить лучше после раскладки.
+      if (typeof searchInput?.focus === 'function' && typeof window !== 'undefined') {
+        queueMicrotask(() => {
+          try { searchInput.focus({ preventScroll: true }); } catch { /* noop */ }
+        });
+      }
     } else if (!open && wasOpen) {
       unbindDocumentListeners();
+      if (query) {
+        query = '';
+        if (searchInput) searchInput.value = '';
+        applyFilter();
+      }
     }
     onToggle?.(open);
   }
@@ -150,6 +195,39 @@ export function createTagsDropdown({
   if (options.length === 0) {
     panel.append(el('span', { className: 'sheet-tags-empty', text: emptyText }));
   } else {
+    searchInput = el('input', {
+      className: 'tags-dropdown-search-input',
+      attrs: {
+        type: 'search',
+        name: 'tagSearch',
+        placeholder: 'Поиск по тегу…',
+        'aria-label': 'Поиск по тегу',
+        autocomplete: 'off',
+      },
+      on: {
+        input: (event) => {
+          query = event?.target?.value ?? searchInput.value ?? '';
+          applyFilter();
+        },
+        keydown: (event) => {
+          // Enter в строке поиска внутри form.screen не должен отправлять форму.
+          if (event?.key === 'Enter') event.preventDefault?.();
+        },
+      },
+    });
+    const searchRow = el('div', {
+      className: 'tags-dropdown-search',
+      children: [searchInput],
+    });
+    listHost = el('div', { className: 'tags-dropdown-list' });
+    emptySearchEl = el('span', {
+      className: 'sheet-tags-empty tags-dropdown-no-match',
+      text: 'Теги не найдены',
+    });
+    if (emptySearchEl.style) {
+      emptySearchEl.style.display = 'none';
+    }
+
     const selectedSet = new Set(current);
     for (const name of options) {
       const checkbox = el('input', {
@@ -167,13 +245,15 @@ export function createTagsDropdown({
         },
       });
       checkbox.checked = selectedSet.has(name);
-      panel.append(
-        el('label', {
-          className: 'tags-dropdown-option',
-          children: [checkbox, el('span', { className: 'tags-dropdown-option-name', text: name })],
-        }),
-      );
+      const optionNode = el('label', {
+        className: 'tags-dropdown-option',
+        children: [checkbox, el('span', { className: 'tags-dropdown-option-name', text: name })],
+      });
+      optionRows.push({ name, node: optionNode });
+      listHost.append(optionNode);
     }
+    listHost.append(emptySearchEl);
+    panel.append(searchRow, listHost);
   }
 
   const root = el('div', {

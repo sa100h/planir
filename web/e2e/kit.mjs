@@ -86,6 +86,17 @@ try {
     if (monthPicker !== 1) throw new Error(`в превью календаря нет шторки месяца/года: ${monthPicker}`);
     const calToggle = await page.locator('#kit-components [data-kit-card="calendar"] .cal-seg-btn').count();
     if (calToggle !== 2) throw new Error(`в превью календаря нет переключателя «Месяц/Неделя»: ${calToggle}`);
+    // Поиск по тегам внутри выпадающего меню (компонент в ките).
+    const tagsTrigger = page.locator('#kit-components .tags-dropdown-trigger');
+    await tagsTrigger.click();
+    const tagSearch = page.locator('#kit-components .tags-dropdown-search-input');
+    await tagSearch.waitFor({ state: 'visible', timeout: 4000 });
+    await tagSearch.fill('фин');
+    const visibleTags = await page.locator('#kit-components .tags-dropdown-option:visible').allInnerTexts();
+    if (visibleTags.length !== 1 || visibleTags[0].trim() !== 'финансы') {
+      throw new Error(`поиск по тегу в ките: ожидали ['финансы'], получили ${JSON.stringify(visibleTags)}`);
+    }
+    await tagsTrigger.click();
   });
 
   await step('все 6 экранов монтируются внутри iframe без горизонтальной прокрутки', async () => {
