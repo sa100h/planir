@@ -152,6 +152,61 @@ test('createTagsDropdown: Escape закрывает меню и возвраща
   assert.equal(trigger.getAttribute('aria-expanded'), 'false');
 });
 
+test('createTagsDropdown: поиск фильтрует опции без учёта регистра, сбрасывается при закрытии и сохраняет выбор', async () => {
+  installDoc();
+  const { createTagsDropdown, filterTagOptions } = await import('../src/components/tags-dropdown.js');
+  assert.deepEqual(filterTagOptions(['работа', 'релиз', 'дом'], '  РЕЛ '), ['релиз']);
+  assert.deepEqual(filterTagOptions(['работа', 'дом'], ''), ['работа', 'дом']);
+
+  const changes = [];
+  const dd = createTagsDropdown({
+    categories: [
+      { id: 'c1', name: 'дом' },
+      { id: 'c2', name: 'работа' },
+      { id: 'c3', name: 'релиз' },
+    ],
+    selected: ['дом'],
+    onChange: (next) => changes.push(next),
+  });
+
+  const trigger = findAll(dd, (n) => n.className.includes('tags-dropdown-trigger'))[0];
+  const search = findAll(dd, (n) => n.className.includes('tags-dropdown-search-input'))[0];
+  const noMatch = findAll(dd, (n) => n.className.includes('tags-dropdown-no-match'))[0];
+  const rows = findAll(dd, (n) => n.className === 'tags-dropdown-option');
+  assert.ok(search, 'внутри панели есть поле поиска по тегу');
+  assert.equal(noMatch.style.display, 'none');
+
+  trigger.dispatch('click');
+  search.value = 'РАБ';
+  search.dispatch('input', { target: search });
+  // Выбор отфильтрованного тега сохраняет уже выбранный «дом».
+  const workRow = rows.find((r) => findAll(r, (n) => n.value === 'работа').length > 0);
+  const workBox = findAll(workRow, (n) => n.tagName === 'input')[0];
+  assert.notEqual(workRow.style.display, 'none');
+  assert.ok(rows.filter((r) => r !== workRow).every((r) => r.style.display === 'none'),
+    `остальные строки должны быть скрыты: ${JSON.stringify(rows.map((r) => r.style.display))}`);
+  workBox.checked = true;
+  workBox.dispatch('change');
+  assert.deepEqual(changes.at(-1), ['дом', 'работа']);
+
+  // Несуществующий запрос показывает заглушку «Теги не найдены».
+  search.value = 'несуществующий';
+  search.dispatch('input', { target: search });
+  assert.notEqual(noMatch.style.display, 'none');
+  assert.ok(rows.every((r) => r.style.display === 'none'));
+
+  // Закрытие сбрасывает фильтр и показывает все опции снова.
+  trigger.dispatch('click');
+  assert.equal(search.value, '');
+  assert.equal(noMatch.style.display, 'none');
+  assert.ok(rows.every((r) => r.style.display !== 'none'));
+
+  // Enter в поиске не пробрасывается в сабмит формы.
+  let prevented = false;
+  search.dispatch('keydown', { key: 'Enter', preventDefault: () => { prevented = true; } });
+  assert.equal(prevented, true);
+});
+
 test('экран «Создать» рендерит выпадающее меню тегов и объединяет выбор с ручным вводом', async () => {
   installDoc();
   const { checkForm, initialState } = await import('../src/screens/create/logic.js');
