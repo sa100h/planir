@@ -1,3 +1,23 @@
+# Планир 0.7.18 — по заявке #915e6e9c: Дублирование информации
+
+## v0.7.18 (2026-12-30)
+
+### Суть
+- **По заявке #915e6e9c: Дублирование информации** (тип ux, экран create) — голосовая задача, созданная в Mini App (плане), больше не дублируется превью-сообщением в Telegram.
+- Добавлена колонка `voice_uploads.source` (`'bot'` | `'mini_app'`) — источник записи голоса сохраняется при загрузке.
+- `src/voice/intake.rs` и `src/voice/confirm/job.rs`: обработчик голоса учитывает `source` — превью-сообщение в Telegram отправляется только если задача создана через бота (`source = 'bot'`), при создании из Mini App (`source = 'mini_app'`) дублирование подавляется.
+- Миграция `20261230000000_voice_uploads_source.sql` добавляет колонку с дефолтом `'bot'` для существующих записей.
+- `src/http/routes/voice.rs`: endpoint загрузки голоса принимает поле `source` от клиента.
+- `web/src/screens/voice/flow.js`: клиент Mini App передаёт `source='mini_app'` при загрузке.
+- **Регрессионные тесты**: `tests/voice_e2e.rs` — `mini_app_upload_never_sends_telegram_preview`, `bot_upload_still_sends_telegram_preview`; `tests/tasks_api.rs` — `plain_task_creation_is_unaffected`.
+- Все проверки зелёные: cargo test 285 unit + voice_e2e 12/12 + tasks_api 48/48 passed, cargo fmt/clippy OK.
+
+### Раскатка
+Образ публикуется по тегу `v0.7.18` в GHCR (`release.yml`); прод обновляется `podman auto-update`.
+Откат — тег `v0.7.17`.
+
+---
+
 # Планир 0.7.17 — фикс «призрачных» задач при обновлении списка
 
 ## v0.7.17 (2026-12-30)
