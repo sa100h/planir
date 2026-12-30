@@ -307,10 +307,10 @@ test('0.7.13: свайп-обновление показывает круглы�
     isEmpty: () => false,
   });
 
-  // Свайп вниз на верху списка.
-  container.emit('pointerdown', { clientY: 100 });
-  container.emit('pointermove', { clientY: 100 + REFRESH_THRESHOLD + 10, preventDefault() {} });
-  container.emit('pointerup', { clientY: 100 + REFRESH_THRESHOLD + 10 });
+  // Свайп вниз на верху списка (touch-события, 0.7.16).
+  container.emit('touchstart', { touches: [{ clientY: 100 }] });
+  container.emit('touchmove', { touches: [{ clientY: 100 + REFRESH_THRESHOLD + 10 }], preventDefault() {} });
+  container.emit('touchend', { changedTouches: [{ clientY: 100 + REFRESH_THRESHOLD + 10 }] });
 
   // Во время обновления: контейнер в состоянии ptr-refreshing (круглый бар виден).
   assert.equal(container.classList.contains('ptr-refreshing'), true,
@@ -332,9 +332,9 @@ test('0.7.13: обновление календаря (отдельный экр
     isEmpty: () => false,
   });
 
-  container.emit('pointerdown', { clientY: 50 });
-  container.emit('pointermove', { clientY: 50 + REFRESH_THRESHOLD + 5, preventDefault() {} });
-  container.emit('pointerup', { clientY: 50 + REFRESH_THRESHOLD + 5 });
+  container.emit('touchstart', { touches: [{ clientY: 50 }] });
+  container.emit('touchmove', { touches: [{ clientY: 50 + REFRESH_THRESHOLD + 5 }], preventDefault() {} });
+  container.emit('touchend', { changedTouches: [{ clientY: 50 + REFRESH_THRESHOLD + 5 }] });
   assert.equal(reloads, 1);
   await new Promise((r) => setTimeout(r, 400));
 });
@@ -351,12 +351,12 @@ test('0.7.13: повторный свайп во время обновления
     isEmpty: () => false,
   });
 
-  container.emit('pointerdown', { clientY: 0 });
-  container.emit('pointermove', { clientY: REFRESH_THRESHOLD + 5, preventDefault() {} });
-  container.emit('pointerup', { clientY: REFRESH_THRESHOLD + 5 });
+  container.emit('touchstart', { touches: [{ clientY: 0 }] });
+  container.emit('touchmove', { touches: [{ clientY: REFRESH_THRESHOLD + 5 }], preventDefault() {} });
+  container.emit('touchend', { changedTouches: [{ clientY: REFRESH_THRESHOLD + 5 }] });
   // Второй свайп, пока первый ещё идёт.
-  container.emit('pointerdown', { clientY: 0 });
-  container.emit('pointermove', { clientY: REFRESH_THRESHOLD + 5, preventDefault() {} });
+  container.emit('touchstart', { touches: [{ clientY: 0 }] });
+  container.emit('touchmove', { touches: [{ clientY: REFRESH_THRESHOLD + 5 }], preventDefault() {} });
   container.emit('pointerup', { clientY: REFRESH_THRESHOLD + 5 });
 
   await new Promise((r) => setTimeout(r, 500));
@@ -379,9 +379,9 @@ test('0.7.13: ошибка обновления — onError вызван, сос
     isEmpty: () => false,
   });
 
-  container.emit('pointerdown', { clientY: 0 });
-  container.emit('pointermove', { clientY: REFRESH_THRESHOLD + 5, preventDefault() {} });
-  container.emit('pointerup', { clientY: REFRESH_THRESHOLD + 5 });
+  container.emit('touchstart', { touches: [{ clientY: 0 }] });
+  container.emit('touchmove', { touches: [{ clientY: REFRESH_THRESHOLD + 5 }], preventDefault() {} });
+  container.emit('touchend', { changedTouches: [{ clientY: REFRESH_THRESHOLD + 5 }] });
 
   await new Promise((r) => setTimeout(r, 2300));
   assert.ok(errorSeen, 'onError не вызван при сбое обновления');
@@ -404,8 +404,8 @@ test('0.7.13: индикатор использует CSS-переменные �
     isEmpty: () => false,
   });
 
-  container.emit('pointerdown', { clientY: 0 });
-  container.emit('pointermove', { clientY: REFRESH_THRESHOLD + 5, preventDefault() {} });
+  container.emit('touchstart', { touches: [{ clientY: 0 }] });
+  container.emit('touchmove', { touches: [{ clientY: REFRESH_THRESHOLD + 5 }], preventDefault() {} });
 
   // Во время перетаскивания индикатор создан и стилизован переменными темы.
   const indicator = container.children[0];

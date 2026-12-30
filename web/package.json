@@ -12,7 +12,7 @@
     "build": "vite build",
     "preview": "vite preview",
     "test": "node --test test/",
-    "test:e2e": "node e2e/smoke.mjs",
+    "test:e2e": "node e2e/smoke.mjs && node e2e/ui0.7.16.mjs",
     "test:kit": "node e2e/kit.mjs",
     "icons": "node scripts/gen-icons.mjs",
     "kit": "node scripts/kit-server.mjs"
