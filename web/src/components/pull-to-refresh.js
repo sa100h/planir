@@ -5,7 +5,7 @@
 //! После завершения вызываются callbacks success/error/empty.
 
 import { el } from './dom.js';
-import { isSwipeDown, swipeProgress, REFRESH_THRESHOLD } from './swipe-refresh-detect.js';
+import { isSwipeDown, swipeProgress, documentScrollTop, REFRESH_THRESHOLD } from './swipe-refresh-detect.js';
 
 /**
  * Создать pull-to-refresh компонент для контейнера.
@@ -16,9 +16,11 @@ import { isSwipeDown, swipeProgress, REFRESH_THRESHOLD } from './swipe-refresh-d
  * @param {() => void} [options.onSuccess] вызывается после успешного обновления.
  * @param {(error: Error) => void} [options.onError] вызывается при ошибке обновления.
  * @param {() => boolean} [options.isEmpty] определяет, пусто ли состояние.
+ * @param {object} [options.window] окно для чтения фактического скролла документа
+ *   (window / globalThis; test seam). «Наверху» = documentScrollTop(view) ≤ 0.
  * @returns {{root: HTMLElement, start: () => void, stop: () => void}}
  */
-export function createPullToRefresh({ container, onRefresh, onSuccess, onError, isEmpty }) {
+export function createPullToRefresh({ container, onRefresh, onSuccess, onError, isEmpty, window: view = globalThis }) {
   let isRefreshing = false;
   let startY = 0;
   let isDragging = false;
@@ -156,20 +158,29 @@ export function createPullToRefresh({ container, onRefresh, onSuccess, onError, 
     }
   }
 
-  // Обработчики касаний (pointer events для кроссплатформенности).
-  function handlePointerDown(event) {
+  // Обработчики касаний (touch-события с passive:false, 0.7.16 / t_17255aae):
+  // pointer-путь в Chromium (hasTouch: true) получает pointercancel —
+  // вертикальный жест забирает браузер (touch-action: pan-y), а
+  // preventDefault в pointermove уже не помогает. Touchmove с preventDefault
+  // отменяет нативный скролл, пока жест идёт на самом верху документа.
+  function handleTouchStart(event) {
     if (isRefreshing) return;
-    if (container.scrollTop > 0) return;
-
+    // «Наверху» — фактический скролл документа, а не container.scrollTop:
+    // в приложении скроллится документ (.shell-body статичен).
+    if (documentScrollTop(view) > 0) return;
+    const touch = event.touches?.[0] || event.changedTouches?.[0];
+    if (!touch) return;
     isDragging = true;
-    startY = event.clientY;
+    startY = touch.clientY;
     container.classList.add('ptr-dragging');
   }
 
-  function handlePointerMove(event) {
+  function handleTouchMove(event) {
     if (!isDragging || isRefreshing) return;
+    const touch = event.touches?.[0] || event.changedTouches?.[0];
+    if (!touch) return;
 
-    const deltaY = event.clientY - startY;
+    const deltaY = touch.clientY - startY;
     if (deltaY <= 0) {
       isDragging = false;
       container.classList.remove('ptr-dragging');
@@ -177,24 +188,28 @@ export function createPullToRefresh({ container, onRefresh, onSuccess, onError, 
       return;
     }
 
+    // Пока наверху и тянем вниз — перехватываем жест: браузер не скроллит
+    // документ и не выдаёт pointercancel.
     event.preventDefault();
     showProgress(deltaY);
 
     // Проверка срабатывания порога.
-    if (isSwipeDown(deltaY, container.scrollTop)) {
+    if (isSwipeDown(deltaY, documentScrollTop(view))) {
       startRefresh();
       isDragging = false;
     }
   }
 
-  function handlePointerUp(event) {
+  function handleTouchEnd(event) {
     if (!isDragging || isRefreshing) return;
 
-    const deltaY = event.clientY - startY;
+    const touch = event.changedTouches?.[0] || event.touches?.[0];
+    if (!touch) return;
+    const deltaY = touch.clientY - startY;
     isDragging = false;
     container.classList.remove('ptr-dragging');
 
-    if (isSwipeDown(deltaY, container.scrollTop)) {
+    if (isSwipeDown(deltaY, documentScrollTop(view))) {
       startRefresh();
     } else {
       hideProgress();
@@ -203,10 +218,10 @@ export function createPullToRefresh({ container, onRefresh, onSuccess, onError, 
 
   // Привязка обработчиков.
   ensureStyles();
-  container.addEventListener('pointerdown', handlePointerDown);
-  container.addEventListener('pointermove', handlePointerMove, { passive: false });
-  container.addEventListener('pointerup', handlePointerUp);
-  container.addEventListener('pointercancel', handlePointerUp);
+  container.addEventListener('touchstart', handleTouchStart, { passive: true });
+  container.addEventListener('touchmove', handleTouchMove, { passive: false });
+  container.addEventListener('touchend', handleTouchEnd, { passive: true });
+  container.addEventListener('touchcancel', handleTouchEnd, { passive: true });
 
   return {
     root: container,
@@ -215,6 +230,10 @@ export function createPullToRefresh({ container, onRefresh, onSuccess, onError, 
       isRefreshing = false;
       isDragging = false;
       container.classList.remove('ptr-dragging', 'ptr-refreshing');
+      container.removeEventListener('touchstart', handleTouchStart);
+      container.removeEventListener('touchmove', handleTouchMove);
+      container.removeEventListener('touchend', handleTouchEnd);
+      container.removeEventListener('touchcancel', handleTouchEnd);
       if (progressEl && progressEl.parentNode) {
         progressEl.parentNode.removeChild(progressEl);
       }
