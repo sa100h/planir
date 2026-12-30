@@ -254,7 +254,10 @@ export function createAppShell({ client, dataLayer, offlineStore, outbox, isStan
       // Фокус при закрытии — на кнопку «+» в доке (ревью 0.7.10, п.1).
       returnFocus: dock.root.querySelector('[data-role="add"]'),
       onCreate: async (payload) => {
-        await client.post('/tasks', payload);
+        const created = await client.post('/tasks', payload);
+        // Офлайн-кэш: быстросозданная задача — в кэш (0.7.17), чтобы при
+        // холодном старте она не пропала из кэша до первого ответного запроса.
+        dataLayer?.putTask?.(created);
         quickSheet = null;
         if (currentScreenId === 'backlog') {
           await screens.backlog?.reload();

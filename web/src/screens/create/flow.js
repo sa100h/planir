@@ -14,7 +14,7 @@ import { isRetryableError } from '../../offline/outbox.js';
  * @returns {Promise<void>}
  */
 export async function submitForm(ctx) {
-  const { client, state, render, now, outbox = null } = ctx;
+  const { client, state, render, now, outbox = null, data = null } = ctx;
   if (state.busy) {
     return;
   }
@@ -33,6 +33,9 @@ export async function submitForm(ctx) {
   try {
     state.created = await client.post('/tasks', checked.payload);
     state.createdOffline = false;
+    // Офлайн-кэш: созданная задача — в кэш (0.7.17). Иначе при следующем
+    // холодном старте её не будет в кэше до первого ответного запроса.
+    data?.putTask?.(state.created);
   } catch (error) {
     // 422 означает «сервер не согласен с полями» — причины раскладываем по
     // полям. Сетевые/5xx — задача создаётся локально и уходит на сервер

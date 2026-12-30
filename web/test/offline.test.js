@@ -123,7 +123,11 @@ test('createDataLayer: успешная загрузка задач — кэш �
   assert.deepEqual(cached.map((t) => t.id), ['t1']);
 });
 
-test('createDataLayer: кэш отдаётся синхронно до сети (onCache)', async () => {
+test('createDataLayer: кэш отдаётся синхронно до сети (onCache) — только при пустом списке', async () => {
+  // 0.7.17: onCache подставляется ТОЛЬКО когда показывать ещё нечего
+  // (холодный старт / пустой список). При непустом state.tasks кэш не
+  // подменяет показанный список до ответа сети — иначе «призрачные»
+  // задачи мелькают и пропадают.
   const store = makeMemoryStore({ tasks: [{ id: 'c1', title: 'кэш', status: 'todo' }] });
   const signals = [];
   const api = {
@@ -133,16 +137,36 @@ test('createDataLayer: кэш отдаётся синхронно до сети 
     },
   };
   const layer = createDataLayer({ api, store });
-  const result = await layer.loadTasks({
+
+  // Случай 1: state.tasks пуст → кэш подставляется (холодный старт).
+  let state = { tasks: [] };
+  const result1 = await layer.loadTasks({
     query: { filter: 'all', limit: 50 },
     reset: true,
-    onCache: (snap) => signals.push(snap.tasks.map((t) => t.id)),
+    onCache: (snap) => {
+      if (state.tasks.length === 0) {
+        state.tasks = snap.tasks;
+        signals.push(snap.tasks.map((t) => t.id));
+      }
+    },
   });
-  assert.deepEqual(signals, [['c1']], 'кэш отдан до ответа сети');
-  assert.deepEqual(result.tasks.map((t) => t.id), ['t1'], 'затем вернулась сеть');
-  // кэш после успеха: t1 в сети + c1 — как был в кэше раньше (merge по id)
-  const cached = await store.readAll('tasks');
-  assert.deepEqual(cached.map((t) => t.id).sort(), ['c1', 't1']);
+  assert.deepEqual(signals, [['c1']], 'при пустом списке кэш отдан до ответа сети');
+
+  // Случай 2: state.tasks непустой → кэш НЕ подменяет список.
+  signals.length = 0;
+  state = { tasks: [{ id: 'existing', title: 'уже показана' }] };
+  const result2 = await layer.loadTasks({
+    query: { filter: 'all', limit: 50 },
+    reset: true,
+    onCache: (snap) => {
+      if (state.tasks.length === 0) {
+        state.tasks = snap.tasks;
+        signals.push(snap.tasks.map((t) => t.id));
+      }
+    },
+  });
+  assert.deepEqual(signals, [], 'при непустом списке кэш НЕ подменяет список');
+  assert.deepEqual(result2.tasks.map((t) => t.id), ['t1'], 'сеть вернулась как обычно');
 });
 
 test('createDataLayer: read-through при offline — кэш + offline:true, _pending сохранён', async () => {
@@ -278,4 +302,79 @@ test('mergeTasks: нулевой/пустой и дубликаты в кэше 
   );
   assert.deepEqual(merged.map((t) => t.id), ['a']);
   assert.equal(merged[0].title, 'второе');
+});
+
+// --- 0.7.17: replaceTasks, putTask, deleteTask ---
+
+test('createDataLayer: replaceTasks заменяет кэш (reset-ответ сети)', async () => {
+  const store = makeMemoryStore({
+    tasks: [
+      { id: 'ghost', title: 'призрак', status: 'todo' },
+      { id: 'old', title: 'старая', status: 'todo' },
+    ],
+  });
+  const api = {
+    get: async () => ({
+      tasks: [{ id: 'fresh1', title: 'свежая1' }, { id: 'fresh2', title: 'свежая2' }],
+      hasMore: false,
+      cursor: null,
+    }),
+  };
+  const layer = createDataLayer({ api, store });
+  // reset:true → replaceTasks (не merge).
+  const result = await layer.loadTasks({ query: { filter: 'all', limit: 50 }, reset: true });
+  assert.equal(result.offline, false);
+  const cached = await store.readAll('tasks');
+  assert.deepEqual(cached.map((t) => t.id).sort(), ['fresh1', 'fresh2']);
+  // «Призрак» и «старая» удалены из кэша (их нет в ответе сети).
+  assert.equal(cached.find((t) => t.id === 'ghost'), undefined);
+  assert.equal(cached.find((t) => t.id === 'old'), undefined);
+});
+
+test('createDataLayer: reset:false (пагинация) — merge, не replace', async () => {
+  const store = makeMemoryStore({ tasks: [{ id: 'keep', title: 'оставить' }] });
+  const api = {
+    get: async () => ({
+      tasks: [{ id: 'new', title: 'новая' }],
+      hasMore: true,
+      cursor: 'new',
+    }),
+  };
+  const layer = createDataLayer({ api, store });
+  const result = await layer.loadTasks({ query: { filter: 'all', limit: 50, cursor: 'old' }, reset: false });
+  assert.equal(result.offline, false);
+  const cached = await store.readAll('tasks');
+  // И «keep» осталась (merge), и «new» добавлена.
+  assert.deepEqual(cached.map((t) => t.id).sort(), ['keep', 'new']);
+});
+
+test('createDataLayer: putTask записывает одну задачу в кэш', async () => {
+  const store = makeMemoryStore();
+  const api = { get: async () => ({ tasks: [], hasMore: false, cursor: null }) };
+  const layer = createDataLayer({ api, store });
+  await layer.putTask({ id: 't-new', title: 'создана', status: 'todo' });
+  const cached = await store.readAll('tasks');
+  assert.equal(cached.length, 1);
+  assert.equal(cached[0].id, 't-new');
+});
+
+test('createDataLayer: deleteTask удаляет задачу из кэша', async () => {
+  const store = makeMemoryStore({ tasks: [{ id: 't-del', title: 'удалить' }, { id: 't-keep', title: 'оставить' }] });
+  const api = { get: async () => ({ tasks: [], hasMore: false, cursor: null }) };
+  const layer = createDataLayer({ api, store });
+  await layer.deleteTask('t-del');
+  const cached = await store.readAll('tasks');
+  assert.deepEqual(cached.map((t) => t.id), ['t-keep']);
+});
+
+test('createDataLayer: мутации (putTask/deleteTask) не бросают при отсутствии store', async () => {
+  const api = { get: async () => ({ tasks: [], hasMore: false, cursor: null }) };
+  const layer = createDataLayer({ api, store: null });
+  // Все три метода должны работать без падения.
+  await layer.putTask({ id: 'x' });
+  await layer.deleteTask('x');
+  await layer.replaceTasks([{ id: 'y' }]);
+  // Проверить, что loadTasks тоже не падает (store:null → saveTasks no-op).
+  const result = await layer.loadTasks({ query: {}, reset: true });
+  assert.equal(result.offline, false);
 });

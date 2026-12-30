@@ -76,12 +76,26 @@ export function createDataLayer({ api, store = null, onWarning = null }) {
    * Заменить содержимое кэша задач свежими данными (replace, не merge).
    * Для reset-ответа сети: задачи, удалённые/закрытые на сервере,
    * пропадают из кэша. (0.7.17)
+   *
+   * `store.clear()` в offline/store.js стирает ВСЕ хранилища (включая
+   * outbox и meta), поэтому здесь чистим только `tasks` через putAll
+   * поверх свежего списка — старые записи затираются, а outbox цел.
    */
   async function replaceTasks(fresh) {
     if (!store) return;
     try {
-      await store.clear('tasks');
-      await store.putAll('tasks', Array.isArray(fresh) ? fresh : []);
+      const list = Array.isArray(fresh) ? fresh : [];
+      // putAll затирает записи по keyPath id; записи, которых нет в fresh,
+      // остаются в кэше — их удаляем точечно ниже.
+      await store.putAll('tasks', list);
+      // Удалить записи задач, которых нет в свежем ответе.
+      const existing = await readTasks();
+      const freshIds = new Set(list.map((t) => t?.id).filter((id) => id != null));
+      for (const task of existing) {
+        if (task?.id != null && !freshIds.has(task.id)) {
+          await store.delete('tasks', task.id);
+        }
+      }
     } catch (error) {
       warn(`кэш задач (replace) — ${error?.message ?? error}`);
     }

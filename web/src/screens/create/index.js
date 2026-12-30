@@ -74,7 +74,7 @@ export function createCreateScreen({ client, data = null, container, onCreated =
 
   /** Отправить форму. */
   function submit() {
-    return submitForm({ client, state, render, now, outbox });
+    return submitForm({ client, state, render, now, outbox, data });
   }
 
   /** Очистить форму. */

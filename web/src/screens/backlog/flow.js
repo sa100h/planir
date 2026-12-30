@@ -128,6 +128,9 @@ export async function setSelectedStatus(ctx, status) {
     const saved = await client.patch(`/tasks/${task.id}/status`, { status });
     Object.assign(state.tasks[state.tasks.findIndex((item) => item.id === task.id)], saved);
     state.selected = saved;
+    // Синхронизировать с офлайн-кэшем (0.7.17) — чтобы при следующем
+    // холодном старте кэш был актуальным, а не устаревшим.
+    ctx.data?.putTask?.(saved);
   } catch (error) {
     if (isRetryableError(error) && ctx.outbox) {
       // Оффлайн (ТЗ §5.4): оптимистичная запись остаётся, операция — в outbox.
@@ -184,6 +187,7 @@ export async function editSelectedTask(ctx, draft) {
     }
     state.selected = null;
     state.editDraft = null;
+    ctx.data?.putTask?.(saved);
   } catch (error) {
     if (isRetryableError(error) && ctx.outbox) {
       // Оффлайн (ТЗ §5.4): оптимистичная правка остаётся, операция update — в outbox.
@@ -228,6 +232,7 @@ export async function removeSelectedTask(ctx) {
   try {
     await client.del(`/tasks/${task.id}`);
     state.cardError = null;
+    ctx.data?.deleteTask?.(task.id);
   } catch (error) {
     if (isRetryableError(error) && ctx.outbox) {
       // Оффлайн (ТЗ §5.4): задача уже снята локально; операция delete — в outbox.
@@ -287,6 +292,7 @@ export async function rescheduleTomorrow(ctx, task) {
       state.tasks[index] = saved;
     }
     state.cardError = null;
+    ctx.data?.putTask?.(saved);
   } catch (error) {
     if (isRetryableError(error) && ctx.outbox) {
       await ctx.outbox.enqueueUpdate(task, { dueAt, dueHasTime: false }, { baseUpdatedAt: task.updatedAt });
@@ -338,6 +344,7 @@ export async function doneTask(ctx, task) {
       state.tasks[index] = saved;
     }
     state.cardError = null;
+    ctx.data?.putTask?.(saved);
   } catch (error) {
     if (isRetryableError(error) && ctx.outbox) {
       // Оффлайн (ТЗ §5.4): оптимистичная запись остаётся, операция status — в outbox.
@@ -379,6 +386,7 @@ export async function undoTaskStatus(ctx, task, status) {
       state.tasks[index] = saved;
     }
     state.cardError = null;
+    ctx.data?.putTask?.(saved);
   } catch (error) {
     if (isRetryableError(error) && ctx.outbox) {
       await ctx.outbox.enqueueStatus(task, status, { baseUpdatedAt: task.updatedAt });
@@ -427,6 +435,7 @@ export async function setTaskPriority(ctx, task, priority) {
       state.tasks[index] = saved;
     }
     state.cardError = null;
+    ctx.data?.putTask?.(saved);
   } catch (error) {
     if (isRetryableError(error) && ctx.outbox) {
       // Оффлайн (ТЗ §5.4): оптимистичная запись остаётся, операция update — в outbox.
@@ -473,6 +482,7 @@ export async function removeTask(ctx, task) {
   try {
     await client.del(`/tasks/${task.id}`);
     state.cardError = null;
+    ctx.data?.deleteTask?.(task.id);
   } catch (error) {
     if (isRetryableError(error) && ctx.outbox) {
       // Оффлайн (ТЗ §5.4): задача уже снята локально; операция delete — в outbox.
