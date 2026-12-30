@@ -72,6 +72,55 @@ export function createDataLayer({ api, store = null, onWarning = null }) {
     }
   }
 
+  /**
+   * Заменить содержимое кэша задач свежими данными (replace, не merge).
+   * Для reset-ответа сети: задачи, удалённые/закрытые на сервере,
+   * пропадают из кэша. (0.7.17)
+   *
+   * `store.clear()` в offline/store.js стирает ВСЕ хранилища (включая
+   * outbox и meta), поэтому здесь чистим только `tasks` через putAll
+   * поверх свежего списка — старые записи затираются, а outbox цел.
+   */
+  async function replaceTasks(fresh) {
+    if (!store) return;
+    try {
+      const list = Array.isArray(fresh) ? fresh : [];
+      // putAll затирает записи по keyPath id; записи, которых нет в fresh,
+      // остаются в кэше — их удаляем точечно ниже.
+      await store.putAll('tasks', list);
+      // Удалить записи задач, которых нет в свежем ответе.
+      const existing = await readTasks();
+      const freshIds = new Set(list.map((t) => t?.id).filter((id) => id != null));
+      for (const task of existing) {
+        if (task?.id != null && !freshIds.has(task.id)) {
+          await store.delete('tasks', task.id);
+        }
+      }
+    } catch (error) {
+      warn(`кэш задач (replace) — ${error?.message ?? error}`);
+    }
+  }
+
+  /** Записать одну задачу в кэш (после create). (0.7.17) */
+  async function putTask(task) {
+    if (!store || !task) return;
+    try {
+      await store.put('tasks', task);
+    } catch {
+      // Кэш не критичен для приложения.
+    }
+  }
+
+  /** Удалить задачу из кэша (после remove). (0.7.17) */
+  async function deleteTask(taskId) {
+    if (!store || !taskId) return;
+    try {
+      await store.delete('tasks', taskId);
+    } catch {
+      // Кэш не критичен для приложения.
+    }
+  }
+
   async function saveCategories(fresh) {
     if (!store) return;
     try {
@@ -144,7 +193,13 @@ export function createDataLayer({ api, store = null, onWarning = null }) {
     try {
       const page = await api.get('/tasks', { query });
       const fresh = Array.isArray(page?.tasks) ? page.tasks : [];
-      await saveTasks(fresh);
+      if (reset) {
+        // Reset-ответ сети: заменить кэш (задачи, удалённые/закрытые на
+        // сервере, пропадают). При load-more (reset:false) — merge. (0.7.17)
+        await replaceTasks(fresh);
+      } else {
+        await saveTasks(fresh);
+      }
       return {
         tasks: fresh,
         hasMore: Boolean(page?.hasMore),
@@ -234,5 +289,15 @@ export function createDataLayer({ api, store = null, onWarning = null }) {
     return { calendars: res?.calendars ?? [] };
   }
 
-  return { loadTasks, loadCategories, loadPriorities, loadProfile, loadCalendars };
+  return {
+    loadTasks,
+    loadCategories,
+    loadPriorities,
+    loadProfile,
+    loadCalendars,
+    // Точечные записи в кэш задач (0.7.17): мутации синхронизируются с офлайн-кэшем.
+    putTask,
+    deleteTask,
+    replaceTasks,
+  };
 }
