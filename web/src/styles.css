@@ -203,6 +203,7 @@ a,
 .pop-row,
 .cancel-btn,
 .icon-search-btn,
+.icon-refresh-btn,
 .sheet-tag,
 .tags-dropdown-trigger,
 .tags-dropdown-option,
@@ -282,6 +283,13 @@ h3 {
   gap: var(--gap);
 }
 
+.head-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 0 0 auto;
+}
+
 .icon-search-btn {
   width: 38px;
   height: 38px;
@@ -304,6 +312,36 @@ h3 {
 
 .icon-search-btn:focus-visible {
   outline: 2px solid var(--accent);
+}
+
+/* Кнопка «Обновить» (0.7.16): маленькая квадратная, как «+» в доке, но
+   цвет фона — accent (у «+» зелёный), иконка — две стрелки по кругу. */
+.icon-refresh-btn {
+  width: 38px;
+  height: 38px;
+  flex: 0 0 auto;
+  border-radius: 10px;
+  border: 1px solid transparent;
+  background: var(--accent);
+  color: var(--accent-text);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+
+.icon-refresh-btn svg {
+  width: 17px;
+  height: 17px;
+  display: block;
+}
+
+.icon-refresh-btn:focus-visible {
+  outline: 2px solid var(--accent);
+}
+
+.icon-refresh-btn:active {
+  filter: brightness(0.92);
 }
 
 .search-drawer {
