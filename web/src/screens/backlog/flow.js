@@ -38,7 +38,11 @@ export async function loadPage(ctx, { reset }) {
       reset,
       onCache: reset
         ? (snapshot) => {
-            if (snapshot?.tasks?.length) {
+            // Офлайн-кэш подставляется ТОЛЬКО когда показывать ещё нечего
+            // (холодный старт / пустой список): иначе «призрачные» задачи из
+            // кэша мелькают до ответа сети и пропадают (0.7.17). При
+            // обновлении/свайпе/смене фильтра держим текущий список до ответа.
+            if (snapshot?.tasks?.length && state.tasks.length === 0) {
               state.tasks = snapshot.tasks;
               render();
             }
