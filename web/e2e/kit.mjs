@@ -148,6 +148,16 @@ try {
       if (!r || r.textLen < 40) throw new Error(`${s.id}: экран пустой (${r?.textLen ?? 0} символов)`);
       if (r.hscroll) throw new Error(`${s.id}: горизонтальная прокрутка`);
     }
+    // 0.7.16: кнопка «Обновить» в шапке списка (рядом с поиском).
+    const refreshBtn = await page.evaluate(() => {
+      const d = document.querySelector('.kit-iframe[data-kit-screen="list"]')?.contentDocument;
+      const btn = d?.querySelector('.icon-refresh-btn');
+      if (!btn) return null;
+      return { label: btn.getAttribute('aria-label'), icon: btn.querySelector('svg')?.getAttribute('data-icon') };
+    });
+    if (!refreshBtn) throw new Error('в шапке списка нет кнопки «Обновить» (.icon-refresh-btn)');
+    if (refreshBtn.label !== 'Обновить') throw new Error(`aria-label кнопки обновления: ${refreshBtn.label}`);
+    if (refreshBtn.icon !== 'refresh') throw new Error(`иконка кнопки обновления: ${refreshBtn.icon}`);
   });
 
   await step('переключатель темы меняет доску и все 6 iframe', async () => {

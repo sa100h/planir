@@ -80,8 +80,8 @@ function searchDrawer(state, { onSearchInput }) {
   return el('div', { className: 'search-drawer', children: [input] });
 }
 
-/** Шапка экрана: заголовок + кнопка поиска; строка поиска — выпадающая панель. */
-export function headerView(state, { onSearchToggle, onSearchInput }) {
+/** Шапка экрана: заголовок + кнопки «Обновить» и поиска; строка поиска — выпадающая панель. */
+export function headerView(state, { onSearchToggle, onSearchInput, onRefresh }) {
   return el('header', {
     className: 'screen-head',
     children: [
@@ -89,15 +89,26 @@ export function headerView(state, { onSearchToggle, onSearchInput }) {
         className: 'head-row',
         children: [
           el('h2', { className: 'screen-title', text: 'Планир' }),
-          el('button', {
-            className: 'icon-search-btn',
-            attrs: {
-              type: 'button',
-              'aria-label': state.searchOpen ? 'Скрыть поиск' : 'Поиск',
-              'aria-expanded': state.searchOpen ? 'true' : 'false',
-            },
-            on: { click: onSearchToggle },
-            children: [renderIcon('search')],
+          el('div', {
+            className: 'head-actions',
+            children: [
+              el('button', {
+                className: 'icon-refresh-btn',
+                attrs: { type: 'button', 'aria-label': 'Обновить', title: 'Обновить' },
+                on: { click: () => onRefresh?.() },
+                children: [renderIcon('refresh')],
+              }),
+              el('button', {
+                className: 'icon-search-btn',
+                attrs: {
+                  type: 'button',
+                  'aria-label': state.searchOpen ? 'Скрыть поиск' : 'Поиск',
+                  'aria-expanded': state.searchOpen ? 'true' : 'false',
+                },
+                on: { click: onSearchToggle },
+                children: [renderIcon('search')],
+              }),
+            ],
           }),
         ],
       }),
