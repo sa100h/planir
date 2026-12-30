@@ -1917,7 +1917,11 @@ body.compact .cancel-btn {
   display: flex;
   flex-direction: column;
   padding: 0;
-  max-height: 234px;
+  /* 240px = строка поиска 61.4px (поле 44.39px + padding 8px×2 + border 1px)
+     + список 176px + border-bottom 1px строки поиска; 234px подрезали 4-ю
+     строку списка на ~5px (ревью t_2484240c). Инвариант зафиксирован в
+     web/e2e/kit.mjs: первые 4 строки списка должны быть целиком видимы. */
+  max-height: 240px;
   overflow: hidden;
   border: 1px solid var(--border);
   border-radius: 9px;

@@ -96,6 +96,49 @@ try {
     if (visibleTags.length !== 1 || visibleTags[0].trim() !== 'финансы') {
       throw new Error(`поиск по тегу в ките: ожидали ['финансы'], получили ${JSON.stringify(visibleTags)}`);
     }
+    await tagSearch.fill('');
+    const geometry = await page.evaluate(() => {
+      const panel = document.querySelector('#kit-components .tags-dropdown-panel');
+      const list = document.querySelector('#kit-components .tags-dropdown-list');
+      const input = document.querySelector('#kit-components .tags-dropdown-search-input');
+      if (!panel || !list || !input) throw new Error('панель/список/поле поиска тегов не найдены');
+      const rows = [...document.querySelectorAll('#kit-components .tags-dropdown-option')]
+        .filter((row) => getComputedStyle(row).display !== 'none');
+      const listBottom = list.getBoundingClientRect().bottom;
+      // 5 строк > 176px — список прокручивается; первые 4 строки должны быть
+      // целиком видимы (ревью t_2484240c: 234px панели подрезали 4-ю строку).
+      const clipped = rows
+        .slice(0, 4)
+        .filter((row) => row.getBoundingClientRect().bottom > listBottom + 0.5)
+        .map((row) => (row.querySelector('.tags-dropdown-option-name')?.textContent ?? row.textContent).trim());
+      return {
+        rowHs: rows.map((row) => row.getBoundingClientRect().height),
+        clipped,
+        listClientH: list.clientHeight,
+        panelMaxH: getComputedStyle(panel).maxHeight,
+        listMaxH: getComputedStyle(list).maxHeight,
+        fontInput: getComputedStyle(input).fontSize,
+      };
+    });
+    if (geometry.clipped.length > 0) {
+      throw new Error(
+        `геометрия меню тегов: ${geometry.clipped.length} из первых 4 строк выходят за границы списка (высота ${geometry.listClientH}px, панель ${geometry.panelMaxH}): ${geometry.clipped.join(', ')}`,
+      );
+    }
+    if (geometry.listClientH < 176) {
+      throw new Error(`геометрия меню тегов: list.clientHeight ${geometry.listClientH} < 176px`);
+    }
+    if (geometry.panelMaxH !== '240px' || geometry.listMaxH !== '176px') {
+      throw new Error(
+        `геометрия меню тегов: панель ${geometry.panelMaxH} (ожидали 240px), список ${geometry.listMaxH} (ожидали 176px)`,
+      );
+    }
+    if (geometry.fontInput !== '16px') {
+      throw new Error(`геометрия меню тегов: font-size поля поиска ${geometry.fontInput}, ожидали 16px`);
+    }
+    if (geometry.rowHs.length < 5 || geometry.rowHs.slice(0, 4).some((h) => Math.abs(h - 44) > 0.5)) {
+      throw new Error(`геометрия меню тегов: ожидали ≥5 строк по 44px, получили ${JSON.stringify(geometry.rowHs)}`);
+    }
     await tagsTrigger.click();
   });
 
