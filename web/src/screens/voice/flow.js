@@ -160,6 +160,9 @@ export async function uploadRecord(ctx, result) {
   form.append('duration', String(Math.max(1, Math.round(result.seconds))));
   form.append('mimeType', result.mimeType);
   form.append('fileName', name);
+  // Источник загрузки: голос, записанный в Mini App, не дублируется
+  // превью-подтверждением в Telegram (карта t_0b96246f, 0.7.18).
+  form.append('source', 'miniapp');
 
   let job;
   try {

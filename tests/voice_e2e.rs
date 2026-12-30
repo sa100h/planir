@@ -415,6 +415,7 @@ impl Stand {
             self.user_id,
             self.tg_user_id,
             &meta,
+            intake::VoiceSource::Bot,
             AUDIO.to_vec(),
         )
         .await

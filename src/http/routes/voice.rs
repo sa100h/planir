@@ -7,7 +7,10 @@
 //! - `fileUniqueId` — ключ идемпотентности; если не задан, выводится из
 //!   содержимого (sha256), чтобы повторная загрузка тех же байтов не создавала
 //!   второй объект;
-//! - `fileName` — принимается, но **в путь объекта не попадает**.
+//! - `fileName` — принимается, но **в путь объекта не попадает**;
+//! - `source` — источник загрузки; `'miniapp'` (Mini App) или `'bot'` (по
+//!   умолчанию). `'miniapp'` — подтверждение живёт только в Mini App, превью
+//!   подтверждения в Telegram **не** отправляется (0.7.18, карта t_0b96246f).
 //!
 //! Порядок: авторизация ([`AuthUser`], 401 до чтения тела) → разбор multipart →
 //! проверки лимитов (4xx **до** обращения к БД) → приватное хранилище → строка
@@ -30,7 +33,7 @@ use crate::error::AppError;
 use crate::http::reject::MultipartBody;
 use crate::state::AppState;
 use crate::users::repo as users_repo;
-use crate::voice::intake::{self, AudioMeta};
+use crate::voice::intake::{self, AudioMeta, VoiceSource};
 
 /// Группа маршрутов приёма аудио.
 pub fn router() -> Router<AppState> {
@@ -65,7 +68,7 @@ async fn upload(
         return Err(AppError::NotReady("объектное хранилище не настроено"));
     };
 
-    let (meta, bytes) = read_multipart(multipart).await?;
+    let (meta, source, bytes) = read_multipart(multipart).await?;
 
     // Проверки до БД и хранилища: отказ не оставляет следов.
     if let Err(rejection) = intake::check_limits(&meta) {
@@ -83,6 +86,7 @@ async fn upload(
         profile.id,
         user.id,
         &meta,
+        source,
         bytes,
     )
     .await?;
@@ -93,16 +97,21 @@ async fn upload(
     ))
 }
 
-/// Разобрать multipart в метаданные и байты.
+/// Разобрать multipart в метаданные, источник и байты.
 ///
 /// Имя файла из запроса сохраняется в метаданные, но в ключ объекта не идёт.
-async fn read_multipart(mut multipart: Multipart) -> Result<(AudioMeta, Vec<u8>), AppError> {
+/// Поле `source` (`'miniapp'` / `'bot'`, по умолчанию `'bot'`) определяет,
+/// нужно ли слать превью подтверждения в Telegram (карта t_0b96246f).
+async fn read_multipart(
+    mut multipart: Multipart,
+) -> Result<(AudioMeta, VoiceSource, Vec<u8>), AppError> {
     let mut bytes: Option<Vec<u8>> = None;
     let mut part_mime: Option<String> = None;
     let mut field_mime: Option<String> = None;
     let mut duration_secs: u32 = 0;
     let mut file_unique_id: Option<String> = None;
     let mut file_name: Option<String> = None;
+    let mut source = VoiceSource::Bot;
 
     while let Some(field) = multipart.next_field().await.map_err(|err| {
         tracing::warn!(error = %err, "voice: multipart не читается");
@@ -136,6 +145,15 @@ async fn read_multipart(mut multipart: Multipart) -> Result<(AudioMeta, Vec<u8>)
             "fileName" | "file_name" => {
                 file_name = field.text().await.ok().filter(|name| !name.is_empty());
             }
+            "source" => {
+                source = field
+                    .text()
+                    .await
+                    .ok()
+                    .as_deref()
+                    .map(VoiceSource::from_raw)
+                    .unwrap_or(VoiceSource::Bot);
+            }
             _ => {
                 // Прочие поля отбрасываем целиком.
                 let _ = field.bytes().await;
@@ -159,6 +177,7 @@ async fn read_multipart(mut multipart: Multipart) -> Result<(AudioMeta, Vec<u8>)
             mime_type,
             file_name,
         },
+        source,
         bytes,
     ))
 }

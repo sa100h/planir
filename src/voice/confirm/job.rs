@@ -19,9 +19,23 @@ use crate::voice::stt::{SttProvider, transcribe_with_retry};
 
 use super::ui::{confirm_keyboard, preview_text};
 use super::{
-    CHAT_TYPE_PRIVATE, PENDING_TTL_MINUTES, UploadRow, extract_fields, find_pending_for_upload,
-    pending_payload, preview_dedup_key, save_pending, user_tz_offset_minutes,
+    CHAT_TYPE_MINIAPP, CHAT_TYPE_PRIVATE, PENDING_TTL_MINUTES, UploadRow, extract_fields,
+    find_pending_for_upload, pending_payload, preview_dedup_key, save_pending,
+    user_tz_offset_minutes,
 };
+
+/// `chat_type` подтверждения по источнику загрузки `voice_uploads.source`.
+///
+/// `'miniapp'` → подтверждение живёт только в Mini App (превью в Telegram не
+/// слалось никогда); `'bot'` (и любое неизвестное значение — старые строки) →
+/// как раньше: превью в личный чат с ботом.
+fn chat_type_for_source(source: &str) -> &'static str {
+    if source.eq_ignore_ascii_case("miniapp") {
+        CHAT_TYPE_MINIAPP
+    } else {
+        CHAT_TYPE_PRIVATE
+    }
+}
 
 /// Обработчик задачи `voice.process`: голос → подтверждение с кнопками.
 pub struct VoiceProcessHandler {
@@ -149,7 +163,7 @@ pub async fn run_voice_job(
         pool,
         upload.user_id,
         upload.tg_user_id,
-        CHAT_TYPE_PRIVATE,
+        chat_type_for_source(&upload.source),
         &pending_payload,
         PENDING_TTL_MINUTES,
     )
@@ -166,6 +180,17 @@ pub async fn run_voice_job(
         source = extraction.source,
         "голосовое разобрано и ждёт подтверждения"
     );
+
+    // Превью подтверждения в Telegram отправляется только для загрузок из чата
+    // с ботом. Голосовые из Mini App (план) не дублируются в чат — баг #915e6e9c:
+    // задача сохранялась только в плане, а сообщение в Telegram уходило.
+    if upload.source == "miniapp" {
+        tracing::info!(
+            pending_id = %pending.id,
+            "загрузка из Mini App — превью подтверждения в Telegram не отправляется"
+        );
+        return Ok(());
+    }
 
     match sender {
         Some(queue) => {
@@ -213,7 +238,7 @@ async fn resolve_upload(
     let row = match (upload_id, object_key) {
         (Some(id), _) => {
             sqlx::query(
-                "SELECT id, user_id, tg_user_id, object_key, mime_type \
+                "SELECT id, user_id, tg_user_id, object_key, mime_type, source \
                  FROM voice_uploads WHERE id = $1",
             )
             .bind(id)
@@ -222,7 +247,7 @@ async fn resolve_upload(
         }
         (None, Some(key)) => {
             sqlx::query(
-                "SELECT id, user_id, tg_user_id, object_key, mime_type \
+                "SELECT id, user_id, tg_user_id, object_key, mime_type, source \
                  FROM voice_uploads WHERE object_key = $1",
             )
             .bind(key)
@@ -265,5 +290,8 @@ async fn resolve_upload(
             tracing::error!(error = %err, "voice_uploads.mime_type не читается");
             JobError::permanent("строка загрузки повреждена")
         })?,
+        source: row
+            .try_get::<String, _>("source")
+            .unwrap_or_else(|_| "bot".to_owned()),
     }))
 }

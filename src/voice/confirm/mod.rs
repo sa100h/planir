@@ -178,6 +178,7 @@ struct UploadRow {
     tg_user_id: i64,
     object_key: String,
     mime_type: String,
+    source: String,
 }
 
 /// Ключ дедупликации превью: подтверждение и адресат.

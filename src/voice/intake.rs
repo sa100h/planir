@@ -273,6 +273,39 @@ pub fn object_key(user_id: Uuid, upload_id: Uuid, meta: &AudioMeta) -> Result<St
     ))
 }
 
+/// Источник голосовой загрузки (0.7.18 · карта t_0b96246f): определяет,
+/// нужно ли слать превью подтверждения в Telegram.
+///
+/// * [`VoiceSource::Bot`] — голосовое из чата с ботом: превью обязательно.
+/// * [`VoiceSource::MiniApp`] — загрузка из Mini App (план): превью в
+///   Telegram не отправляется, подтверждение живёт только в Mini App.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VoiceSource {
+    /// Приём из чата с ботом (или старый клиент без явного источника).
+    Bot,
+    /// Приём из Mini App через `POST /api/v1/voice`.
+    MiniApp,
+}
+
+impl VoiceSource {
+    /// Строка для колонки `voice_uploads.source` (совпадает с CHECK-ом схемы).
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Bot => "bot",
+            Self::MiniApp => "miniapp",
+        }
+    }
+
+    /// Разбор значения из multipart-поля/БД; неизвестное — `Bot` (консервативно:
+    /// поведение «бот + превью», дубликат в чат не теряем).
+    pub fn from_raw(raw: &str) -> Self {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "miniapp" => Self::MiniApp,
+            _ => Self::Bot,
+        }
+    }
+}
+
 /// Итог приёма.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Accepted {
@@ -546,7 +579,20 @@ pub async fn accept_bot(
         .into());
     }
 
-    persist(pool, store, user_id, tg_user_id, meta, format, bytes).await
+    persist(
+        pool,
+        store,
+        &UploadInput {
+            id: Uuid::new_v4(),
+            user_id,
+            tg_user_id,
+            meta,
+            format,
+            source: VoiceSource::Bot,
+        },
+        bytes,
+    )
+    .await
 }
 
 /// Принять аудио, у которого байты уже есть (multipart Mini App).
@@ -560,6 +606,7 @@ pub async fn accept_bytes(
     user_id: Uuid,
     tg_user_id: i64,
     meta: &AudioMeta,
+    source: VoiceSource,
     bytes: Vec<u8>,
 ) -> Result<Accepted, IntakeError> {
     let format = check_limits(meta)?;
@@ -578,32 +625,55 @@ pub async fn accept_bytes(
         });
     }
 
-    persist(pool, store, user_id, tg_user_id, meta, format, bytes).await
+    persist(
+        pool,
+        store,
+        &UploadInput {
+            id: Uuid::new_v4(),
+            user_id,
+            tg_user_id,
+            meta,
+            format,
+            source,
+        },
+        bytes,
+    )
+    .await
+}
+
+/// Данные принятого аудио, общие для [`persist`] и [`insert_upload`].
+///
+/// Собирает аргументы, чтобы не раздувать список параметров (clippy
+/// `too_many_arguments`) — один объект передаётся целиком.
+struct UploadInput<'a> {
+    id: Uuid,
+    user_id: Uuid,
+    tg_user_id: i64,
+    meta: &'a AudioMeta,
+    format: AudioFormat,
+    source: VoiceSource,
 }
 
 /// Записать объект, строку и задачу (после проверок и проверки повтора).
 async fn persist(
     pool: &PgPool,
     store: &dyn ObjectStore,
-    user_id: Uuid,
-    tg_user_id: i64,
-    meta: &AudioMeta,
-    format: AudioFormat,
+    input: &UploadInput<'_>,
     bytes: Vec<u8>,
 ) -> Result<Accepted, IntakeError> {
-    let id = Uuid::new_v4();
-    let key = object_key(user_id, id, meta)?;
+    let id = input.id;
+    let key = object_key(input.user_id, id, input.meta)?;
 
     store
-        .put(key.clone(), bytes, format.content_type().to_owned())
+        .put(key.clone(), bytes, input.format.content_type().to_owned())
         .await?;
 
-    let inserted = insert_upload(pool, id, user_id, tg_user_id, meta, format, &key).await?;
+    let inserted = insert_upload(pool, input, &key).await?;
     if inserted.is_none() {
         // Гонка: строку с этим file_unique_id создал параллельный приём.
-        return match owner_of(pool, &meta.file_unique_id).await? {
-            Some(owner) if owner == user_id => {
-                match existing_id(pool, user_id, &meta.file_unique_id).await? {
+        return match owner_of(pool, &input.meta.file_unique_id).await? {
+            Some(owner) if owner == input.user_id => {
+                match existing_id(pool, input.user_id, &input.meta.file_unique_id).await? {
                     Some(existing) => Ok(Accepted {
                         id: existing,
                         object_key: String::new(),
@@ -618,12 +688,12 @@ async fn persist(
     }
 
     let payload = json!({
-        "job_id": meta.file_unique_id,
+        "job_id": input.meta.file_unique_id,
         "upload_id": id.to_string(),
         "object_key": key,
-        "mime_type": format.content_type(),
-        "size_bytes": meta.size_bytes,
-        "duration_secs": meta.duration_secs,
+        "mime_type": input.format.content_type(),
+        "size_bytes": input.meta.size_bytes,
+        "duration_secs": input.meta.duration_secs,
     });
     if let Err(err) = queue::enqueue(pool, VOICE_JOB_KIND, &payload, Utc::now()).await {
         tracing::error!(error = %err, "voice: задача voice.process не поставлена");
@@ -675,28 +745,25 @@ async fn owner_of(pool: &PgPool, file_unique_id: &str) -> Result<Option<Uuid>, I
 /// Вставить строку `voice_uploads`; `None` — конфликт по `file_unique_id`.
 async fn insert_upload(
     pool: &PgPool,
-    id: Uuid,
-    user_id: Uuid,
-    tg_user_id: i64,
-    meta: &AudioMeta,
-    format: AudioFormat,
+    input: &UploadInput<'_>,
     object_key: &str,
 ) -> Result<Option<Uuid>, IntakeError> {
     let inserted = sqlx::query_scalar::<_, Uuid>(
         "INSERT INTO voice_uploads \
-           (id, user_id, tg_user_id, object_key, mime_type, size_bytes, duration_secs, file_unique_id) \
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8) \
+           (id, user_id, tg_user_id, object_key, mime_type, size_bytes, duration_secs, file_unique_id, source) \
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) \
          ON CONFLICT (file_unique_id) DO NOTHING \
          RETURNING id",
     )
-    .bind(id)
-    .bind(user_id)
-    .bind(tg_user_id)
+    .bind(input.id)
+    .bind(input.user_id)
+    .bind(input.tg_user_id)
     .bind(object_key)
-    .bind(format.content_type())
-    .bind(meta.size_bytes as i64)
-    .bind(i32::try_from(meta.duration_secs).unwrap_or(i32::MAX))
-    .bind(&meta.file_unique_id)
+    .bind(input.format.content_type())
+    .bind(input.meta.size_bytes as i64)
+    .bind(i32::try_from(input.meta.duration_secs).unwrap_or(i32::MAX))
+    .bind(&input.meta.file_unique_id)
+    .bind(input.source.as_str())
     .fetch_optional(pool)
     .await
     .map_err(|err| {
@@ -709,6 +776,31 @@ async fn insert_upload(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // ── VoiceSource (карта t_0b96246f, 0.7.18) ─────────────────────────
+
+    #[test]
+    fn voice_source_as_str_maps_variants() {
+        assert_eq!(VoiceSource::Bot.as_str(), "bot");
+        assert_eq!(VoiceSource::MiniApp.as_str(), "miniapp");
+    }
+
+    #[test]
+    fn voice_source_from_raw_parses_known_values() {
+        assert_eq!(VoiceSource::from_raw("bot"), VoiceSource::Bot);
+        assert_eq!(VoiceSource::from_raw("miniapp"), VoiceSource::MiniApp);
+    }
+
+    #[test]
+    fn voice_source_from_raw_falls_back_to_bot_for_unknown() {
+        // Неизвестное значение → Bot (превью отправляется) — консервативное
+        // поведение: лучше лишний раз прислать уведомление, чем потерять его.
+        assert_eq!(VoiceSource::from_raw("unknown"), VoiceSource::Bot);
+        assert_eq!(VoiceSource::from_raw(""), VoiceSource::Bot);
+        // Регистр и пробелы нормализуются: «MiniApp» и « miniapp » — это MiniApp.
+        assert_eq!(VoiceSource::from_raw("MiniApp"), VoiceSource::MiniApp);
+        assert_eq!(VoiceSource::from_raw(" miniapp "), VoiceSource::MiniApp);
+    }
 
     fn meta(mime: Option<&str>) -> AudioMeta {
         AudioMeta {

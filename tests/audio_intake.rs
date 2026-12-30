@@ -501,6 +501,7 @@ async fn accept_writes_object_row_and_job_once() -> Result<(), Box<dyn Error>> {
         profile.id,
         uid,
         &good,
+        intake::VoiceSource::Bot,
         b"audio-bytes".to_vec(),
     )
     .await?;
@@ -525,6 +526,7 @@ async fn accept_writes_object_row_and_job_once() -> Result<(), Box<dyn Error>> {
         profile.id,
         uid,
         &good,
+        intake::VoiceSource::Bot,
         b"different-bytes".to_vec(),
     )
     .await?;
