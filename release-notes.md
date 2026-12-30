@@ -1,3 +1,17 @@
+# Планир 0.7.16 — кнопка «Обновить» и свайп-обновление в PWA
+
+## v0.7.16 (2026-12-30)
+
+### Суть
+- **Кнопка «Обновить» в шапке списка** (`web/src/screens/backlog/index.js`): иконка «две стрелки по кругу» (`refresh` в `web/src/components/icons.js`), фон accent, 38×38 (`.icon-refresh-btn` в `web/src/styles.css`), рядом с поиском. Тап запускает обновление списка.
+- **Свайп-обновление в PWA починено на тач-экранах**: раньше жест прерывался `pointercancel` из-за `touch-action: pan-y`, а проверка «список прокручен наверх» шла по неверному контейнеру. Теперь используются touch-события с `passive: false` и `preventDefault()`, порог «наверху» считается по `documentScrollTop` (`web/src/components/pull-to-refresh.js`, `web/src/components/swipe-refresh-detect.js`). E2E-сценарий — `web/e2e/ui0.7.16.mjs`.
+
+### Раскатка
+Образ публикуется по тегу `v0.7.16` в GHCR (`release.yml`); прод обновляется `podman auto-update`.
+Откат — тег `v0.7.15`.
+
+---
+
 # Планир 0.7.15 — поиск по тегу в выпадающем меню
 
 ## v0.7.15 (2026-12-30)
