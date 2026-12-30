@@ -478,6 +478,42 @@ async fn create_returns_defaults_and_computed_reminder() -> Result<(), Box<dyn E
     Ok(())
 }
 
+/// КАРТА t_0b96246f / #915e6e9c — РЕГРЕССИОННЫЙ ТЕСТ №3: создание
+/// обычной (не голосовой) задачи не затронуто фиксом источника:
+/// голосовой пайплайн (`voice.process`, превью) не запускается, задачи
+/// создаются как раньше, строки `voice_uploads` не появляются.
+#[tokio::test]
+async fn plain_task_creation_is_unaffected_by_voice_source_fix() -> Result<(), Box<dyn Error>> {
+    let Some(app) = live_app().await? else {
+        return Ok(());
+    };
+    let uid = unique_uid();
+    let user_id = app.consented_user(uid).await?;
+
+    // Обычная задача создаётся и сохраняется как раньше.
+    let task = app
+        .create(uid, "Купить хлеб", json!({ "dueAt": in_hours(24) }))
+        .await?;
+    let task_id = id_of(&task);
+    assert_eq!(task["title"], json!("Купить хлеб"));
+    assert_eq!(task["status"], json!("backlog"));
+
+    // Строки в `voice_uploads` не появились — голосовой пайплайн не запускался.
+    let uploads: i64 = sqlx::query_scalar("SELECT count(*) FROM voice_uploads WHERE user_id = $1")
+        .bind(user_id)
+        .fetch_one(&app.pool)
+        .await?;
+    assert_eq!(uploads, 0, "обычная задача не порождает загрузок голоса");
+
+    // Задача существует в БД и читается.
+    let row = app.task_from_db(task_id).await?;
+    assert!(row.is_some(), "задача сохранена в БД");
+    let (title, status) = row.expect("задача прочитана");
+    assert_eq!(title, "Купить хлеб");
+    assert_eq!(status, "backlog");
+    Ok(())
+}
+
 #[tokio::test]
 async fn create_task_without_time_sets_due_has_time_false() -> Result<(), Box<dyn Error>> {
     // 0.3.0-1: срок без времени — dueHasTime = false (дата верна, время — нет).
