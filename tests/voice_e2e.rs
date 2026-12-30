@@ -399,8 +399,8 @@ impl Stand {
 
     /// Завести загрузку голосового так, как это делает приёмник P4-T2:
     /// объект в приватном хранилище, строка `voice_uploads`, задача в очереди.
-    async fn accept_voice(&self) -> (String, Uuid) {
-        let unique = format!("test-voice-{}", suffix());
+    async fn accept_voice_with_source(&self, source: intake::VoiceSource) -> (String, Uuid) {
+        let unique = format!("test-voice-{}-{}", source.as_str(), suffix());
         let meta = AudioMeta {
             file_id: format!("file-{unique}"),
             file_unique_id: unique.clone(),
@@ -415,12 +415,24 @@ impl Stand {
             self.user_id,
             self.tg_user_id,
             &meta,
-            intake::VoiceSource::Bot,
+            source,
             AUDIO.to_vec(),
         )
         .await
         .expect("аудио принято");
         (unique, accepted.id)
+    }
+
+    /// Загрузка «из Telegram» (source='bot', поведение по умолчанию).
+    async fn accept_voice(&self) -> (String, Uuid) {
+        self.accept_voice_with_source(intake::VoiceSource::Bot)
+            .await
+    }
+
+    /// Загрузка «из Mini App / плана» (source='miniapp'): превью в Telegram не шлётся.
+    async fn accept_voice_miniapp(&self) -> (String, Uuid) {
+        self.accept_voice_with_source(intake::VoiceSource::MiniApp)
+            .await
     }
 
     /// Payload задачи `voice.process` прямо из очереди — тот, что увидит воркер.
@@ -526,6 +538,68 @@ fn redis_client() -> redis::Client {
 }
 
 // --- 1. Сквозной путь и идемпотентность подтверждения -----------------------
+
+/// КАРТА t_0b96246f / #915e6e9c — РЕГРЕССИОННЫЙ ТЕСТ №1 (позитив): загрузка
+/// «из плана» (source='miniapp') НЕ шлёт превью в Telegram. Превью-мок
+/// поставлен, но вызовов быть не должно: если баг вернётся (чат-тип снова
+/// хардкодится в 'private' и отправитель снова шлёт) — тест падает.
+#[tokio::test]
+async fn mini_app_upload_never_sends_telegram_preview() -> Result<(), Box<dyn Error>> {
+    let Some(mut stand) = Stand::start(USER_A).await else {
+        return Ok(());
+    };
+    let user_id = stand.consented_user().await;
+
+    let _stt = stand.stt_mock(TRANSCRIPT);
+    let _llm = stand.llm_mock(TRANSCRIPT, "Позвонить маме");
+    // Мок «sendMessage» зарегистрирован, но ни одного вызова быть не должно.
+    let send = stand.server.mock(|when, then| {
+        when.method(POST).path(bot_path("sendMessage"));
+        then.status(200).json_body(ok_body());
+    });
+
+    let (job_id, _upload_id) = stand.accept_voice_miniapp().await;
+    let payload = stand.queued_payload(&job_id).await;
+    stand.run_pipeline(payload).await;
+
+    // Задача разобрана: подтверждение создано, но в Telegram ничего не ушло.
+    let _pending = stand.pending(user_id).await.expect("подтверждение создано");
+    assert_eq!(send.calls(), 0, "из Mini App превью в Telegram не шлётся");
+    Ok(())
+}
+
+/// КАРТА t_0b96246f / #915e6e9c — РЕГРЕССИОННЫЙ ТЕСТ №2 (негатив): загрузка
+/// «из Telegram» (source='bot', поведение по умолчанию) по-прежнему шлёт
+/// превью в чат с ботом — старое поведение не потеряно.
+#[tokio::test]
+async fn bot_upload_still_sends_telegram_preview() -> Result<(), Box<dyn Error>> {
+    let Some(mut stand) = Stand::start(USER_A).await else {
+        return Ok(());
+    };
+    let user_id = stand.consented_user().await;
+
+    let _stt = stand.stt_mock(TRANSCRIPT);
+    let _llm = stand.llm_mock(TRANSCRIPT, "Позвонить маме");
+    let send = stand.server.mock(|when, then| {
+        when.method(POST).path(bot_path("sendMessage"));
+        then.status(200).json_body(ok_body());
+    });
+
+    let (job_id, _upload_id) = stand.accept_voice().await;
+    let payload = stand.queued_payload(&job_id).await;
+    stand.run_pipeline(payload).await;
+
+    assert_eq!(
+        send.calls(),
+        1,
+        "из Telegram превью шлётся как раньше (один вызов sendMessage)"
+    );
+    assert!(
+        stand.pending(user_id).await.is_some(),
+        "подтверждение создано"
+    );
+    Ok(())
+}
 
 #[tokio::test]
 async fn voice_pipeline_creates_task_on_confirm_and_never_twice() -> Result<(), Box<dyn Error>> {
