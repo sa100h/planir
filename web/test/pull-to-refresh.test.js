@@ -406,6 +406,77 @@ test('pull-to-refresh 0.7.19: индикатор переживает clear()+mo
   }
 });
 
+test('pull-to-refresh 0.7.19: фаза .ptr-dragging — класс на индикаторе (кружок вращается)', async () => {
+  setupDocumentStub();
+  try {
+    const { parent, container } = makeContainerWithParent();
+    const { createPullToRefresh } = await import('../src/components/pull-to-refresh.js');
+
+    const ptr = createPullToRefresh({
+      container,
+      onRefresh: async () => {},
+      window: { scrollY: 0 },
+    });
+
+    container._dispatch('touchstart', { touches: [{ clientY: 100 }] });
+    // deltaY = 40 < порога 60 — фаза перетаскивания, refresh ещё не начат.
+    container._dispatch('touchmove', { touches: [{ clientY: 140 }], preventDefault() {} });
+
+    const indicator = parent.children.find((c) => c.className === 'ptr-indicator');
+    assert.ok(indicator, 'индикатор должен появиться при перетаскивании');
+    // Ревью t_667515db: без syncStateClasses() в showProgress() фаза не
+    // попадала на индикатор и кружок при перетаскивании не вращался.
+    assert.equal(indicator.classList.contains('ptr-dragging'), true,
+      'на индикаторе должна быть фаза ptr-dragging');
+    assert.equal(indicator.classList.contains('ptr-refreshing'), false,
+      'фаза обновления ещё не началась');
+
+    container._dispatch('touchend', { changedTouches: [{ clientY: 140 }] });
+    ptr.stop();
+  } finally {
+    teardownDocumentStub();
+  }
+});
+
+test('pull-to-refresh 0.7.19: без родителя индикатор вставляется внутрь container', async () => {
+  setupDocumentStub();
+  try {
+    const container = makeContainer();
+    container.children = [];
+    container.insertBefore = function (node, ref) {
+      const idx = ref ? this.children.indexOf(ref) : -1;
+      if (idx >= 0) this.children.splice(idx, 0, node);
+      else this.children.push(node);
+      node.parentNode = this;
+    };
+    container.removeChild = function (node) {
+      const idx = this.children.indexOf(node);
+      if (idx >= 0) this.children.splice(idx, 1);
+      node.parentNode = null;
+    };
+    Object.defineProperty(container, 'firstChild', { get() { return this.children[0] ?? null; } });
+
+    const { createPullToRefresh } = await import('../src/components/pull-to-refresh.js');
+    const ptr = createPullToRefresh({
+      container,
+      onRefresh: async () => {},
+      window: { scrollY: 0 },
+    });
+
+    container._dispatch('touchstart', { touches: [{ clientY: 100 }] });
+    container._dispatch('touchmove', { touches: [{ clientY: 140 }], preventDefault() {} });
+
+    const indicator = container.children.find((c) => c.className === 'ptr-indicator');
+    assert.ok(indicator, 'без родителя индикатор должен быть первым ребёнком container');
+    assert.equal(indicator.parentNode, container);
+
+    container._dispatch('touchend', { changedTouches: [{ clientY: 140 }] });
+    ptr.stop();
+  } finally {
+    teardownDocumentStub();
+  }
+});
+
 test('pull-to-refresh 0.7.19: после ответа индикатор убран', async () => {
   setupDocumentStub();
   try {

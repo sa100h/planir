@@ -105,10 +105,21 @@ export function createPullToRefresh({ container, onRefresh, onSuccess, onError, 
     // Вставка без исключения: чужой DOM (stub-контейнеры) не должен ронять
     // создание индикатора.
     try {
-      const host = anchor();
-      host.insertBefore(indicatorEl, container);
+      insertIndicator();
     } catch { /* индикатор уже существует; guardIndicator пере-вставит */ }
     return { wrapper: indicatorEl, circle: circleEl, progress: progressEl };
+  }
+
+  // Вставить индикатор: перед container на его родителе; если родителя нет
+  // (одиночный тестовый контейнер) — первым ребёнком внутрь container, иначе
+  // insertBefore(container, container) бросил бы HierarchyRequestError.
+  function insertIndicator() {
+    const host = anchor();
+    if (host === container) {
+      container.insertBefore(indicatorEl, container.firstChild);
+    } else {
+      host.insertBefore(indicatorEl, container);
+    }
   }
 
   // Пере-вставка индикатора, если внешний код снёс его из DOM (защита от
@@ -118,7 +129,7 @@ export function createPullToRefresh({ container, onRefresh, onSuccess, onError, 
     if (!indicatorEl) return;
     if (indicatorEl.parentNode === anchor()) return;
     try {
-      anchor().insertBefore(indicatorEl, container);
+      insertIndicator();
     } catch { /* контейнер недоступен — индикатор переживёт до следующего guard */ }
   }
 
@@ -194,6 +205,11 @@ export function createPullToRefresh({ container, onRefresh, onSuccess, onError, 
   function showProgress(deltaY) {
     ensureStyles();
     const { wrapper, circle, progress } = ensureIndicator();
+    // 0.7.19 (ревью t_667515db): индикатор мог быть только что создан в
+    // ensureIndicator(); handleTouchStart вызывал syncStateClasses() раньше,
+    // когда indicatorEl ещё null, поэтому фаза ptr-dragging на индикатор не
+    // попадала и кружок при перетаскивании не вращался. Синхронизируем здесь.
+    syncStateClasses();
     const p = swipeProgress(deltaY);
     const percent = Math.min(p * 100, 100);
     progress.style.width = `${percent}%`;

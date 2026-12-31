@@ -103,6 +103,27 @@ page.on('request', (req) => { if (req.url().includes('/api/v1/tasks')) tasksRequ
 // Свайп вниз наверху списка → обновление с задержкой ≥ 1000 мс.
 // ---------------------------------------------------------------------------
 await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: 195, y: 200, id: 1 }] });
+// Фаза перетаскивания (deltaY = 40 < порога 60): кружок виден и вращается
+// (0.7.19, ревью t_667515db: .ptr-dragging потеряла ptr-spin).
+await cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: 195, y: 240, id: 1 }] });
+await page.waitForTimeout(80);
+const dragSample = await page.evaluate(() => {
+  const containers = [...document.querySelectorAll('.shell-body')];
+  const dragging = containers.some((c) => c.classList.contains('ptr-dragging'));
+  const circle = document.querySelector('.ptr-circle');
+  let circleVisible = false;
+  let animationName = null;
+  if (circle) {
+    const cs = getComputedStyle(circle);
+    circleVisible = cs.display !== 'none' && cs.visibility !== 'hidden';
+    animationName = cs.animationName;
+  }
+  return { dragging, circleVisible, animationName };
+});
+assert.equal(dragSample.dragging, true, `ожидался класс .ptr-dragging на контейнере: ${JSON.stringify(dragSample)}`);
+assert.equal(dragSample.circleVisible, true, `в фазе .ptr-dragging кружок должен быть видим: ${JSON.stringify(dragSample)}`);
+assert.equal(dragSample.animationName, 'ptr-spin', `в фазе .ptr-dragging кружок должен вращаться (ptr-spin): ${JSON.stringify(dragSample)}`);
+
 await cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: 195, y: 300, id: 1 }] }); // deltaY = 100 > threshold 60
 await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [{ x: 195, y: 300, id: 1 }] });
 
