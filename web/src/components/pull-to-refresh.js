@@ -29,52 +29,108 @@ export function createPullToRefresh({ container, onRefresh, onSuccess, onError, 
   let indicatorEl = null;
 
   // Индикатор прогресса (появляется при свайпе вниз и во время обновления).
+  //
+  // 0.7.19 (t_f7fa2423): индикатор живёт на РОДИТЕЛЕ контейнера, вне
+  // перезаписываемого subtree. container (body-узел .shell-body) каждый
+  // render()/show() экрана очищается целиком (clear() + mount() /
+  // replaceChildren), и индикатор внутри него сносился: во время
+  // .ptr-refreshing в DOM не оставалось ни .ptr-indicator, ни .ptr-circle
+  // (ревью t_45a8e0d6: 40/40 семплов без кружка). Свайп обрабатывается на
+  // документе и не зависит от того, где физически стоит индикатор, а
+  // .ptr-dragging/.ptr-refreshing остаются на container — селекторы CSS
+  // (.ptr-dragging .ptr-indicator) по-прежнему матчатся.
+  // anchor(): индикатор вставляется ПЕРЕД container ( visually — сверху
+  // списка); если родителя нет (одиночный тестовый контейнер) — внутрь
+  // container, старый путь.
+  function anchor() {
+    const parent = container.parentNode;
+    return (parent && typeof parent.insertBefore === 'function') ? parent : container;
+  }
+
   function ensureIndicator() {
-    if (indicatorEl && indicatorEl.parentNode === container) {
+    // Дедупликация: не более одного .ptr-indicator в DOM (критерий 0.7.19).
+    // Чужие дубликаты убираем из container и из его родителя; свой узел не
+    // трогаем.
+    const scopes = [container, container.parentNode].filter((s) => s && typeof s.querySelectorAll === 'function');
+    for (const scope of scopes) {
+      for (const stale of scope.querySelectorAll('.ptr-indicator')) {
+        if (stale !== indicatorEl && stale.parentNode) stale.parentNode.removeChild(stale);
+      }
+    }
+    if (indicatorEl && indicatorEl.parentNode === anchor()) {
       return { wrapper: indicatorEl, circle: circleEl, progress: progressEl };
     }
-    const wrapper = el('div', {
-      className: 'ptr-indicator',
-      attrs: { style: 'position: sticky; top: 0; height: 0; z-index: 10; pointer-events: none; display: flex; flex-direction: column; align-items: center; justify-content: center;' },
-    });
+    if (!indicatorEl) {
+      const wrapper = el('div', {
+        className: 'ptr-indicator',
+        attrs: { style: 'position: sticky; top: 0; height: 0; z-index: 10; pointer-events: none; display: flex; flex-direction: column; align-items: center; justify-content: center;' },
+      });
 
-    const circle = el('div', {
-      className: 'ptr-circle',
-      attrs: {
-        style: `
-          width: 32px;
-          height: 32px;
-          border: 3px solid var(--border);
-          border-top-color: var(--accent);
-          border-radius: 50%;
-          margin: 0 auto;
-          box-sizing: border-box;
-          display: none;
-        `,
-      },
-    });
+      const circle = el('div', {
+        className: 'ptr-circle',
+        attrs: {
+          style: `
+            width: 32px;
+            height: 32px;
+            border: 3px solid var(--border);
+            border-top-color: var(--accent);
+            border-radius: 50%;
+            margin: 0 auto;
+            box-sizing: border-box;
+            display: none;
+          `,
+        },
+      });
 
-    const progress = el('div', {
-      className: 'ptr-progress',
-      attrs: {
-        style: `
-          width: 0%;
-          height: 3px;
-          background: var(--accent);
-          transition: width 0.1s ease;
-          position: absolute;
-          top: 0;
-          left: 0;
-        `,
-      },
-    });
+      const progress = el('div', {
+        className: 'ptr-progress',
+        attrs: {
+          style: `
+            width: 0%;
+            height: 3px;
+            background: var(--accent);
+            transition: width 0.1s ease;
+            position: absolute;
+            top: 0;
+            left: 0;
+          `,
+        },
+      });
 
-    wrapper.append(circle, progress);
-    container.insertBefore(wrapper, container.firstChild);
-    indicatorEl = wrapper;
-    circleEl = circle;
-    progressEl = progress;
-    return { wrapper, circle, progress };
+      wrapper.append(circle, progress);
+      indicatorEl = wrapper;
+      circleEl = circle;
+      progressEl = progress;
+    }
+    // Вставка без исключения: чужой DOM (stub-контейнеры) не должен ронять
+    // создание индикатора.
+    try {
+      insertIndicator();
+    } catch { /* индикатор уже существует; guardIndicator пере-вставит */ }
+    return { wrapper: indicatorEl, circle: circleEl, progress: progressEl };
+  }
+
+  // Вставить индикатор: перед container на его родителе; если родителя нет
+  // (одиночный тестовый контейнер) — первым ребёнком внутрь container, иначе
+  // insertBefore(container, container) бросил бы HierarchyRequestError.
+  function insertIndicator() {
+    const host = anchor();
+    if (host === container) {
+      container.insertBefore(indicatorEl, container.firstChild);
+    } else {
+      host.insertBefore(indicatorEl, container);
+    }
+  }
+
+  // Пере-вставка индикатора, если внешний код снёс его из DOM (защита от
+  // повторного удара). Ничего не делает, если индикатор не создавался или
+  // уже на месте.
+  function guardIndicator() {
+    if (!indicatorEl) return;
+    if (indicatorEl.parentNode === anchor()) return;
+    try {
+      insertIndicator();
+    } catch { /* контейнер недоступен — индикатор переживёт до следующего guard */ }
   }
 
   // Стили для анимации (добавляются один раз).
@@ -94,33 +150,66 @@ export function createPullToRefresh({ container, onRefresh, onSuccess, onError, 
         overflow: hidden;
         transition: height 0.2s ease;
       }
-      .ptr-dragging .ptr-indicator {
+      /* 0.7.19 (t_f7fa2423): индикатор — СОСЕД container (вставляется перед
+         ним на родителе), а не его потомок: container целиком перерисовывается
+         (clear()+mount()) и сносил индикатор внутри себя. Классы состояния
+         (.ptr-dragging/.ptr-refreshing) дублируются НА САМОМ индикаторе
+         (см. syncStateClasses()), поэтому фазы задаём descendant-селекторами
+         .ptr-dragging .ptr-circle / .ptr-refreshing .ptr-circle — они матчатся
+         независимо от позиции индикатора. !important перебивает инлайновый
+         transform фазы перетаскивания — во время свайпа кружок вращается
+         непрерывно (опц. пункт карты 0.7.19). */
+      .ptr-indicator.ptr-dragging,
+      .ptr-indicator.ptr-refreshing {
         transition: none;
       }
-      .ptr-dragging .ptr-progress {
+      .ptr-indicator.ptr-dragging .ptr-progress,
+      .ptr-indicator.ptr-refreshing .ptr-progress {
         transition: none;
       }
-      .ptr-dragging .ptr-circle {
+      .ptr-indicator.ptr-dragging .ptr-circle,
+      .ptr-indicator.ptr-refreshing .ptr-circle {
         display: block !important;
+        animation: ptr-spin 0.8s linear infinite !important;
       }
-      .ptr-refreshing .ptr-indicator {
+      .ptr-indicator.ptr-refreshing {
         height: 48px !important;
       }
-      .ptr-refreshing .ptr-circle {
-        display: block !important;
-        animation: ptr-spin 0.8s linear infinite;
-      }
-      .ptr-refreshing .ptr-progress {
+      .ptr-indicator.ptr-refreshing .ptr-progress {
         display: none !important;
       }
     `;
     document.head.append(style);
   }
 
+  // 0.7.19: фазы (.ptr-dragging/.ptr-refreshing) дублируются на самом
+  // индикаторе — CSS-селекторы .ptr-refreshing .ptr-circle / .ptr-dragging
+  // .ptr-circle матчатся независимо от позиции индикатора (индикатор — сосед
+  // container, а не его потомок, поэтому descendant-селекторы от container
+  // не срабатывают). Вызывается при каждом переключении фазы на container.
+  function syncStateClasses() {
+    if (!indicatorEl?.classList) return;
+    const dragging = container.classList?.contains?.('ptr-dragging') === true;
+    const refreshing = container.classList?.contains?.('ptr-refreshing') === true;
+    if (typeof indicatorEl.classList.toggle === 'function') {
+      indicatorEl.classList.toggle('ptr-dragging', dragging);
+      indicatorEl.classList.toggle('ptr-refreshing', refreshing);
+    } else {
+      // Stub-DOM без toggle: fallback через add/remove.
+      if (dragging) indicatorEl.classList.add('ptr-dragging'); else indicatorEl.classList.remove('ptr-dragging');
+      if (refreshing) indicatorEl.classList.add('ptr-refreshing'); else indicatorEl.classList.remove('ptr-refreshing');
+    }
+  }
+
   // Показать кружок и прогресс во время перетаскивания.
   function showProgress(deltaY) {
     ensureStyles();
     const { wrapper, circle, progress } = ensureIndicator();
+    // 0.7.19 (ревью t_667515db): индикатор мог быть только что создан в
+    // ensureIndicator(); handleTouchStart вызывал syncStateClasses() раньше,
+    // когда indicatorEl ещё null, поэтому фаза ptr-dragging на индикатор не
+    // попадала и кружок при перетаскивании не вращался. Синхронизируем здесь.
+    syncStateClasses();
     const p = swipeProgress(deltaY);
     const percent = Math.min(p * 100, 100);
     progress.style.width = `${percent}%`;
@@ -128,7 +217,11 @@ export function createPullToRefresh({ container, onRefresh, onSuccess, onError, 
     const scale = (0.65 + 0.35 * p).toFixed(2);
     circle.style.display = 'block';
     circle.style.opacity = `${Math.min(0.35 + 0.65 * p, 1).toFixed(2)}`;
-    circle.style.transform = `scale(${scale}) rotate(${Math.round(p * 270)}deg)`;
+    // 0.7.19: scale сохранён как тактильный отклик фазы перетаскивания;
+    // непрерывное вращение даёт CSS-анимация (.ptr-dragging ~ .ptr-indicator
+    // .ptr-circle, !important) — она перебивает инлайновый rotate(p*270deg),
+    // поэтому rotate из инлайна убран (опц. пункт карты 0.7.19).
+    circle.style.transform = `scale(${scale})`;
   }
 
   // Скрыть индикатор.
@@ -164,6 +257,12 @@ export function createPullToRefresh({ container, onRefresh, onSuccess, onError, 
 
     container.classList.remove('ptr-dragging');
     container.classList.add('ptr-refreshing');
+    // Индикатор — соседу container; перерендер экрана его не трогает, но
+    // если внешний код сместил/снёс его — возвращаем на место (0.7.19).
+    guardIndicator();
+    // Фазы дублируются на индикаторе: CSS-селекторы .ptr-refreshing .ptr-circle
+    // матчатся независимо от позиции индикатора (0.7.19).
+    syncStateClasses();
 
     try {
       await onRefresh();
@@ -171,6 +270,7 @@ export function createPullToRefresh({ container, onRefresh, onSuccess, onError, 
       // Успех.
       indicator.wrapper.classList.add('ptr-success');
       setTimeout(() => {
+        guardIndicator();
         container.classList.remove('ptr-refreshing');
         hideProgress();
         isRefreshing = false;
@@ -180,6 +280,7 @@ export function createPullToRefresh({ container, onRefresh, onSuccess, onError, 
       // Ошибка.
       indicator.wrapper.classList.add('ptr-error');
       setTimeout(() => {
+        guardIndicator();
         container.classList.remove('ptr-refreshing');
         hideProgress();
         isRefreshing = false;
@@ -203,6 +304,7 @@ export function createPullToRefresh({ container, onRefresh, onSuccess, onError, 
     isDragging = true;
     startY = touch.clientY;
     container.classList.add('ptr-dragging');
+    syncStateClasses();
   }
 
   function handleTouchMove(event) {
@@ -214,6 +316,7 @@ export function createPullToRefresh({ container, onRefresh, onSuccess, onError, 
     if (deltaY <= 0) {
       isDragging = false;
       container.classList.remove('ptr-dragging');
+      syncStateClasses();
       hideProgress();
       return;
     }
@@ -238,6 +341,7 @@ export function createPullToRefresh({ container, onRefresh, onSuccess, onError, 
     const deltaY = touch.clientY - startY;
     isDragging = false;
     container.classList.remove('ptr-dragging');
+    syncStateClasses();
 
     if (isSwipeDown(deltaY, documentScrollTop(view))) {
       startRefresh();
