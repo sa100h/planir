@@ -93,7 +93,7 @@ export function headerView(state, { onSearchToggle, onSearchInput, onRefresh }) 
             className: 'head-actions',
             children: [
               el('button', {
-                className: 'icon-refresh-btn',
+                className: `icon-refresh-btn${state.loading ? ' spinning' : ''}`,
                 attrs: { type: 'button', 'aria-label': 'Обновить', title: 'Обновить' },
                 on: { click: () => onRefresh?.() },
                 children: [renderIcon('refresh')],

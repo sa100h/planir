@@ -275,6 +275,10 @@ h3 {
   font-size: 20px;
 }
 
+.icon-refresh-btn.spinning svg {
+  animation: ptr-spin 0.8s linear infinite;
+}
+
 /* Шапка (R3): заголовок + круглая кнопка поиска; выпадающая строка поиска. */
 .head-row {
   display: flex;

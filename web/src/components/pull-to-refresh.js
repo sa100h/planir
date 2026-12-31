@@ -25,26 +25,30 @@ export function createPullToRefresh({ container, onRefresh, onSuccess, onError, 
   let startY = 0;
   let isDragging = false;
   let progressEl = null;
+  let circleEl = null;
   let indicatorEl = null;
 
-  // Индикатор прогресса (появляется только во время обновления).
-  function createIndicator() {
+  // Индикатор прогресса (появляется при свайпе вниз и во время обновления).
+  function ensureIndicator() {
+    if (indicatorEl && indicatorEl.parentNode === container) {
+      return { wrapper: indicatorEl, circle: circleEl, progress: progressEl };
+    }
     const wrapper = el('div', {
       className: 'ptr-indicator',
-      attrs: { style: 'position: sticky; top: 0; height: 0; z-index: 10; pointer-events: none;' },
+      attrs: { style: 'position: sticky; top: 0; height: 0; z-index: 10; pointer-events: none; display: flex; flex-direction: column; align-items: center; justify-content: center;' },
     });
 
     const circle = el('div', {
       className: 'ptr-circle',
       attrs: {
         style: `
-          width: 40px;
-          height: 40px;
+          width: 32px;
+          height: 32px;
           border: 3px solid var(--border);
           border-top-color: var(--accent);
           border-radius: 50%;
           margin: 0 auto;
-          animation: ptr-spin 1s linear infinite;
+          box-sizing: border-box;
           display: none;
         `,
       },
@@ -66,7 +70,10 @@ export function createPullToRefresh({ container, onRefresh, onSuccess, onError, 
     });
 
     wrapper.append(circle, progress);
-
+    container.insertBefore(wrapper, container.firstChild);
+    indicatorEl = wrapper;
+    circleEl = circle;
+    progressEl = progress;
     return { wrapper, circle, progress };
   }
 
@@ -87,11 +94,21 @@ export function createPullToRefresh({ container, onRefresh, onSuccess, onError, 
         overflow: hidden;
         transition: height 0.2s ease;
       }
+      .ptr-dragging .ptr-indicator {
+        transition: none;
+      }
       .ptr-dragging .ptr-progress {
         transition: none;
       }
+      .ptr-dragging .ptr-circle {
+        display: block !important;
+      }
+      .ptr-refreshing .ptr-indicator {
+        height: 48px !important;
+      }
       .ptr-refreshing .ptr-circle {
         display: block !important;
+        animation: ptr-spin 0.8s linear infinite;
       }
       .ptr-refreshing .ptr-progress {
         display: none !important;
@@ -100,20 +117,36 @@ export function createPullToRefresh({ container, onRefresh, onSuccess, onError, 
     document.head.append(style);
   }
 
-  // Показать прогресс во время перетаскивания.
+  // Показать кружок и прогресс во время перетаскивания.
   function showProgress(deltaY) {
-    if (!progressEl) return;
-    const progress = swipeProgress(deltaY);
-    const percent = Math.min(progress * 100, 100);
-    progressEl.style.width = `${percent}%`;
-    indicatorEl.style.height = `${Math.min(progress * 60, 60)}px`;
+    ensureStyles();
+    const { wrapper, circle, progress } = ensureIndicator();
+    const p = swipeProgress(deltaY);
+    const percent = Math.min(p * 100, 100);
+    progress.style.width = `${percent}%`;
+    wrapper.style.height = `${Math.round(Math.min(p * 52, 52))}px`;
+    const scale = (0.65 + 0.35 * p).toFixed(2);
+    circle.style.display = 'block';
+    circle.style.opacity = `${Math.min(0.35 + 0.65 * p, 1).toFixed(2)}`;
+    circle.style.transform = `scale(${scale}) rotate(${Math.round(p * 270)}deg)`;
   }
 
-  // Скрыть прогресс.
+  // Скрыть индикатор.
   function hideProgress() {
-    if (!progressEl || !indicatorEl) return;
-    progressEl.style.width = '0%';
+    if (!indicatorEl) return;
+    if (progressEl) progressEl.style.width = '0%';
     indicatorEl.style.height = '0';
+    if (circleEl) {
+      circleEl.style.display = 'none';
+      circleEl.style.transform = '';
+      circleEl.style.opacity = '';
+    }
+    if (indicatorEl.parentNode) {
+      indicatorEl.parentNode.removeChild(indicatorEl);
+    }
+    indicatorEl = null;
+    circleEl = null;
+    progressEl = null;
   }
 
   // Начать обновление.
@@ -123,12 +156,13 @@ export function createPullToRefresh({ container, onRefresh, onSuccess, onError, 
     isRefreshing = true;
     ensureStyles();
 
-    const indicator = createIndicator();
-    progressEl = indicator.progress;
-    indicatorEl = indicator.wrapper;
+    const indicator = ensureIndicator();
+    indicator.circle.style.transform = '';
+    indicator.circle.style.opacity = '1';
+    indicator.circle.style.display = 'block';
+    indicator.wrapper.style.height = '48px';
 
-    // Вставляем индикатор в начало контейнера.
-    container.insertBefore(indicator.wrapper, container.firstChild);
+    container.classList.remove('ptr-dragging');
     container.classList.add('ptr-refreshing');
 
     try {
@@ -137,10 +171,8 @@ export function createPullToRefresh({ container, onRefresh, onSuccess, onError, 
       // Успех.
       indicator.wrapper.classList.add('ptr-success');
       setTimeout(() => {
-        if (indicator.wrapper.parentNode) {
-          container.removeChild(indicator.wrapper);
-        }
         container.classList.remove('ptr-refreshing');
+        hideProgress();
         isRefreshing = false;
         onSuccess?.();
       }, 300);
@@ -148,10 +180,8 @@ export function createPullToRefresh({ container, onRefresh, onSuccess, onError, 
       // Ошибка.
       indicator.wrapper.classList.add('ptr-error');
       setTimeout(() => {
-        if (indicator.wrapper.parentNode) {
-          container.removeChild(indicator.wrapper);
-        }
         container.classList.remove('ptr-refreshing');
+        hideProgress();
         isRefreshing = false;
         onError?.(error);
       }, 2000);
