@@ -142,38 +142,52 @@ export function createPullToRefresh({ container, onRefresh, onSuccess, onError, 
       /* 0.7.19 (t_f7fa2423): индикатор — СОСЕД container (вставляется перед
          ним на родителе), а не его потомок: container целиком перерисовывается
          (clear()+mount()) и сносил индикатор внутри себя. Классы состояния
-         (.ptr-dragging/.ptr-refreshing) остаются на container, поэтому
-         фазы задаём соседним комбинатором ~; !important перебивает инлайновый
-         transform фазы перетаскивания (rotate(p * 270deg)) — во время свайпа
-         кружок вращается непрерывно. */
-      .ptr-dragging ~ .ptr-indicator,
-      .ptr-dragging .ptr-indicator {
+         (.ptr-dragging/.ptr-refreshing) дублируются НА САМОМ индикаторе
+         (см. syncStateClasses()), поэтому фазы задаём descendant-селекторами
+         .ptr-dragging .ptr-circle / .ptr-refreshing .ptr-circle — они матчатся
+         независимо от позиции индикатора. !important перебивает инлайновый
+         transform фазы перетаскивания — во время свайпа кружок вращается
+         непрерывно (опц. пункт карты 0.7.19). */
+      .ptr-indicator.ptr-dragging,
+      .ptr-indicator.ptr-refreshing {
         transition: none;
       }
-      .ptr-dragging ~ .ptr-indicator .ptr-progress,
-      .ptr-dragging .ptr-progress {
+      .ptr-indicator.ptr-dragging .ptr-progress,
+      .ptr-indicator.ptr-refreshing .ptr-progress {
         transition: none;
       }
-      .ptr-dragging ~ .ptr-indicator .ptr-circle,
-      .ptr-dragging .ptr-circle {
+      .ptr-indicator.ptr-dragging .ptr-circle,
+      .ptr-indicator.ptr-refreshing .ptr-circle {
         display: block !important;
         animation: ptr-spin 0.8s linear infinite !important;
       }
-      .ptr-refreshing ~ .ptr-indicator,
-      .ptr-refreshing .ptr-indicator {
+      .ptr-indicator.ptr-refreshing {
         height: 48px !important;
       }
-      .ptr-refreshing ~ .ptr-indicator .ptr-circle,
-      .ptr-refreshing .ptr-circle {
-        display: block !important;
-        animation: ptr-spin 0.8s linear infinite !important;
-      }
-      .ptr-refreshing ~ .ptr-indicator .ptr-progress,
-      .ptr-refreshing .ptr-progress {
+      .ptr-indicator.ptr-refreshing .ptr-progress {
         display: none !important;
       }
     `;
     document.head.append(style);
+  }
+
+  // 0.7.19: фазы (.ptr-dragging/.ptr-refreshing) дублируются на самом
+  // индикаторе — CSS-селекторы .ptr-refreshing .ptr-circle / .ptr-dragging
+  // .ptr-circle матчатся независимо от позиции индикатора (индикатор — сосед
+  // container, а не его потомок, поэтому descendant-селекторы от container
+  // не срабатывают). Вызывается при каждом переключении фазы на container.
+  function syncStateClasses() {
+    if (!indicatorEl?.classList) return;
+    const dragging = container.classList?.contains?.('ptr-dragging') === true;
+    const refreshing = container.classList?.contains?.('ptr-refreshing') === true;
+    if (typeof indicatorEl.classList.toggle === 'function') {
+      indicatorEl.classList.toggle('ptr-dragging', dragging);
+      indicatorEl.classList.toggle('ptr-refreshing', refreshing);
+    } else {
+      // Stub-DOM без toggle: fallback через add/remove.
+      if (dragging) indicatorEl.classList.add('ptr-dragging'); else indicatorEl.classList.remove('ptr-dragging');
+      if (refreshing) indicatorEl.classList.add('ptr-refreshing'); else indicatorEl.classList.remove('ptr-refreshing');
+    }
   }
 
   // Показать кружок и прогресс во время перетаскивания.
@@ -230,6 +244,9 @@ export function createPullToRefresh({ container, onRefresh, onSuccess, onError, 
     // Индикатор — соседу container; перерендер экрана его не трогает, но
     // если внешний код сместил/снёс его — возвращаем на место (0.7.19).
     guardIndicator();
+    // Фазы дублируются на индикаторе: CSS-селекторы .ptr-refreshing .ptr-circle
+    // матчатся независимо от позиции индикатора (0.7.19).
+    syncStateClasses();
 
     try {
       await onRefresh();
@@ -271,6 +288,7 @@ export function createPullToRefresh({ container, onRefresh, onSuccess, onError, 
     isDragging = true;
     startY = touch.clientY;
     container.classList.add('ptr-dragging');
+    syncStateClasses();
   }
 
   function handleTouchMove(event) {
@@ -282,6 +300,7 @@ export function createPullToRefresh({ container, onRefresh, onSuccess, onError, 
     if (deltaY <= 0) {
       isDragging = false;
       container.classList.remove('ptr-dragging');
+      syncStateClasses();
       hideProgress();
       return;
     }
@@ -306,6 +325,7 @@ export function createPullToRefresh({ container, onRefresh, onSuccess, onError, 
     const deltaY = touch.clientY - startY;
     isDragging = false;
     container.classList.remove('ptr-dragging');
+    syncStateClasses();
 
     if (isSwipeDown(deltaY, documentScrollTop(view))) {
       startRefresh();
