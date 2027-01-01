@@ -29,6 +29,11 @@ export function initialState() {
     categories: [],
     // Свёрнутые секции списка по датам (0.7.10): {sectionId: true}.
     collapsedSections: {},
+    // Занятость из внешних календарей (0.8.0): [{id, startsAt, endsAt, isAllDay, summary}].
+    busySlots: [],
+    // Подзадачи открытой карточки (0.8.0): null — ещё не загружены.
+    subtasks: null,
+    subtasksLoading: false,
   };
 }
 

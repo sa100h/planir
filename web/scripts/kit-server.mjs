@@ -8,6 +8,7 @@ import { fileURLToPath } from 'node:url';
 
 const WEB_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const PORT = Number(process.env.KIT_PORT || 5179);
+const HOST = process.env.KIT_HOST || '127.0.0.1';
 
 const MIME = {
   '.html': 'text/html; charset=utf-8',
@@ -44,6 +45,9 @@ const MOCK_TASKS = [
     dueHasTime: true,
     startAt: `${today}T09:00:00`,
     tags: ['работа', 'релиз'],
+    recurrenceRule: 'weekly:MO,WE,FR',
+    recurrenceMode: 'on_due',
+    subtaskCounts: { done: 1, total: 3 },
     priorities: [{ position: 0, isSet: true }, { position: 1, isSet: true }],
   },
   {
@@ -55,6 +59,9 @@ const MOCK_TASKS = [
     dueAt: `${today}T00:00:00`,
     dueHasTime: false,
     tags: ['дом'],
+    recurrenceRule: 'daily',
+    recurrenceMode: 'on_complete',
+    subtaskCounts: { done: 0, total: 2 },
     priorities: [{ position: 0, isSet: false }, { position: 1, isSet: true }],
   },
   {
@@ -76,6 +83,9 @@ const MOCK_TASKS = [
     dueAt: `${dayOffset(-1)}T10:00:00`,
     dueHasTime: true,
     tags: ['ops'],
+    recurrenceRule: 'weekly:MO,WE,FR',
+    recurrenceMode: 'on_due',
+    subtaskCounts: { done: 1, total: 3 },
     priorities: [{ position: 0, isSet: true }, { position: 1, isSet: true }],
   },
   {
@@ -196,7 +206,30 @@ function handleApi(req, res) {
   if (req.method === 'GET' && p === '/api/v1/me/feedback') {
     return json(res, 200, { data: { items: [], total: 0 } });
   }
-  if (req.method === 'GET' && p === '/api/v1/calendars') return json(res, 200, []);
+  if (req.method === 'GET' && p === '/api/v1/calendars') {
+    return json(res, 200, {
+      calendars: [
+        { id: 'cal-1', provider: 'caldav', folder: 'Личный', accessMode: 'read_write', active: true, lastSyncAt: new Date().toISOString() },
+        { id: 'cal-2', provider: 'caldav', folder: 'Задачи', accessMode: 'write', active: true, lastSyncAt: null },
+      ],
+    });
+  }
+  if (req.method === 'GET' && p === '/api/v1/calendars/busy') {
+    const busy = [
+      { id: 'b-1', connectionId: 'cal-1', startsAt: `${today}T10:00:00`, endsAt: `${today}T11:30:00`, isAllDay: false, summary: 'Созвон с командой' },
+      { id: 'b-2', connectionId: 'cal-1', startsAt: `${dayOffset(1)}T14:00:00`, endsAt: `${dayOffset(1)}T15:00:00`, isAllDay: false, summary: 'Ревью релиза' },
+    ];
+    return json(res, 200, busy);
+  }
+  if (req.method === 'GET' && /^\/api\/v1\/tasks\/[^/]+\/subtasks$/.test(p)) {
+    return json(res, 200, {
+      subtasks: [
+        { id: 's-1', title: 'Собрать метрики', isDone: true, position: 0 },
+        { id: 's-2', title: 'Написать текст слайдов', isDone: false, position: 1 },
+        { id: 's-3', title: 'Проверить с дизайном', isDone: false, position: 2 },
+      ],
+    });
+  }
   if (req.method === 'GET' && p === '/api/v1/auth/pwa/devices') return json(res, 200, { devices: [] });
   return json(res, 404, { error: { code: 'not_found', message: p } });
 }
@@ -263,7 +296,7 @@ export async function startKitServer({ port = PORT, host = '127.0.0.1' } = {}) {
 const isMain = process.argv[1] && path.resolve(process.argv[1]) === path.resolve(fileURLToPath(import.meta.url));
 if (isMain) {
   try {
-    const server = await startKitServer();
+    const server = await startKitServer({ host: HOST });
     const { port } = server.address();
     console.log(`Живой UI-кит «Планир»: http://127.0.0.1:${port}/kit`);
   } catch (error) {

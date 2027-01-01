@@ -70,6 +70,15 @@ export async function loadPage(ctx, { reset }) {
     } catch {
       // предыдущие счётчики остаются
     }
+    // Занятость из внешних календарей (0.8.0): окно now − 7 дн .. now + 60 дн.
+    try {
+      const from = new Date(Date.now() - 7 * 86_400_000).toISOString();
+      const to = new Date(Date.now() + 60 * 86_400_000).toISOString();
+      const busy = await client.get('/calendars/busy', { query: { from, to } });
+      state.busySlots = Array.isArray(busy) ? busy : (Array.isArray(busy?.slots) ? busy.slots : []);
+    } catch {
+      // нет подключённых календарей или сети — занятость не показываем
+    }
     render();
   }
 }

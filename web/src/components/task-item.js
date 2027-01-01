@@ -26,6 +26,33 @@ import { taskPriority, taskPriorityTitle } from '../screens/backlog/logic.js';
  *  всё равно не должен раскрывать карточку (тап без сдвига — это `onOpen`). */
 const DRAG_SUPPRESS_PX = 12;
 
+const WEEKDAY_RU = { MO: 'пн', TU: 'вт', WE: 'ср', TH: 'чт', FR: 'пт', SA: 'сб', SU: 'вс' };
+
+/** Подпись правила повтора для бейджа задачи (0.8.0). */
+export function recurrenceLabel(rule) {
+  if (!rule) return '';
+  const value = String(rule).trim();
+  if (value === 'daily') return 'каждый день';
+  if (value === 'weekdays') return 'по будням';
+  if (value === 'weekly') return 'каждую неделю';
+  if (value === 'monthly') return 'каждый месяц';
+  if (value === 'yearly') return 'каждый год';
+  if (value.startsWith('weekly:')) {
+    const days = value.slice(7).split(',').map((d) => WEEKDAY_RU[d] ?? d).filter(Boolean);
+    return days.length ? `по ${days.join('/')}` : 'каждую неделю';
+  }
+  if (value.startsWith('monthly:')) {
+    const day = value.slice(8);
+    return day === 'last' ? 'в последний день' : `каждое ${day} число`;
+  }
+  if (value.startsWith('every:')) {
+    const [, n, unit] = value.split(':');
+    const label = unit === 'weeks' ? 'нед.' : 'дн.';
+    return `каждые ${n} ${label}`;
+  }
+  return 'повтор';
+}
+
 /** Минимальный горизонтальный сдвиг, при котором показываем индикатор. */
 const INDICATOR_MIN_PX = 4;
 
@@ -75,6 +102,18 @@ export function createTaskItem(task, { onOpen, onDone, onMenu, onDragAction, now
         className: `chip chip-priority chip-priority-${derivedPriority ?? 'none'}`,
         text: taskPriorityTitle(task, priorities),
       }),
+      ...(task.recurrenceRule
+        ? [el('span', {
+            className: 'chip chip-recurrence',
+            text: `↻ ${recurrenceLabel(task.recurrenceRule)}`,
+          })]
+        : []),
+      ...(task.subtaskCounts && task.subtaskCounts.total > 0
+        ? [el('span', {
+            className: 'chip chip-subtasks',
+            text: `☑ ${task.subtaskCounts.done}/${task.subtaskCounts.total}`,
+          })]
+        : []),
       ...(task.tags ?? []).map((tag) => el('span', { className: 'chip chip-tag', text: `#${tag}` })),
     ],
   });

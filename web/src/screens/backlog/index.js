@@ -173,7 +173,7 @@ export function listView(state, { onOpen, onDone, onMenu, onDragAction, onMoveTo
     return ganttView(state, { onOpen, now, priorities });
   }
   if (state.view === 'cal') {
-    return calendarView(state, { onOpen, onSelectDay, onMonthChange, onCalendarView, onMonthPicker, now, priorities });
+    return calendarView(state, { onOpen, onSelectDay, onMonthChange, onCalendarView, onMonthPicker, now, priorities, busySlots: state.busySlots ?? [] });
   }
 
   const visible = visibleTasks(state);
@@ -274,13 +274,32 @@ export function createBacklogScreen({ client, container, view = 'list', now = ()
     }
   }
 
+  /** Загрузить подзадачи открытой карточки (0.8.0); при неудаче — офлайн-заглушка. */
+  async function loadSubtasks(task) {
+    state.subtasks = null;
+    state.subtasksLoading = true;
+    try {
+      const res = await client.get(`/tasks/${task.id}/subtasks`);
+      if (state.selected?.id === task.id) {
+        state.subtasks = Array.isArray(res?.subtasks) ? res.subtasks : [];
+      }
+    } catch {
+      // нет сети — остаётся заглушка «список шагов загрузится при появлении сети»
+    } finally {
+      state.subtasksLoading = false;
+      if (state.selected?.id === task.id) render();
+    }
+  }
+
   const handlers = {
     onOpen: (opened) => {
       state.selected = opened;
       state.editDraft = draftFromTask(opened);
       state.cardError = null;
       state.fieldErrors = {};
+      state.subtasks = null;
       render();
+      loadSubtasks(opened);
       loadCategories().then(() => {
         if (state.selected) render();
       });
@@ -335,7 +354,9 @@ export function createBacklogScreen({ client, container, view = 'list', now = ()
       state.cardError = null;
       state.selected = task;
       state.editDraft = draftFromTask(task);
+      state.subtasks = null;
       render();
+      loadSubtasks(task);
       loadCategories().then(() => {
         if (state.selected) render();
       });
@@ -396,6 +417,42 @@ export function createBacklogScreen({ client, container, view = 'list', now = ()
         state.cardError = null;
         render();
       }
+    },
+    // ── 0.8.0: подзадачи открытой карточки ──────────────────────────────────
+    onSubtaskToggle: (sub, isDone) => {
+      if (!state.selected || !Array.isArray(state.subtasks)) return;
+      state.subtasks = state.subtasks.map((s) => (s.id === sub.id ? { ...s, isDone } : s));
+      client.patch(`/tasks/${state.selected.id}/subtasks/${sub.id}`, { isDone }).catch(() => {});
+      render();
+    },
+    onSubtaskAdd: (title) => {
+      if (!state.selected) return;
+      const temp = { id: `tmp-${Date.now()}`, title, isDone: false, position: state.subtasks?.length ?? 0 };
+      state.subtasks = [...(state.subtasks ?? []), temp];
+      client.post(`/tasks/${state.selected.id}/subtasks`, { title })
+        .then((created) => {
+          if (created?.id && Array.isArray(state.subtasks)) {
+            state.subtasks = state.subtasks.map((s) => (s.id === temp.id ? { ...s, id: created.id } : s));
+          }
+        })
+        .catch(() => {});
+      render();
+    },
+    onSubtaskDelete: (sub) => {
+      if (!state.selected || !Array.isArray(state.subtasks)) return;
+      state.subtasks = state.subtasks.filter((s) => s.id !== sub.id);
+      client.del(`/tasks/${state.selected.id}/subtasks/${sub.id}`).catch(() => {});
+      render();
+    },
+    onSubtaskMove: (sub, dir) => {
+      if (!state.selected || !Array.isArray(state.subtasks)) return;
+      const index = state.subtasks.findIndex((s) => s.id === sub.id);
+      const target = index + dir;
+      if (index < 0 || target < 0 || target >= state.subtasks.length) return;
+      const next = [...state.subtasks];
+      [next[index], next[target]] = [next[target], next[index]];
+      state.subtasks = next.map((s, i) => ({ ...s, position: i }));
+      render();
     },
     onSearchToggle: () => {
       state.searchOpen = !state.searchOpen;
@@ -497,6 +554,8 @@ export function createBacklogScreen({ client, container, view = 'list', now = ()
           state.cardError = null;
           state.fieldErrors = {};
           state.menuTask = null;
+          state.subtasks = null;
+          state.subtasksLoading = false;
           render();
         },
         onSave: (draft) => editSelectedTask(ctx, draft),
@@ -505,6 +564,12 @@ export function createBacklogScreen({ client, container, view = 'list', now = ()
         onDraftChange: (draft) => {
           state.editDraft = draft;
         },
+        subtasks: state.subtasks,
+        subtasksLoading: state.subtasksLoading,
+        onSubtaskToggle: handlers.onSubtaskToggle,
+        onSubtaskAdd: handlers.onSubtaskAdd,
+        onSubtaskDelete: handlers.onSubtaskDelete,
+        onSubtaskMove: handlers.onSubtaskMove,
       });
       mount(
         container,

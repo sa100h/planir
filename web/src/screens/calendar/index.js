@@ -58,6 +58,7 @@ export function createCalendarScreen({ client, container, data = null }) {
     baseUrl: '',
     username: '',
     secret: '',
+    accessMode: 'write',
     connectError: null,
     // Множество id, по которым сейчас идёт запрос синхронизации/отключения
     // (P7-T4c-3). Показывает флаг занятости и блокирует повторный вызов по тому
@@ -105,6 +106,7 @@ export function createCalendarScreen({ client, container, data = null }) {
         baseUrl: state.baseUrl,
         username: state.username,
         secret: state.secret,
+        accessMode: state.accessMode,
       });
       // Успех — очищаем форму, список перечитает load() и сам отрисует экран.
       // `reload` — метод возвращаемого объекта, а не замыкания connect(): голое
