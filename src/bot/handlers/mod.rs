@@ -30,6 +30,8 @@ use teloxide::types::{
 };
 
 use crate::bot::api::BotApi;
+use crate::bot::consent;
+use crate::bot::escape;
 use crate::bot::webhook::UpdateHandler;
 use crate::config::Config;
 use crate::error::AppError;
