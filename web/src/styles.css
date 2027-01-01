@@ -1017,7 +1017,7 @@ a {
   font-size: 13px;
 }
 
-.field input:not([type='checkbox']),
+.field input:not([type='checkbox']):not([type='radio']),
 .field select,
 .field textarea {
   width: 100%;
@@ -1032,6 +1032,7 @@ a {
 }
 
 .field input[type='checkbox'],
+.field input[type='radio'],
 .field .sheet-axis-checkbox,
 .field .sheet-tag-checkbox {
   width: 18px;
@@ -3322,4 +3323,229 @@ body.theme-light .drag-overlay {
 .month-picker-btn,
 .month-picker-today {
   min-height: 44px;
+}
+
+/* ── 0.8.0: повтор, чек-лист, права календаря, занятость ───────────────────── */
+
+/* Бейджи в карточке задачи: повтор и счётчик подзадач. */
+.chip-recurrence {
+  color: var(--accent);
+  background: rgba(74, 156, 245, 0.14);
+}
+.chip-subtasks {
+  color: var(--success);
+  background: rgba(47, 158, 68, 0.14);
+  font-variant-numeric: tabular-nums;
+}
+
+/* Селект повтора и узкие поля интервала. */
+.sheet-select {
+  appearance: none;
+  -webkit-appearance: none;
+  background-image: linear-gradient(45deg, transparent 50%, var(--hint) 50%),
+    linear-gradient(135deg, var(--hint) 50%, transparent 50%);
+  background-position: calc(100% - 18px) 50%, calc(100% - 13px) 50%;
+  background-size: 5px 5px;
+  background-repeat: no-repeat;
+  padding-right: 32px;
+}
+.edit-screen .sheet-input.sheet-select,
+.field select.sheet-select {
+  background-image: linear-gradient(45deg, transparent 50%, var(--hint) 50%),
+    linear-gradient(135deg, var(--hint) 50%, transparent 50%);
+  background-position: calc(100% - 18px) 50%, calc(100% - 13px) 50%;
+  background-size: 5px 5px;
+  background-repeat: no-repeat;
+  padding-right: 32px;
+}
+.sheet-input-narrow {
+  width: 88px;
+  flex: 0 0 88px;
+}
+
+/* Переключатель «От срока / От выполнения». */
+.sheet-seg-row {
+  display: flex;
+  gap: 6px;
+}
+.sheet-seg-btn {
+  flex: 1 1 0;
+  min-height: 44px;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  background: var(--bg-secondary);
+  color: var(--text);
+  font: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  touch-action: manipulation;
+}
+.sheet-seg-btn.active {
+  background: var(--accent);
+  color: var(--accent-text);
+  border-color: transparent;
+}
+
+/* Чек-лист в редактировании задачи. */
+.checklist-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.checklist-offline-hint {
+  margin: 0;
+  padding: 10px 12px;
+  border: 1px dashed var(--border);
+  border-radius: 9px;
+  font-size: 13px;
+  color: var(--hint);
+}
+.subtask-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.subtask-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  background: var(--bg-secondary);
+}
+.subtask-done .subtask-title {
+  color: var(--hint);
+  text-decoration: line-through;
+}
+.subtask-label {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  cursor: pointer;
+}
+.subtask-checkbox {
+  width: 18px;
+  height: 18px;
+  flex: none;
+  accent-color: var(--accent);
+}
+.subtask-title {
+  font-size: 14px;
+  overflow-wrap: anywhere;
+}
+.subtask-actions {
+  display: flex;
+  gap: 2px;
+  flex: none;
+}
+.subtask-icon-btn {
+  width: 34px;
+  height: 34px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--hint);
+  font: inherit;
+  font-size: 15px;
+  line-height: 1;
+  cursor: pointer;
+  touch-action: manipulation;
+}
+.subtask-icon-btn:disabled {
+  opacity: 0.35;
+  cursor: default;
+}
+.subtask-icon-btn.subtask-remove {
+  color: var(--danger);
+}
+.subtask-add-row {
+  display: flex;
+  gap: 8px;
+}
+.subtask-add-input {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.subtask-add-btn {
+  flex: 0 0 auto;
+  min-height: 44px;
+  min-width: 44px;
+}
+
+/* Права доступа к календарю (read / write / read_write). */
+.access-mode-field {
+  gap: 6px;
+}
+.access-mode-option {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  background: var(--bg-secondary);
+  cursor: pointer;
+}
+.access-mode-option.active {
+  border-color: var(--accent);
+}
+.access-mode-radio {
+  width: 18px;
+  height: 18px;
+  flex: none;
+  margin-top: 2px;
+  accent-color: var(--accent);
+}
+.access-mode-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.access-mode-title {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--text);
+}
+.access-mode-hint {
+  font-size: 12px;
+  color: var(--hint);
+  line-height: 1.4;
+}
+
+/* Занятость из внешних календарей в видах «Календарь». */
+.cal-busy-dot {
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--hint);
+}
+.cal-busy-list {
+  list-style: none;
+  margin: 0 0 6px;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.cal-busy-item {
+  padding: 6px 10px;
+  border-left: 3px solid var(--hint);
+  border-radius: 6px;
+  background: var(--bg-secondary);
+  font-size: 12.5px;
+  color: var(--hint);
+  overflow-wrap: anywhere;
+}
+.cal-busy-list-day {
+  margin-bottom: 8px;
 }

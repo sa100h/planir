@@ -132,7 +132,13 @@ function taskPreviewCard(cls, title, due, chips = []) {
           chips.length
             ? el('div', {
                 className: 'task-meta',
-                children: chips.map((c) => el('span', { className: 'chip', text: c })),
+                children: chips.map((c) => {
+                  let chipClass = 'chip';
+                  if (c.startsWith('↻')) chipClass = 'chip chip-recurrence';
+                  else if (c.startsWith('☑')) chipClass = 'chip chip-subtasks';
+                  else if (c.startsWith('#')) chipClass = 'chip chip-tag';
+                  return el('span', { className: chipClass, text: c });
+                }),
               })
             : null,
         ].filter(Boolean),
@@ -295,8 +301,15 @@ function renderComponents() {
   const swipeCard = buildUndoToastCard();
   const matrixCard = buildMatrixCard();
   const calendarCard = buildCalendarCard();
+  const recurrenceCard = buildRecurrenceCard();
+  const checklistCard = buildChecklistCard();
+  const accessCard = buildCalendarAccessCard();
 
-  root.replaceChildren(buttonsCard, fieldsCard, cardsCard, navCard, quickCard, swipeCard, matrixCard, calendarCard);
+  root.replaceChildren(
+    buttonsCard, fieldsCard, cardsCard, navCard, quickCard,
+    swipeCard, matrixCard, calendarCard,
+    recurrenceCard, checklistCard, accessCard,
+  );
 }
 
 /* ---------------------------------------------------------------------------
@@ -312,7 +325,7 @@ function kitMockTasks() {
     return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(hour)}:00:00`;
   };
   return [
-    { id: 'kit-1', title: 'Свайп вправо: выполнено', status: 'active', priority: 0, dueAt: iso(0, 18), dueHasTime: true, tags: ['kit'] },
+    { id: 'kit-1', title: 'Свайп вправо: выполнено', status: 'active', priority: 0, dueAt: iso(0, 18), dueHasTime: true, startAt: iso(0, 9), startHasTime: true, tags: ['kit'] },
     { id: 'kit-2', title: 'Свайп влево: меню действий', status: 'active', priority: 1, dueAt: iso(0), dueHasTime: false, tags: ['kit'] },
     { id: 'kit-3', title: 'Перетащить в квадрант', status: 'active', priority: 0, dueAt: iso(1), dueHasTime: false, tags: ['kit', 'матрица'] },
   ];
@@ -471,6 +484,12 @@ function buildCalendarCard() {
     calendarView: 'month',
   };
 
+  const busySlots = [
+    { id: 'b-1', startsAt: `${todayIso}T10:00:00`, endsAt: `${todayIso}T11:30:00`, isAllDay: false, summary: 'Созвон с командой' },
+    { id: 'b-2', startsAt: `${todayIso}T14:00:00`, endsAt: `${todayIso}T15:00:00`, isAllDay: false, summary: 'Ревью релиза' },
+    { id: 'b-3', startsAt: `${todayIso}T00:00:00`, endsAt: `${todayIso}T00:00:00`, isAllDay: true, summary: 'Отпуск' },
+  ];
+
   const calEl = calendarView(calState, {
     onOpen: () => {},
     onSelectDay: () => {},
@@ -479,6 +498,7 @@ function buildCalendarCard() {
     onMonthPicker: () => {},
     now,
     priorities: KIT_PRIORITIES,
+    busySlots,
   });
   calEl.classList.add('kit-calendar-preview');
 
@@ -509,6 +529,150 @@ function buildCalendarCard() {
           el('div', {
             className: 'kit-tag',
             text: 'Заголовок месяца — кнопка: открывает шторку (сегменты «Месяц/Год», сетки, «Сегодня»). Недельный вид — локальные дни без UTC-сдвига. prefers-reduced-motion — мгновенно.',
+          }),
+        ],
+      }),
+    ],
+  });
+}
+
+/* ── 0.8.0: превью повтора, чек-листа и прав календаря ───────────────────── */
+
+/** Превью: бейджи повтора и счётчика подзадач в карточке задачи. */
+function buildRecurrenceCard() {
+  return el('div', {
+    className: 'kit-card',
+    attrs: { 'data-kit-card': 'recurrence' },
+    children: [
+      el('h3', { text: '0.8.0: повтор и счётчик подзадач в карточке' }),
+      el('div', {
+        className: 'kit-col',
+        children: [
+          taskPreviewCard('task-item-p1', 'Созвон с командой', 'сегодня 11:00', ['↻ по пн/ср/пт', '☑ 1/3', '#работа']),
+          taskPreviewCard('task-item-p0', 'Зарядка', 'сегодня', ['↻ каждый день', '☑ 0/2']),
+          el('div', {
+            className: 'kit-tag',
+            text: 'Бейдж «↻ …» — правило повтора; «☑ done/total» — подзадачи. Оба появляются из subtaskCounts/recurrenceRule и пропадают без них.',
+          }),
+        ],
+      }),
+    ],
+  });
+}
+
+/** Превью: чек-лист в редактировании задачи. */
+function buildChecklistCard() {
+  const rows = [
+    { id: 's-1', title: 'Собрать метрики', isDone: true },
+    { id: 's-2', title: 'Написать текст слайдов', isDone: false },
+    { id: 's-3', title: 'Проверить с дизайном', isDone: false },
+  ];
+  const list = el('ul', {
+    className: 'subtask-list',
+    children: rows.map((sub, index) => {
+      const checkbox = el('input', {
+        className: 'sheet-checkbox subtask-checkbox',
+        attrs: { type: 'checkbox', 'aria-label': sub.title },
+      });
+      checkbox.checked = sub.isDone;
+      return el('li', {
+        className: `subtask-item${sub.isDone ? ' subtask-done' : ''}`,
+        children: [
+          el('label', { className: 'subtask-label', children: [checkbox, el('span', { className: 'subtask-title', text: sub.title })] }),
+          el('div', {
+            className: 'subtask-actions',
+            children: [
+              el('button', { className: 'subtask-icon-btn', text: '↑', attrs: { type: 'button', 'aria-label': 'Выше', disabled: index === 0 ? 'disabled' : null } }),
+              el('button', { className: 'subtask-icon-btn', text: '↓', attrs: { type: 'button', 'aria-label': 'Ниже', disabled: index === rows.length - 1 ? 'disabled' : null } }),
+              el('button', { className: 'subtask-icon-btn subtask-remove', text: '×', attrs: { type: 'button', 'aria-label': 'Удалить шаг' } }),
+            ],
+          }),
+        ],
+      });
+    }),
+  });
+
+  return el('div', {
+    className: 'kit-card',
+    attrs: { 'data-kit-card': 'checklist' },
+    children: [
+      el('h3', { text: '0.8.0: чек-лист в редактировании' }),
+      el('div', {
+        className: 'kit-col',
+        children: [
+          el('div', {
+            className: 'checklist-head',
+            children: [
+              el('span', { className: 'sheet-field-label', text: 'Чек-лист' }),
+              el('span', { className: 'chip chip-subtasks', text: '☑ 1/3' }),
+            ],
+          }),
+          list,
+          el('div', {
+            className: 'subtask-add-row',
+            children: [
+              el('input', { className: 'sheet-input subtask-add-input', attrs: { type: 'text', placeholder: 'Новый шаг', 'aria-label': 'Новый шаг' } }),
+              el('button', { className: 'button button-ghost subtask-add-btn', text: '+', attrs: { type: 'button', 'aria-label': 'Добавить шаг' } }),
+            ],
+          }),
+          el('div', { className: 'kit-tag', text: 'Офлайн: карточка не открывалась онлайн — показывается счётчик ☑ и подпись «список шагов загрузится при появлении сети».', attrs: { 'data-kit-offline-hint': 'true' } }),
+        ],
+      }),
+    ],
+  });
+}
+
+/** Превью: права доступа календаря и блоки занятости. */
+function buildCalendarAccessCard() {
+  const modes = [
+    { id: 'read', label: 'Только чтение занятости', hint: 'Планир не меняет и не удаляет события в этом календаре.' },
+    { id: 'write', label: 'Только запись задач', hint: 'Задачи пишутся в календарь; занятость не читается.' },
+    { id: 'read_write', label: 'Чтение и запись', hint: 'Занятость читается, задачи пишутся.' },
+  ];
+  const radios = modes.map((item) => {
+    const radio = el('input', {
+      className: 'access-mode-radio',
+      attrs: { type: 'radio', name: 'kit-access', value: item.id },
+    });
+    radio.checked = item.id === 'read_write';
+    return el('label', {
+      className: `access-mode-option${item.id === 'read_write' ? ' active' : ''}`,
+      children: [
+        radio,
+        el('span', {
+          className: 'access-mode-text',
+          children: [
+            el('span', { className: 'access-mode-title', text: item.label }),
+            el('span', { className: 'access-mode-hint', text: item.hint }),
+          ],
+        }),
+      ],
+    });
+  });
+
+  return el('div', {
+    className: 'kit-card',
+    attrs: { 'data-kit-card': 'access' },
+    children: [
+      el('h3', { text: '0.8.0: права календаря и «Занято: …»' }),
+      el('div', {
+        className: 'kit-col',
+        children: [
+          el('div', {
+            className: 'access-mode-field',
+            attrs: { role: 'radiogroup', 'aria-label': 'Права доступа к календарю' },
+            children: [el('span', { className: 'field-label', text: 'Права доступа' }), ...radios],
+          }),
+          el('ul', {
+            className: 'cal-busy-list',
+            children: [
+              el('li', { className: 'cal-busy-item', text: 'Занято: Созвон с командой' }),
+              el('li', { className: 'cal-busy-item', text: 'Занято: Ревью релиза' }),
+            ],
+          }),
+          el('div', {
+            className: 'kit-tag',
+            text: 'Пользователь выбирает права сам: read — только чтение занятости, write — только запись задач, read_write — оба. Названия встреч — только владельцу (textContent, без innerHTML).',
           }),
         ],
       }),

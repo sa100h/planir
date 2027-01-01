@@ -143,6 +143,8 @@ function apiHandler(req, res) {
   }
 
   if (req.method === 'GET' && p === '/api/v1/calendars') return json(res, 200, []);
+  if (req.method === 'GET' && p === '/api/v1/calendars/busy') return json(res, 200, []);
+  if (req.method === 'GET' && /^\/api\/v1\/tasks\/[^/]+\/subtasks$/.test(p)) return json(res, 200, { subtasks: [] });
   return json(res, 404, { error: { code: 'not_found', message: 'no mock for ' + p } });
 }
 
@@ -979,7 +981,7 @@ try {
     await page.evaluate(() => window.plannir.show('calendar'));
     await page.waitForSelector('.connection-form input[data-role="address"]', { timeout: 8000 });
     const calendarLayout = await page.evaluate(() => {
-      const inputs = [...document.querySelectorAll('.connection-form input')];
+      const inputs = [...document.querySelectorAll('.connection-form input:not([type="radio"]):not([type="checkbox"])')];
       const rects = inputs.map((node) => node.getBoundingClientRect());
       const style = getComputedStyle(inputs[0]);
       return {

@@ -93,6 +93,19 @@ export function formatDue(iso, now = new Date(), hasTime = true) {
 }
 
 /**
+ * Время из ISO-метки «HH:MM» (локально); пустая строка — если метки нет.
+ *
+ * @param {string|null} iso метка ISO-8601 из API.
+ * @returns {string}
+ */
+export function formatTime(iso) {
+  if (!iso) return '';
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return '';
+  return timeFormatter.format(date);
+}
+
+/**
  * Полная дата (для карточки задачи).
  *
  * @param {string|null} iso метка ISO-8601 из API.

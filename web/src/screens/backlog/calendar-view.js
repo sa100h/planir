@@ -35,9 +35,36 @@ function dotFor(task, priorities) {
   return el('span', { className });
 }
 
-function dayCell(cell, { byDay, selected, today, onSelectDay, priorities }) {
+/** Подпись слота занятости из внешнего календаря (0.8.0). */
+function busyLabel(slot) {
+  const summary = String(slot?.summary ?? '').trim();
+  return summary ? `Занято: ${summary}` : 'Занято';
+}
+
+/** Разложить интервалы занятости по локальным дням «YYYY-MM-DD». */
+function busyByDay(busySlots) {
+  const map = {};
+  for (const slot of busySlots ?? []) {
+    if (!slot?.startsAt) continue;
+    const startDay = toLocalDay(slot.startsAt);
+    const endDay = slot.endsAt ? toLocalDay(slot.endsAt) : startDay;
+    let cursor = new Date(`${startDay}T00:00:00`);
+    const last = new Date(`${endDay}T00:00:00`);
+    let guard = 0;
+    while (cursor <= last && guard < 31) {
+      const iso = toLocalDay(cursor.toISOString());
+      (map[iso] ??= []).push(slot);
+      cursor = new Date(cursor.getTime() + 86_400_000);
+      guard += 1;
+    }
+  }
+  return map;
+}
+
+function dayCell(cell, { byDay, busyMap, selected, today, onSelectDay, priorities }) {
   const day = cell.iso;
   const tasks = byDay[day] ?? [];
+  const busy = busyMap[day] ?? [];
   const classes = ['cal-day'];
   if (!cell.inMonth) classes.push('cal-day-out');
   if (day === today) classes.push('cal-day-today');
@@ -47,13 +74,16 @@ function dayCell(cell, { byDay, selected, today, onSelectDay, priorities }) {
   if (tasks.length > 3) {
     dots.push(el('span', { className: 'cal-more', text: `+${tasks.length - 3}` }));
   }
+  if (busy.length > 0) {
+    dots.push(el('span', { className: 'cal-busy-dot', attrs: { 'data-busy': String(busy.length) } }));
+  }
 
   return el('button', {
     className: classes.join(' '),
     attrs: {
       type: 'button',
       'data-day': day,
-      'aria-label': `${day} — задач: ${tasks.length}`,
+      'aria-label': `${day} — задач: ${tasks.length}${busy.length ? `, занято: ${busy.length}` : ''}`,
     },
     on: { click: () => onSelectDay(day) },
     children: [el('span', { className: 'cal-num', text: String(cell.day) }), el('span', { className: 'cal-dots', children: dots })],
@@ -61,7 +91,7 @@ function dayCell(cell, { byDay, selected, today, onSelectDay, priorities }) {
 }
 
 /** Недельный вид: вертикальный список дней с задачами. */
-function weekView(state, { byDay, selected, today, onSelectDay, onOpen, priorities }) {
+function weekView(state, { byDay, busyMap, selected, today, onSelectDay, onOpen, priorities }) {
   const { calYear: year, calMonth: month, calDay: sel } = state;
   // Вычислить ISO-неделю для выбранного дня.
   const selDate = new Date(sel + 'T00:00:00');
@@ -76,10 +106,21 @@ function weekView(state, { byDay, selected, today, onSelectDay, onOpen, prioriti
     d.setDate(monday.getDate() + i);
     const iso = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
     const tasks = byDay[iso] ?? [];
+    const busy = busyMap[iso] ?? [];
     const dayName = ['Пн', 'Вт', 'Ср', 'Чт', 'Пт', 'Сб', 'Вс'][i];
     const classes = ['cal-week-day'];
     if (iso === today) classes.push('cal-day-today');
     if (iso === sel) classes.push('cal-day-selected');
+
+    const busyEl = busy.length
+      ? el('ul', {
+          className: 'cal-busy-list',
+          children: busy.map((slot) => el('li', {
+            className: 'cal-busy-item',
+            text: busyLabel(slot),
+          })),
+        })
+      : null;
 
     weekDays.push(
       el('div', {
@@ -91,12 +132,13 @@ function weekView(state, { byDay, selected, today, onSelectDay, onOpen, prioriti
             el('span', { className: 'cal-week-name', text: dayName }),
             el('span', { className: 'cal-week-num', text: String(d.getDate()) }),
           ] }),
+          busyEl,
           tasks.length === 0
-            ? el('div', { className: 'cal-week-empty', text: '—' })
+            ? (busyEl ? null : el('div', { className: 'cal-week-empty', text: '—' }))
             : el('ul', { className: 'cal-week-tasks', children: tasks.map((task) =>
                 createTaskItem(task, { onOpen, priorities }),
               ) }),
-        ],
+        ].filter(Boolean),
       }),
     );
   }
@@ -118,10 +160,11 @@ function weekView(state, { byDay, selected, today, onSelectDay, onOpen, prioriti
  * @param {Array} [options.priorities] две пользовательские оси — для бейджа карточек.
  * @returns {HTMLElement}
  */
-export function calendarView(state, { onOpen, onSelectDay, onMonthChange, onCalendarView, onMonthPicker, now = new Date(), priorities = null } = {}) {
+export function calendarView(state, { onOpen, onSelectDay, onMonthChange, onCalendarView, onMonthPicker, now = new Date(), priorities = null, busySlots = [] } = {}) {
   const { calYear: year, calMonth: month, calDay: selected, calendarView: view = 'month' } = state;
   const tasks = visibleTasks(state);
   const byDay = groupByDay(tasks);
+  const busyMap = busyByDay(busySlots);
   const { noDate } = splitByDue(tasks);
   const today = toLocalDay(now.toISOString());
 
@@ -180,29 +223,39 @@ export function calendarView(state, { onOpen, onSelectDay, onMonthChange, onCale
     ? el('div', {
         className: 'cal-grid',
         children: calendarCells(year, month).map((cell) =>
-          dayCell(cell, { byDay, selected, today, onSelectDay, priorities }),
+          dayCell(cell, { byDay, busyMap, selected, today, onSelectDay, priorities }),
         ),
       })
     : null;
 
   const weekEl = view === 'week'
-    ? weekView(state, { byDay, selected, today, onSelectDay, onOpen, priorities })
+    ? weekView(state, { byDay, busyMap, selected, today, onSelectDay, onOpen, priorities })
     : null;
 
   const dayTasks = byDay[selected] ?? [];
   const sorted = [...dayTasks].sort((a, b) => new Date(a.dueAt) - new Date(b.dueAt));
+  const dayBusy = busyMap[selected] ?? [];
 
   const dayList = el('section', {
     className: 'cal-day-list',
     children: [
       el('h3', { className: 'cal-day-title', text: dayLabelRu(selected) }),
+      dayBusy.length
+        ? el('ul', {
+            className: 'cal-busy-list cal-busy-list-day',
+            children: dayBusy.map((slot) => el('li', {
+              className: 'cal-busy-item',
+              text: busyLabel(slot),
+            })),
+          })
+        : null,
       dayTasks.length === 0
-        ? el('p', { className: 'cal-day-empty', text: 'Задач на этот день нет.' })
+        ? (dayBusy.length ? null : el('p', { className: 'cal-day-empty', text: 'Задач на этот день нет.' }))
         : el('ul', {
             className: 'task-list',
-            children: sorted.map((task) => createTaskItem(task, { onOpen, priorities })),
+            children: sorted.map((task) => createTaskItem(task, { onOpen, priorities, timeRange: true })),
           }),
-    ],
+    ].filter(Boolean),
   });
 
   const noDateEl = noDateSection(noDate, { onOpen, priorities });

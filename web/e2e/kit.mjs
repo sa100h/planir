@@ -66,7 +66,7 @@ try {
     const swatches = await page.locator('#kit-tokens .kit-token').count();
     if (swatches !== 13) throw new Error(`ожидали 13 токенов, получили ${swatches}`);
     const cards = await page.locator('#kit-components .kit-card').count();
-    if (cards !== 8) throw new Error(`ожидали 8 карточек компонентов, получили ${cards}`);
+    if (cards !== 11) throw new Error(`ожидали 11 карточек компонентов, получили ${cards}`);
     const menuBtn = await page.locator('#kit-components .kit-dock-preview .sq-menu').count();
     if (menuBtn !== 1) throw new Error('в превью дока нет кнопки меню ☰');
     const sheet = await page.locator('#kit-components .kit-sheet-preview .sheet-title').first().innerText();
@@ -86,6 +86,19 @@ try {
     if (monthPicker !== 1) throw new Error(`в превью календаря нет шторки месяца/года: ${monthPicker}`);
     const calToggle = await page.locator('#kit-components [data-kit-card="calendar"] .cal-seg-btn').count();
     if (calToggle !== 2) throw new Error(`в превью календаря нет переключателя «Месяц/Неделя»: ${calToggle}`);
+    // 0.8.0: повтор/чек-лист/права доступа.
+    const recurBadges = await page.locator('#kit-components [data-kit-card="recurrence"] .chip-recurrence').count();
+    if (recurBadges !== 2) throw new Error(`в превью повтора нет бейджей: ${recurBadges}`);
+    const subtaskChips = await page.locator('#kit-components [data-kit-card="recurrence"] .chip-subtasks').count();
+    if (subtaskChips !== 2) throw new Error(`в превью повтора нет счётчиков подзадач: ${subtaskChips}`);
+    const checklistItems = await page.locator('#kit-components [data-kit-card="checklist"] .subtask-item').count();
+    if (checklistItems !== 3) throw new Error(`в превью чек-листа нет строк: ${checklistItems}`);
+    const offlineHint = await page.locator('#kit-components [data-kit-card="checklist"] [data-kit-offline-hint]').count();
+    if (offlineHint !== 1) throw new Error('в превью чек-листа нет офлайн-подсказки');
+    const accessRadios = await page.locator('#kit-components [data-kit-card="access"] .access-mode-radio').count();
+    if (accessRadios !== 3) throw new Error(`в превью прав календаря нет радиокнопок: ${accessRadios}`);
+    const busyItems = await page.locator('#kit-components [data-kit-card="access"] .cal-busy-item').count();
+    if (busyItems !== 2) throw new Error(`в превью прав нет блоков занятости: ${busyItems}`);
     // Поиск по тегам внутри выпадающего меню (компонент в ките).
     const tagsTrigger = page.locator('#kit-components .tags-dropdown-trigger');
     await tagsTrigger.click();

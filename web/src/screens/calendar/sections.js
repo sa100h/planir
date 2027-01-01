@@ -9,6 +9,18 @@ import { emptyBlock, errorBlock, loadingBlock } from '../../components/states.js
 export const CONNECTION_HINT =
   'Для iCloud адрес https://caldav.icloud.com, логин — Apple ID, пароль — пароль приложения.';
 
+/** Режимы доступа к календарю (0.8.0): пользователь выбирает сам. */
+export const ACCESS_MODES = [
+  { id: 'read', label: 'Только чтение занятости', hint: 'Планир не меняет и не удаляет события в этом календаре.' },
+  { id: 'write', label: 'Только запись задач', hint: 'Задачи пишутся в календарь; занятость не читается.' },
+  { id: 'read_write', label: 'Чтение и запись', hint: 'Занятость читается, задачи пишутся.' },
+];
+
+/** Подпись режима доступа для строки подключения. */
+export function accessModeLabel(mode) {
+  return ACCESS_MODES.find((item) => item.id === mode)?.label ?? 'Только запись задач';
+}
+
 /** Блок над списком: текст «Синхронизация запущена» после успешного запуска задачи (P7-T4c-3). */
 function syncStatusBlock(state) {
   if (state.syncedId === null) {
@@ -68,7 +80,7 @@ function renderCalendarRow(calendar, busyIds, onSync, onDelete) {
         className: 'calendar-info',
         text: `${calendar.provider ?? ''}${
           calendar.folder ? ` · ${calendar.folder}` : ''
-        }${statusText}${lastSyncText}`,
+        } · ${accessModeLabel(calendar.accessMode)}${statusText}${lastSyncText}`,
       }),
       el('div', {
         className: 'calendar-actions',
@@ -192,11 +204,42 @@ export function renderConnectionForm({ state, onConnect, onChange, connectMessag
     on: { click: () => onConnect() },
   });
 
+  const mode = state.accessMode ?? 'write';
+  const modeField = el('div', {
+    className: 'field access-mode-field',
+    attrs: { role: 'radiogroup', 'aria-label': 'Права доступа к календарю', 'data-role': 'access-mode' },
+    children: [
+      el('span', { className: 'field-label', text: 'Права доступа' }),
+      ...ACCESS_MODES.map((item) => {
+        const radio = el('input', {
+          className: 'access-mode-radio',
+          attrs: { type: 'radio', name: 'accessMode', value: item.id, 'data-role': `access-${item.id}` },
+          on: { change: (event) => { if (event.target.checked) onChange('accessMode', item.id); } },
+        });
+        radio.checked = mode === item.id;
+        return el('label', {
+          className: `access-mode-option${mode === item.id ? ' active' : ''}`,
+          children: [
+            radio,
+            el('span', {
+              className: 'access-mode-text',
+              children: [
+                el('span', { className: 'access-mode-title', text: item.label }),
+                el('span', { className: 'access-mode-hint', text: item.hint }),
+              ],
+            }),
+          ],
+        });
+      }),
+    ],
+  });
+
   const children = [
     el('p', { className: 'state-hint', text: CONNECTION_HINT }),
     addressField,
     loginField,
     passwordField,
+    modeField,
     button,
   ];
 

@@ -74,9 +74,12 @@ export function draftFromTask(task, priorities = null) {
     dueTime: task.dueAt && task.dueHasTime ? toLocalTimeString(new Date(task.dueAt)) : '',
     noTime: Boolean(task.dueAt) && !task.dueHasTime,
     startDate: task.startAt ? toLocalDateString(new Date(task.startAt)) : '',
+    startTime: task.startAt && task.startHasTime ? toLocalTimeString(new Date(task.startAt)) : '',
     priority: Number.isInteger(task.priority) ? task.priority : DEFAULT_PRIORITY,
     priorities: axisValues,
     tags: cleanTags(task.tags),
+    recurrenceRule: task.recurrenceRule ?? '',
+    recurrenceMode: task.recurrenceMode ?? 'on_due',
   };
 }
 
@@ -158,7 +161,7 @@ export function checkEditDraft(draft, now = new Date(), prioritiesList = null) {
     errors.description = `Описание не должно превышать ${DESCRIPTION_MAX_LEN} символов.`;
   }
 
-  const startAt = parseDateInput(draft.startDate);
+  const startAt = parseDateInput(draft.startDate, draft.startTime);
   if (draft.startDate && !startAt) errors.startAt = 'Не удалось разобрать дату начала.';
   const dueAt = parseDateInput(draft.dueDate, draft.dueTime);
   if (draft.dueDate && !dueAt) {
@@ -188,6 +191,11 @@ export function checkEditDraft(draft, now = new Date(), prioritiesList = null) {
   }
 
   const payload = { title, description: description || null, tags };
+  const rule = String(draft.recurrenceRule ?? '').trim();
+  payload.recurrenceRule = rule || null;
+  if (rule) {
+    payload.recurrenceMode = draft.recurrenceMode === 'on_complete' ? 'on_complete' : 'on_due';
+  }
   if (draft.dueDate || dueAt) {
     payload.dueAt = dueAt.toISOString();
     payload.dueHasTime = Boolean(draft.dueTime && !draft.noTime);
@@ -196,6 +204,7 @@ export function checkEditDraft(draft, now = new Date(), prioritiesList = null) {
   }
   if (startAt) {
     payload.startAt = startAt.toISOString();
+    payload.startHasTime = Boolean(String(draft.startTime ?? '').trim());
   } else {
     payload.startAt = null;
   }
@@ -254,11 +263,17 @@ export function createTaskEditSheet({
   saving = false,
   errorMessage = null,
   fieldErrors = {},
+  subtasks = null,
+  subtasksLoading = false,
   onClose,
   onSave,
   onStatus,
   onDelete,
   onDraftChange,
+  onSubtaskToggle,
+  onSubtaskAdd,
+  onSubtaskDelete,
+  onSubtaskMove,
 }) {
   const values = { ...draft, tags: cleanTags(draft.tags) };
 
@@ -320,6 +335,196 @@ export function createTaskEditSheet({
     className: 'sheet-input',
     attrs: { type: 'date', name: 'startDate', value: values.startDate || '' },
     on: { input: (event) => setField('startDate', event.target.value) },
+  });
+
+  const startTimeInput = el('input', {
+    className: 'sheet-input sheet-input-time',
+    attrs: { type: 'time', name: 'startTime', value: values.startTime || '' },
+    on: { input: (event) => setField('startTime', event.target.value) },
+  });
+
+  // ── 0.8.0: повтор и чек-лист ──────────────────────────────────────────────
+  const RECURRENCE_CHOICES = [
+    { value: '', label: 'Нет' },
+    { value: 'daily', label: 'Каждый день' },
+    { value: 'weekdays', label: 'По будням' },
+    { value: 'weekly', label: 'Каждую неделю' },
+    { value: 'monthly', label: 'Каждый месяц' },
+    { value: 'yearly', label: 'Каждый год' },
+    { value: 'custom', label: 'Свой интервал' },
+  ];
+  const rawRule = String(values.recurrenceRule || '');
+  const isCustomRule = rawRule.startsWith('every:');
+  let selectRule = rawRule;
+  if (rawRule.startsWith('weekly:')) selectRule = 'weekly';
+  else if (rawRule.startsWith('monthly:')) selectRule = 'monthly';
+  else if (isCustomRule) selectRule = 'custom';
+  const customParts = rawRule.split(':');
+  const customN = isCustomRule ? (customParts[1] || '2') : '2';
+  const customUnit = isCustomRule ? (customParts[2] === 'weeks' ? 'weeks' : 'days') : 'days';
+
+  const recurrenceSelect = el('select', {
+    className: 'sheet-input sheet-select',
+    attrs: { name: 'recurrenceRule', 'aria-label': 'Повтор' },
+    on: {
+      change: (event) => {
+        const next = event.target.value;
+        setField('recurrenceRule', next === 'custom' ? `every:${customN}:${customUnit}` : next);
+      },
+    },
+    children: RECURRENCE_CHOICES.map((choice) => {
+      const option = el('option', { text: choice.label, attrs: { value: choice.value } });
+      if (choice.value === selectRule) option.selected = true;
+      return option;
+    }),
+  });
+
+  const customEveryInput = el('input', {
+    className: 'sheet-input sheet-input-narrow',
+    attrs: { type: 'number', name: 'recurrenceEvery', min: '1', max: '365', value: customN, 'aria-label': 'Интервал, число' },
+    on: {
+      input: (event) => {
+        const n = Math.max(1, Math.min(365, Number.parseInt(event.target.value, 10) || 1));
+        setField('recurrenceRule', `every:${n}:${customUnit}`);
+      },
+    },
+  });
+
+  const customUnitSelect = el('select', {
+    className: 'sheet-input sheet-input-narrow',
+    attrs: { name: 'recurrenceUnit', 'aria-label': 'Интервал, единица' },
+    on: {
+      change: (event) => {
+        const n = Math.max(1, Math.min(365, Number.parseInt(customEveryInput.value, 10) || 1));
+        setField('recurrenceRule', `every:${n}:${event.target.value}`);
+      },
+    },
+    children: [
+      (() => { const o = el('option', { text: 'дн.', attrs: { value: 'days' } }); if (customUnit === 'days') o.selected = true; return o; })(),
+      (() => { const o = el('option', { text: 'нед.', attrs: { value: 'weeks' } }); if (customUnit === 'weeks') o.selected = true; return o; })(),
+    ],
+  });
+
+  const recurrenceModeRow = rawRule
+    ? el('div', {
+        className: 'sheet-seg-row',
+        attrs: { role: 'group', 'aria-label': 'Считать повтор от' },
+        children: [
+          el('button', {
+            className: `sheet-seg-btn${(values.recurrenceMode ?? 'on_due') === 'on_due' ? ' active' : ''}`,
+            text: 'От срока',
+            attrs: { type: 'button', 'data-mode': 'on_due', 'aria-pressed': (values.recurrenceMode ?? 'on_due') === 'on_due' ? 'true' : 'false' },
+            on: { click: () => setField('recurrenceMode', 'on_due') },
+          }),
+          el('button', {
+            className: `sheet-seg-btn${values.recurrenceMode === 'on_complete' ? ' active' : ''}`,
+            text: 'От выполнения',
+            attrs: { type: 'button', 'data-mode': 'on_complete', 'aria-pressed': values.recurrenceMode === 'on_complete' ? 'true' : 'false' },
+            on: { click: () => setField('recurrenceMode', 'on_complete') },
+          }),
+        ],
+      })
+    : null;
+
+  // Чек-лист: subtasks === null — карточка ещё не открывалась онлайн.
+  const subtaskList = Array.isArray(subtasks) ? subtasks : null;
+  const subtaskCount = subtaskList
+    ? { done: subtaskList.filter((s) => s.isDone).length, total: subtaskList.length }
+    : (task.subtaskCounts ?? { done: 0, total: 0 });
+
+  const subtaskAddInput = el('input', {
+    className: 'sheet-input subtask-add-input',
+    attrs: { type: 'text', name: 'subtaskTitle', placeholder: 'Новый шаг', autocomplete: 'off', 'aria-label': 'Новый шаг' },
+  });
+  const subtaskAdd = () => {
+    const title = String(subtaskAddInput.value ?? '').trim();
+    if (!title) return;
+    onSubtaskAdd?.(title);
+    subtaskAddInput.value = '';
+  };
+  const subtaskAddButton = el('button', {
+    className: 'button button-ghost subtask-add-btn',
+    text: '+',
+    attrs: { type: 'button', 'aria-label': 'Добавить шаг', disabled: saving ? 'disabled' : null },
+    on: { click: subtaskAdd },
+  });
+  subtaskAddInput.addEventListener?.('keydown', (event) => {
+    if (event.key === 'Enter') {
+      event.preventDefault?.();
+      subtaskAdd();
+    }
+  });
+
+  const checklistRows = subtaskList
+    ? subtaskList.map((sub, index) => {
+        const checkbox = el('input', {
+          className: 'sheet-checkbox subtask-checkbox',
+          attrs: { type: 'checkbox', name: `subtask-${sub.id}`, 'aria-label': sub.title },
+          on: { change: (event) => onSubtaskToggle?.(sub, event.target.checked) },
+        });
+        checkbox.checked = Boolean(sub.isDone);
+        return el('li', {
+          className: `subtask-item${sub.isDone ? ' subtask-done' : ''}`,
+          attrs: { 'data-subtask-id': sub.id },
+          children: [
+            el('label', {
+              className: 'subtask-label',
+              children: [checkbox, el('span', { className: 'subtask-title', text: sub.title })],
+            }),
+            el('div', {
+              className: 'subtask-actions',
+              children: [
+                el('button', {
+                  className: 'subtask-icon-btn',
+                  text: '↑',
+                  attrs: { type: 'button', 'aria-label': 'Выше', disabled: index === 0 ? 'disabled' : null },
+                  on: { click: () => onSubtaskMove?.(sub, -1) },
+                }),
+                el('button', {
+                  className: 'subtask-icon-btn',
+                  text: '↓',
+                  attrs: { type: 'button', 'aria-label': 'Ниже', disabled: index === subtaskList.length - 1 ? 'disabled' : null },
+                  on: { click: () => onSubtaskMove?.(sub, 1) },
+                }),
+                el('button', {
+                  className: 'subtask-icon-btn subtask-remove',
+                  text: '×',
+                  attrs: { type: 'button', 'aria-label': 'Удалить шаг' },
+                  on: { click: () => onSubtaskDelete?.(sub) },
+                }),
+              ],
+            }),
+          ],
+        });
+      })
+    : [];
+
+  const checklistSection = el('div', {
+    className: 'sheet-field checklist-field',
+    attrs: { 'data-role': 'checklist' },
+    children: [
+      el('div', {
+        className: 'checklist-head',
+        children: [
+          el('span', { className: 'sheet-field-label', text: 'Чек-лист' }),
+          subtaskCount.total > 0
+            ? el('span', { className: 'chip chip-subtasks', text: `☑ ${subtaskCount.done}/${subtaskCount.total}` })
+            : null,
+        ].filter(Boolean),
+      }),
+      subtaskList === null
+        ? el('p', {
+            className: 'checklist-offline-hint',
+            text: subtasksLoading
+              ? 'Загружаем шаги…'
+              : 'Список шагов загрузится при появлении сети.',
+          })
+        : el('ul', { className: 'subtask-list', children: checklistRows }),
+      el('div', {
+        className: 'subtask-add-row',
+        children: [subtaskAddInput, subtaskAddButton],
+      }),
+    ],
   });
 
   // Значения по пользовательским осям: по одной галочке на ось. Без
@@ -441,14 +646,33 @@ export function createTaskEditSheet({
               fieldError('dueAt'),
             ],
           }),
-          el('label', {
+          el('div', {
             className: 'sheet-field',
             children: [
               el('span', { className: 'sheet-field-label', text: 'Начало' }),
-              startInput,
+              el('div', {
+                className: 'sheet-due-row',
+                children: [startInput, startTimeInput],
+              }),
               fieldError('startAt'),
             ],
           }),
+          el('div', {
+            className: 'sheet-field',
+            children: [
+              el('span', { className: 'sheet-field-label', text: 'Повтор' }),
+              el('div', {
+                className: 'sheet-due-row',
+                children: [
+                  recurrenceSelect,
+                  ...(selectRule === 'custom' ? [customEveryInput, customUnitSelect] : []),
+                ],
+              }),
+              recurrenceModeRow,
+              fieldError('recurrenceRule'),
+            ].filter(Boolean),
+          }),
+          checklistSection,
           el('div', {
             className: 'sheet-field',
             children: [

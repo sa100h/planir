@@ -183,7 +183,7 @@ function formByRole(root) {
 
 // --- Тело запроса подключения (приёмка: ключи ровно {provider, baseUrl, username, secret}) ---
 
-test('подключение шлёт тело ровно {provider, baseUrl, username, secret}', async () => {
+test('подключение шлёт тело ровно {provider, baseUrl, username, secret, accessMode}', async () => {
   const client = makeClient({
     connect: () => Promise.resolve(),
     list: () => ({ calendars: [] }),
@@ -202,12 +202,37 @@ test('подключение шлёт тело ровно {provider, baseUrl, us
 
   assert.equal(client.state.connectCalls.length, 1);
   const payload = client.state.connectCalls[0];
-  assert.deepEqual(Object.keys(payload), ['provider', 'baseUrl', 'username', 'secret']);
+  assert.deepEqual(Object.keys(payload), ['provider', 'baseUrl', 'username', 'secret', 'accessMode']);
   assert.equal(payload.provider, 'caldav');
   assert.equal(payload.baseUrl, 'https://caldav.example.com');
   assert.equal(payload.username, 'me@example.com');
   assert.equal(payload.secret, 'app-pass-1234');
+  assert.equal(payload.accessMode, 'write');
   assert.ok(!('password' in payload), 'в теле нет поля password');
+});
+
+test('выбор прав доступа read меняет accessMode в теле подключения', async () => {
+  const client = makeClient({
+    connect: () => Promise.resolve(),
+    list: () => ({ calendars: [] }),
+  });
+  const container = new TestNode('div');
+  const screen = createCalendarScreen({ client, container });
+  await screen.mount();
+  await tick();
+
+  const radio = inputByRole(container, 'access-read');
+  radio.checked = true;
+  for (const handler of radio.listeners.get('change') ?? []) handler({ target: radio });
+
+  fillField(inputByRole(container, 'address'), 'https://caldav.example.com');
+  fillField(inputByRole(container, 'username'), 'me@example.com');
+  fillField(inputByRole(container, 'secret'), 'app-pass-1234');
+  formByRole(container).dispatchEvent('submit');
+  await tick();
+
+  assert.equal(client.state.connectCalls.length, 1);
+  assert.equal(client.state.connectCalls[0].accessMode, 'read');
 });
 
 // --- Успех: 201 -> список перезагружается, текст отказа не появляется --------
