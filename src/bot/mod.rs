@@ -10,6 +10,7 @@
 
 pub mod api;
 pub mod callback_data;
+pub mod escape;
 pub mod handlers;
 pub mod limits;
 pub mod send;

@@ -49,10 +49,27 @@ def scan_file(path: Path) -> list[tuple[int, str, str]]:
 
 
 def main():
-    src_dir = Path(__file__).parent.parent / "src"
-    if not src_dir.is_dir():
-        print(f"✗ Каталог src/ не найден: {src_dir}", file=sys.stderr)
-        sys.exit(1)
+    # Если передан путь — сканируем его, иначе сканируем src/ по умолчанию.
+    if len(sys.argv) > 1:
+        target = Path(sys.argv[1])
+        if target.is_file():
+            # Скан单一单个文件.
+            findings = scan_file(target)
+            for lineno, pattern, line in findings:
+                print(f"✗ {target}:{lineno}", file=sys.stderr)
+                print(f"  паттерн: {pattern}", file=sys.stderr)
+                print(f"  строка: {line}", file=sys.stderr)
+            sys.exit(1 if findings else 0)
+        elif target.is_dir():
+            src_dir = target
+        else:
+            print(f"✗ Путь не найден: {target}", file=sys.stderr)
+            sys.exit(1)
+    else:
+        src_dir = Path(__file__).parent.parent / "src"
+        if not src_dir.is_dir():
+            print(f"✗ Каталог src/ не найден: {src_dir}", file=sys.stderr)
+            sys.exit(1)
 
     all_findings = []
     for rs_file in src_dir.rglob("*.rs"):

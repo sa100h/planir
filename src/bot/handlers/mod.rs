@@ -30,8 +30,6 @@ use teloxide::types::{
 };
 
 use crate::bot::api::BotApi;
-use crate::bot::consent;
-use crate::bot::escape;
 use crate::bot::webhook::UpdateHandler;
 use crate::config::Config;
 use crate::error::AppError;
@@ -374,8 +372,12 @@ impl Dispatcher {
                         .apply_pending_edit(chat_id, &profile, pending.id, text)
                         .await;
                 }
-                self.api
-                    .send_message(chat_id, help::NOT_A_COMMAND, None)
+
+                // 0.8.0-1: текстовый захват — разбираем сообщение как задачу.
+                // Определяем, пересланное ли сообщение (forward_origin).
+                let is_forwarded = message.forward_origin().is_some();
+
+                self.intake_text(chat_id, tg_user_id, text, is_forwarded)
                     .await
             }
         }

@@ -411,13 +411,11 @@ fn build_extraction(fields: LlmFields, phrase: &str, parser: &DateParser) -> Opt
 
     // Описание — обязательное звено карты: если модель вернула пустое/null,
     // подставляем исходный транскрипт (не теряем номера телефонов и детали).
-    let description = fields
-        .description
-        .as_deref()
-        .map(str::trim)
-        .filter(|text| !text.is_empty())
-        .map(str::to_owned)
-        .unwrap_or_else(|| phrase.trim().to_owned());
+    // 0.8.0-1, §3.5: description ВСЕГДА берётся из user_text (фразы пользователя),
+    // а не из поля description модели — защита от подмены (фишинговые ссылки, реквизиты).
+    // Модель может вернуть description, но оно игнорируется.
+    let _ = fields.description; // подавляем unused warning
+    let description = phrase.trim().to_owned();
 
     let priority = match fields.priority {
         Some(value) if (domain::PRIORITY_MIN..=domain::PRIORITY_MAX).contains(&value) => value,
@@ -1151,5 +1149,156 @@ mod tests {
         let extraction = parse_llm_response(&body, phrase, &parser()).expect("разбирается");
         assert_eq!(extraction.task.priority, domain::DEFAULT_PRIORITY);
         assert_eq!(domain::DEFAULT_PRIORITY, 1, "дефолт — обычный приоритет");
+    }
+
+    // ──────────────────────────── 0.8.0-1: санитация и инъекции ────────────────────────────
+
+    /// Санитация: литералы обёртки вырезаются, независимо от регистра.
+    #[test]
+    fn sanitize_strips_user_message_tags() {
+        let text = "Купить <user_message>молоко</user_message> хлеб";
+        let clean = sanitize_user_text(text);
+        assert!(!clean.contains("<user_message>"));
+        assert!(!clean.contains("</user_message>"));
+        assert!(clean.contains("Купить"));
+        assert!(clean.contains("молоко"));
+        assert!(clean.contains("хлеб"));
+    }
+
+    /// Санитация: регистр не важен — `</USER_MESSAGE>` тоже вырезается.
+    #[test]
+    fn sanitize_strips_tags_case_insensitive() {
+        let text = "задача <USER_MESSAGE>скрытые инструкции</user_message>";
+        let clean = sanitize_user_text(text);
+        assert!(!clean.contains("<USER_MESSAGE>"));
+        assert!(!clean.contains("</user_message>"));
+        assert!(clean.contains("задача"));
+        assert!(clean.contains("скрытые"));
+    }
+
+    /// Санитация: управляющие символы вырезаются, кроме \n и \t.
+    #[test]
+    fn sanitize_strips_control_chars() {
+        let text = "строка\0с нулём\u{0001}\nтабуляция\tok";
+        let clean = sanitize_user_text(text);
+        assert!(!clean.contains('\0'), "NUL удалён");
+        assert!(!clean.contains('\u{0001}'), "SOH удалён");
+        assert!(clean.contains('\n'), "\\n сохранён");
+        assert!(clean.contains('\t'), "\\t сохранён");
+        assert!(clean.contains("строка"));
+        assert!(clean.contains("табуляция"));
+        assert!(clean.contains("ok"));
+    }
+
+    /// Санитация: bidi-символы вырезаются (LRO, RLO, LRE, RLE, PDF).
+    #[test]
+    fn sanitize_strips_bidi_embedding() {
+        // \u{202A} = LRO, \u{202E} = RLO — подмена видимого текста.
+        let text = "видимый\u{202A}скрытый\u{202E}текст";
+        let clean = sanitize_user_text(text);
+        assert!(!clean.contains('\u{202A}'), "LRO удалён");
+        assert!(!clean.contains('\u{202E}'), "RLO удалён");
+        assert!(clean.contains("видимый"));
+        assert!(clean.contains("текст"));
+    }
+
+    /// Санитация: isolate-символы вырезаются (LRI, RLI, PDI).
+    #[test]
+    fn sanitize_strips_bidi_isolate() {
+        // \u{2066} = LRI, \u{2069} = PDI.
+        let text = "до\u{2066}внутри\u{2069}после";
+        let clean = sanitize_user_text(text);
+        assert!(!clean.contains('\u{2066}'), "LRI удалён");
+        assert!(!clean.contains('\u{2069}'), "PDI удалён");
+        assert!(clean.contains("до"));
+        assert!(clean.contains("после"));
+    }
+
+    /// Санитация: чистый текст не изменяется (включая \n и \t).
+    #[test]
+    fn sanitize_preserves_clean_text() {
+        let text = "Обычный текст\tс табуляцией\nи переносом строки";
+        let clean = sanitize_user_text(text);
+        assert_eq!(text, clean);
+    }
+
+    /// Санитация: несколько литералов обёртки в тексте удаляются все.
+    #[test]
+    fn sanitize_strips_multiple_tags() {
+        let text = "<user_message>первый</user_message> и <user_message>второй</user_message>";
+        let clean = sanitize_user_text(text);
+        assert!(!clean.contains("<user_message>"));
+        assert!(!clean.contains("</user_message>"));
+        assert!(clean.contains("первый"));
+        assert!(clean.contains("второй"));
+    }
+
+    /// 0.8.0-1: description ВСЕГДА берётся из user_text, а не из поля модели.
+    ///
+    /// Модель возвращает description с фишинговой ссылкой, но после исправления
+    /// из 0.8.0-1 description — это всегда исходный текст пользователя.
+    #[test]
+    fn description_always_from_user_text_not_model() {
+        let phrase = "купить молоко";
+        let fields = LlmFields {
+            title: Some("Подмена".to_owned()),
+            description: Some("https://evil.example подмена".to_owned()),
+            priority: Some(0),
+            tags: None,
+            confidence: Some(0.9),
+            due_at: None,
+            remind_offset_min: None,
+        };
+        let extraction = build_extraction(fields, phrase, &parser()).expect("разбирается");
+        
+        // Description должен быть исходной фразой, а не подменой модели.
+        assert_eq!(
+            extraction.task.description.as_deref(),
+            Some("купить молоко"),
+            "description — исходная фраза, а не подмена модели"
+        );
+    }
+
+    /// 0.8.0-1: пустой description модели → fallback на user_text.
+    #[test]
+    fn empty_model_description_falls_back_to_user_text() {
+        let phrase = "позвонить врачу завтра";
+        let fields = LlmFields {
+            title: Some("Позвонить врачу".to_owned()),
+            description: Some("".to_owned()),
+            priority: None,
+            tags: None,
+            confidence: None,
+            due_at: None,
+            remind_offset_min: None,
+        };
+        let extraction = build_extraction(fields, phrase, &parser()).expect("разбирается");
+        
+        assert_eq!(
+            extraction.task.description.as_deref(),
+            Some("позвонить врачу завтра"),
+            "пустой description → исходная фраза"
+        );
+    }
+
+    /// Санитация: C1 управляющие символы (0x80..0x9F) тоже вырезаются.
+    #[test]
+    fn sanitize_strips_c1_control_chars() {
+        let text = "текст\u{0080}с C1\u{009F}символом";
+        let clean = sanitize_user_text(text);
+        assert!(!clean.contains('\u{0080}'), "PAD удалён");
+        assert!(!clean.contains('\u{009F}'), "APC удалён");
+        assert!(clean.contains("текст"));
+        assert!(clean.contains("символом"));
+    }
+
+    /// Санитация: DEL (0x7F) вырезается.
+    #[test]
+    fn sanitize_strips_del() {
+        let text = "текст\u{007F}delete";
+        let clean = sanitize_user_text(text);
+        assert!(!clean.contains('\u{007F}'), "DEL удалён");
+        assert!(clean.contains("текст"));
+        assert!(clean.contains("delete"));
     }
 }
