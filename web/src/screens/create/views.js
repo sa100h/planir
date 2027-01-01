@@ -147,11 +147,21 @@ export function formFields(state, handlers) {
         ),
       ],
     }),
-    field(
-      'Дата начала (для Ганта, опц.)',
-      input('startDate', { type: 'date', value: state.startDate, onInput: handlers.onInput }),
-      state.errors.startAt,
-    ),
+    el('div', {
+      className: 'field-row',
+      children: [
+        field(
+          'Начало',
+          input('startDate', { type: 'date', value: state.startDate, onInput: handlers.onInput }),
+          state.errors.startAt,
+        ),
+        field(
+          'Время начала',
+          input('startTime', { type: 'time', value: state.startTime ?? '', onInput: handlers.onInput }),
+          null,
+        ),
+      ],
+    }),
     field(
       'Приоритет',
       axisCheckboxes(state, handlers, state.priorities),

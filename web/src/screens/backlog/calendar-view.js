@@ -253,7 +253,7 @@ export function calendarView(state, { onOpen, onSelectDay, onMonthChange, onCale
         ? (dayBusy.length ? null : el('p', { className: 'cal-day-empty', text: 'Задач на этот день нет.' }))
         : el('ul', {
             className: 'task-list',
-            children: sorted.map((task) => createTaskItem(task, { onOpen, priorities })),
+            children: sorted.map((task) => createTaskItem(task, { onOpen, priorities, timeRange: true })),
           }),
     ].filter(Boolean),
   });

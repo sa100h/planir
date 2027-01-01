@@ -74,6 +74,7 @@ export function draftFromTask(task, priorities = null) {
     dueTime: task.dueAt && task.dueHasTime ? toLocalTimeString(new Date(task.dueAt)) : '',
     noTime: Boolean(task.dueAt) && !task.dueHasTime,
     startDate: task.startAt ? toLocalDateString(new Date(task.startAt)) : '',
+    startTime: task.startAt && task.startHasTime ? toLocalTimeString(new Date(task.startAt)) : '',
     priority: Number.isInteger(task.priority) ? task.priority : DEFAULT_PRIORITY,
     priorities: axisValues,
     tags: cleanTags(task.tags),
@@ -160,7 +161,7 @@ export function checkEditDraft(draft, now = new Date(), prioritiesList = null) {
     errors.description = `Описание не должно превышать ${DESCRIPTION_MAX_LEN} символов.`;
   }
 
-  const startAt = parseDateInput(draft.startDate);
+  const startAt = parseDateInput(draft.startDate, draft.startTime);
   if (draft.startDate && !startAt) errors.startAt = 'Не удалось разобрать дату начала.';
   const dueAt = parseDateInput(draft.dueDate, draft.dueTime);
   if (draft.dueDate && !dueAt) {
@@ -203,6 +204,7 @@ export function checkEditDraft(draft, now = new Date(), prioritiesList = null) {
   }
   if (startAt) {
     payload.startAt = startAt.toISOString();
+    payload.startHasTime = Boolean(String(draft.startTime ?? '').trim());
   } else {
     payload.startAt = null;
   }
@@ -333,6 +335,12 @@ export function createTaskEditSheet({
     className: 'sheet-input',
     attrs: { type: 'date', name: 'startDate', value: values.startDate || '' },
     on: { input: (event) => setField('startDate', event.target.value) },
+  });
+
+  const startTimeInput = el('input', {
+    className: 'sheet-input sheet-input-time',
+    attrs: { type: 'time', name: 'startTime', value: values.startTime || '' },
+    on: { input: (event) => setField('startTime', event.target.value) },
   });
 
   // ── 0.8.0: повтор и чек-лист ──────────────────────────────────────────────
@@ -638,11 +646,14 @@ export function createTaskEditSheet({
               fieldError('dueAt'),
             ],
           }),
-          el('label', {
+          el('div', {
             className: 'sheet-field',
             children: [
               el('span', { className: 'sheet-field-label', text: 'Начало' }),
-              startInput,
+              el('div', {
+                className: 'sheet-due-row',
+                children: [startInput, startTimeInput],
+              }),
               fieldError('startAt'),
             ],
           }),

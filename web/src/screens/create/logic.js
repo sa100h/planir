@@ -18,6 +18,7 @@ export function initialState() {
     dueDate: '',
     dueTime: '',
     startDate: '',
+    startTime: '',
     // Две оси: position 0 = «срочно», position 1 = «важно».
     axis: { 0: false, 1: true },
     // Справочник категорий из GET /api/v1/priorities (null — дефолты, без id).
@@ -55,6 +56,7 @@ export function checkForm(state, now) {
       dueAt,
       dueTime: state.dueTime,
       startAt: state.startDate || null,
+      startTime: state.startTime ?? '',
       priority,
       tags,
     },

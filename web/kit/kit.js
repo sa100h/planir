@@ -325,7 +325,7 @@ function kitMockTasks() {
     return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(hour)}:00:00`;
   };
   return [
-    { id: 'kit-1', title: 'Свайп вправо: выполнено', status: 'active', priority: 0, dueAt: iso(0, 18), dueHasTime: true, tags: ['kit'] },
+    { id: 'kit-1', title: 'Свайп вправо: выполнено', status: 'active', priority: 0, dueAt: iso(0, 18), dueHasTime: true, startAt: iso(0, 9), startHasTime: true, tags: ['kit'] },
     { id: 'kit-2', title: 'Свайп влево: меню действий', status: 'active', priority: 1, dueAt: iso(0), dueHasTime: false, tags: ['kit'] },
     { id: 'kit-3', title: 'Перетащить в квадрант', status: 'active', priority: 0, dueAt: iso(1), dueHasTime: false, tags: ['kit', 'матрица'] },
   ];

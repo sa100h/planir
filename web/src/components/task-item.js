@@ -15,7 +15,7 @@
 //! реальном времени по прогрессу смещения, плавно появляется/исчезает и не
 //! перекрывает карточку (она движется над ним, без layout shift).
 
-import { el, formatDue, isOverdue } from './dom.js';
+import { el, formatDue, formatTime, isOverdue } from './dom.js';
 import { renderIcon } from './icons.js';
 import { STATUS_LABELS } from './statuses.js';
 import { swipeAction, swipeCommitThreshold, swipeState } from './task-swipe.js';
@@ -70,18 +70,28 @@ const INDICATOR_MIN_PX = 4;
  * @param {Array} [options.priorities] две оси (position 0/1) — для заголовка бейджа.
  * @returns {HTMLElement}
  */
-export function createTaskItem(task, { onOpen, onDone, onMenu, onDragAction, now = new Date(), priorities = null }) {
+export function createTaskItem(task, { onOpen, onDone, onMenu, onDragAction, now = new Date(), priorities = null, timeRange = false }) {
   const done = task.status === 'done';
   const due = formatDue(task.dueAt, now, task.dueHasTime);
   const overdue = isOverdue(task, now);
   const derivedPriority = taskPriority(task, priorities);
+
+  // 0.8.0: время начала — в календаре показываем интервал «10:00–18:00»,
+  // если у задачи есть и время начала, и время срока в один день.
+  const startTime = task.startHasTime ? formatTime(task.startAt) : '';
+  const dueTime = task.dueHasTime ? formatTime(task.dueAt) : '';
+  const sameDay = Boolean(task.startAt && task.dueAt) &&
+    new Date(task.startAt).toDateString() === new Date(task.dueAt).toDateString();
+  const dueText = timeRange && startTime && dueTime && sameDay
+    ? `${startTime}–${dueTime}`
+    : (due || 'без срока');
 
   const row = el('div', {
     className: 'task-item-row',
     children: [
       el('span', {
         className: `task-due${overdue ? ' task-due-overdue' : ''}${due ? '' : ' task-due-empty'}`,
-        text: due || 'без срока',
+        text: dueText,
       }),
       el('h3', { className: 'task-title', text: task.title ?? '' }),
     ],

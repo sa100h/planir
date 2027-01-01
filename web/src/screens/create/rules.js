@@ -96,14 +96,22 @@ export function validateForm(value, now = new Date()) {
     if (value.startAt instanceof Date) {
       startAt = value.startAt;
     } else {
-      // Сырая строка из <input type="date"> (YYYY-MM-DD) → локальная ночь.
+      // Сырая строка из <input type="date"> (YYYY-MM-DD) → локальная дата;
+      // время начала (если задано) — из value.startTime (0.8.0).
       const parts = String(value.startAt)
         .split('-')
         .map((part) => Number.parseInt(part, 10));
       if (parts.length !== 3 || parts.some((part) => Number.isNaN(part))) {
         errors.startAt = 'Дата начала не разобрана: укажите дату.';
       } else {
-        startAt = new Date(parts[0], parts[1] - 1, parts[2], 0, 0, 0, 0);
+        const startTimeRaw = String(value.startTime ?? '').trim();
+        const [sh, sm] = startTimeRaw ? startTimeRaw.split(':').map((part) => Number.parseInt(part, 10)) : [0, 0];
+        startAt = new Date(
+          parts[0], parts[1] - 1, parts[2],
+          Number.isNaN(sh) ? 0 : sh,
+          Number.isNaN(sm) ? 0 : sm,
+          0, 0,
+        );
         if (Number.isNaN(startAt.getTime())) {
           errors.startAt = 'Дата начала не разобрана: укажите дату.';
           startAt = null;
@@ -137,6 +145,7 @@ export function validateForm(value, now = new Date()) {
   }
   if (startAt) {
     payload.startAt = startAt.toISOString();
+    payload.startHasTime = Boolean(String(value.startTime ?? '').trim());
   }
   payload.priority = priority;
   if (tags.length > 0) {
