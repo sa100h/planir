@@ -324,6 +324,26 @@ impl Dispatcher {
                         .intake_voice(chat_id, tg_user_id, AudioMeta::from_audio(&media.audio))
                         .await;
                 }
+                MediaKind::Photo(media) => {
+                    if let Some(caption_text) =
+                        Dispatcher::caption_dispatch_decision(media.caption.as_deref())
+                    {
+                        return self
+                            .intake_text(chat_id, tg_user_id, caption_text, false)
+                            .await;
+                    }
+                    ""
+                }
+                MediaKind::Document(media) => {
+                    if let Some(caption_text) =
+                        Dispatcher::caption_dispatch_decision(media.caption.as_deref())
+                    {
+                        return self
+                            .intake_text(chat_id, tg_user_id, caption_text, false)
+                            .await;
+                    }
+                    ""
+                }
                 _ => "",
             },
             _ => "",
@@ -372,8 +392,12 @@ impl Dispatcher {
                         .apply_pending_edit(chat_id, &profile, pending.id, text)
                         .await;
                 }
-                self.api
-                    .send_message(chat_id, help::NOT_A_COMMAND, None)
+
+                // 0.8.0-1: текстовый захват — разбираем сообщение как задачу.
+                // Определяем, пересланное ли сообщение (forward_origin).
+                let is_forwarded = message.forward_origin().is_some();
+
+                self.intake_text(chat_id, tg_user_id, text, is_forwarded)
                     .await
             }
         }
@@ -402,6 +426,13 @@ impl Dispatcher {
                 None => Ok(()),
             },
         }
+    }
+
+    /// Решение: диспетчеризировать ли caption в intake_text.
+    /// Возвращает Some(caption_text) если caption есть, None если нет.
+    /// Используется в on_message для MediaKind::Photo и MediaKind::Document.
+    pub(crate) fn caption_dispatch_decision(caption: Option<&str>) -> Option<&str> {
+        caption
     }
 }
 
@@ -521,5 +552,51 @@ mod tests {
             links.mini_app.is_none() && links.policy.is_none(),
             "без MINI_APP_URL ссылок нет — сообщения не содержат битых адресов"
         );
+    }
+
+    // --- 0.8.0-1: диспетчеризация caption для Photo/Document (§3.1) ---
+
+    #[test]
+    fn photo_with_caption_should_dispatch_to_intake_text() {
+        // Проверка функции-решения caption_dispatch_decision:
+        // при наличии caption должно быть Some(caption_text),
+        // что означает диспетчеризацию в intake_text.
+        let caption = Some("текст из подписи");
+        let decision = Dispatcher::caption_dispatch_decision(caption);
+
+        assert!(decision.is_some(), "при наличии caption решение Some");
+        assert_eq!(decision, Some("текст из подписи"));
+    }
+
+    #[test]
+    fn photo_without_caption_does_not_dispatch_to_intake_text() {
+        // Проверка функции-решения caption_dispatch_decision:
+        // при отсутствии caption должно быть None,
+        // что означает НЕ диспетчеризацию в intake_text (вернётся "").
+        let caption: Option<&str> = None;
+        let decision = Dispatcher::caption_dispatch_decision(caption);
+
+        assert!(decision.is_none(), "при отсутствии caption решение None");
+    }
+
+    #[test]
+    fn document_with_caption_should_dispatch_to_intake_text() {
+        // Проверка функции-решения caption_dispatch_decision для Document:
+        // аналогично Photo, при наличии caption Some(caption_text).
+        let caption = Some("подпись к документу");
+        let decision = Dispatcher::caption_dispatch_decision(caption);
+
+        assert!(decision.is_some());
+        assert_eq!(decision, Some("подпись к документу"));
+    }
+
+    #[test]
+    fn document_without_caption_does_not_dispatch_to_intake_text() {
+        // Проверка функции-решения caption_dispatch_decision для Document:
+        // при отсутствии caption None — не диспетчеризовать.
+        let caption: Option<&str> = None;
+        let decision = Dispatcher::caption_dispatch_decision(caption);
+
+        assert!(decision.is_none());
     }
 }

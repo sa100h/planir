@@ -528,6 +528,122 @@ impl Dispatcher {
             }
         }
     }
+
+    /// Текстовый захват (0.8.0-1, §3.1): разбор текстового сообщения как задачи.
+    ///
+    /// Отвечает за весь путь: consent → rate limit → extraction → confirmation UI.
+    /// В отличие от голоса, не использует S3/STT — только DateParser + LlmExtractor.
+    pub(crate) async fn intake_text(
+        &self,
+        chat_id: i64,
+        tg_user_id: i64,
+        text: &str,
+        is_forwarded: bool,
+    ) -> Result<(), AppError> {
+        // 1. Проверка согласия (как у голоса).
+        let Some(profile) = self.require_consent(chat_id, tg_user_id).await? else {
+            return Ok(());
+        };
+
+        // 2. Rate limiting (20 сообщений / 5 минут).
+        if let Some(redis_client) = self.redis.as_ref() {
+            use crate::ratelimit::{Decision, Scope, check_with};
+            let key = format!("uid:{}", tg_user_id);
+            match check_with(redis_client, Scope::TextIntake, &key).await {
+                Decision::Allowed { .. } => {} // Лимит не превышен.
+                Decision::Limited { .. } | Decision::FailOpen => {
+                    // Лимит превышен или fail-open — ответ без вызова LLM.
+                    return self
+                        .api
+                        .send_message(chat_id, "⏱ Слишком часто. Попробуйте позже.", None)
+                        .await;
+                }
+            }
+        } else {
+            // Redis недоступен — fail-open, пропускаем без лимита.
+            tracing::debug!("бот: Redis недоступен, текстовый захват без лимита");
+        }
+
+        // 3. Короткий текст (< 3 символов) — подсказка, без LLM.
+        let trimmed = text.trim();
+        if trimmed.chars().count() < 3 {
+            return self
+                .api
+                .send_message(
+                    chat_id,
+                    "Сообщение слишком короткое. Пришлите задачу подробнее.",
+                    None,
+                )
+                .await;
+        }
+
+        // 4. Extraction: DateParser + LlmExtractor (или деградация).
+        use crate::voice::extract::{DateParser, LlmExtractor, from_transcript};
+        use chrono::Utc;
+
+        let tz_offset = profile.tz_offset_minutes;
+        let now = Utc::now();
+        let parser = DateParser::new(now, tz_offset);
+
+        let extraction = match self.config.extract_provider {
+            crate::voice::extract::ExtractProviderKind::Llm => {
+                // LLM-провайдер настроен — используем LlmExtractor.
+                let extractor = LlmExtractor::from_config(&self.config);
+                extractor.extract(trimmed, &parser).await
+            }
+            _ => {
+                // Деградация: from_transcript + DateParser.
+                from_transcript(trimmed)
+            }
+        };
+
+        // 5. pending_payload + confirmation UI.
+        use crate::voice::confirm::{self, confirm_keyboard, preview_text};
+        use serde_json::json;
+
+        let mut payload = confirm::pending_payload(trimmed, &extraction, tz_offset);
+
+        // Добавляем метаданные источника.
+        payload["source"] = json!("text");
+        payload["is_forwarded"] = json!(is_forwarded);
+
+        // Сохраняем pending.
+        let pending = match confirm::save_pending(
+            &self.pool,
+            profile.id,
+            profile.tg_user_id,
+            "private",
+            &payload,
+            30, // TTL 30 минут.
+        )
+        .await
+        {
+            Ok(p) => p,
+            Err(err) => {
+                tracing::warn!(error = %err, "бот: не удалось сохранить pending для текста");
+                return Err(AppError::Internal);
+            }
+        };
+
+        // 6. Превью-текст с учётом источника.
+        let mut preview = preview_text(&payload);
+
+        // Заменяем шапку в зависимости от источника.
+        if is_forwarded {
+            preview = preview.replace(
+                "🎤 Разобрал голосовое:",
+                "📝 Разобрал сообщение:\n📩 Пересланное сообщение:",
+            );
+        } else {
+            preview = preview.replace("🎤 Разобрал голосовое:", "📝 Разобрал сообщение:");
+        }
+
+        // 7. Отправляем превью с клавиатурой подтверждения.
+        let keyboard = confirm_keyboard(pending.id);
+        self.api
+            .send_message(chat_id, &preview, Some(&keyboard))
+            .await
+    }
 }
 
 /// Ошибка репозитория в боте: сбой БД — как есть.

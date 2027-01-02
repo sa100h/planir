@@ -56,11 +56,8 @@ pub fn screen_label(screen: &str) -> String {
 }
 
 /// Экранирование пользовательского текста для HTML-сообщения (§8).
-pub fn escape_html(text: &str) -> String {
-    text.replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
-}
+/// Переиспользует общий escape из `crate::bot::escape` (0.8.0-1).
+pub use crate::bot::escape::escape_html;
 
 /// Строка контекста (§8): `v{app_version} · {platform} · {viewport.w}×{viewport.h} · {screen}`.
 ///

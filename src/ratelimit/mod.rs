@@ -19,6 +19,7 @@
 //! | `pwa-start` | 10 | час |
 //! | `pwa-status` | 1000 | час |
 //! | `pwa-code-fallback` | 5 | час |
+//! | `text-intake` | 20 | 5 мин |
 //!
 //! ## Fail-open
 //!
@@ -58,11 +59,13 @@ pub enum Scope {
     PwaStatus,
     /// PWA: неудачные попытки ввода кода 6 цифр (0.6.0-1): 5 / час на пользователя.
     PwaCodeFallback,
+    /// Текстовый захват в боте (0.8.0-1, §3.1): 20 сообщений / 5 мин.
+    TextIntake,
 }
 
 impl Scope {
     /// Все области — для испытаний и документации.
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 8] = [
         Self::Voice,
         Self::Api,
         Self::TasksWrite,
@@ -70,6 +73,7 @@ impl Scope {
         Self::PwaStart,
         Self::PwaStatus,
         Self::PwaCodeFallback,
+        Self::TextIntake,
     ];
 
     /// Имя области в ключе и в логах.
@@ -82,6 +86,7 @@ impl Scope {
             Self::PwaStart => "pwa-start",
             Self::PwaStatus => "pwa-status",
             Self::PwaCodeFallback => "pwa-code-fallback",
+            Self::TextIntake => "text-intake",
         }
     }
 
@@ -115,6 +120,10 @@ impl Scope {
             Self::PwaCodeFallback => Quota {
                 limit: 5,
                 window: Duration::from_secs(3_600),
+            },
+            Self::TextIntake => Quota {
+                limit: 20,
+                window: Duration::from_secs(5 * 60),
             },
         }
     }
@@ -315,6 +324,9 @@ mod tests {
         assert_eq!(Scope::TasksWrite.quota().window, Duration::from_secs(60));
         assert_eq!(Scope::Feedback.quota().limit, 10);
         assert_eq!(Scope::Feedback.quota().window, Duration::from_secs(86_400));
+        // 0.8.0-1: текстовый захват в боте.
+        assert_eq!(Scope::TextIntake.quota().limit, 20);
+        assert_eq!(Scope::TextIntake.quota().window, Duration::from_secs(300));
     }
 
     #[test]
@@ -323,6 +335,32 @@ mod tests {
         assert_eq!(Scope::Api.key("anon:10.0.0.1"), "rl:anon:10.0.0.1:api");
         assert_eq!(Scope::TasksWrite.key("uid:1"), "rl:uid:1:tasks-write");
         assert_eq!(Scope::Feedback.key("uid:1"), "rl:uid:1:feedback");
+        assert_eq!(Scope::TextIntake.key("uid:42"), "rl:uid:42:text-intake");
+    }
+
+    /// 0.8.0-1: `Scope::ALL` содержит `TextIntake` и ровно 8 областей.
+    #[test]
+    fn all_scopes_include_text_intake() {
+        assert_eq!(Scope::ALL.len(), 8);
+        assert!(Scope::ALL.contains(&Scope::TextIntake));
+        assert_eq!(
+            Scope::ALL
+                .iter()
+                .filter(|s| **s == Scope::TextIntake)
+                .count(),
+            1,
+            "TextIntake встречается ровно один раз"
+        );
+    }
+
+    /// 0.8.0-1: все области имеют непустое имя в ключе Redis.
+    #[test]
+    fn all_scope_names_are_distinct() {
+        let mut names: Vec<&str> = Scope::ALL.iter().map(|s| s.as_str()).collect();
+        let count = names.len();
+        names.sort_unstable();
+        names.dedup();
+        assert_eq!(names.len(), count, "имена областей уникальны");
     }
 
     #[test]
