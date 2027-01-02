@@ -128,8 +128,8 @@ function tick() {
 }
 
 /** Малый боевой клиент: `list`/`connect`/`sync`/`delete` по индексу вызова решают исход ответа. */
-function makeClient({ list, connect, sync = () => Promise.resolve(), delete: deleteFn = () => Promise.resolve() }) {
-  const state = { listCount: 0, connectCalls: [], syncCalls: [], deleteCalls: [] };
+function makeClient({ list, connect, sync = () => Promise.resolve(), delete: deleteFn = () => Promise.resolve(), patch = () => Promise.resolve() }) {
+  const state = { listCount: 0, connectCalls: [], syncCalls: [], deleteCalls: [], patchCalls: [] };
   const client = {
     connectCalendar: async (payload) => {
       state.connectCalls.push(payload);
@@ -146,6 +146,10 @@ function makeClient({ list, connect, sync = () => Promise.resolve(), delete: del
     deleteCalendar: async (id) => {
       state.deleteCalls.push(id);
       return deleteFn(id);
+    },
+    patchCalendar: async (id, patchData) => {
+      state.patchCalls.push({ id, patchData });
+      return patch(id, patchData);
     },
     state,
   };

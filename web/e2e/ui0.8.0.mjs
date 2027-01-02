@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url';
 const WEB_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const DIST_DIR = path.join(WEB_DIR, 'dist');
 const TASKS = [
-  { id: 't-1', title: 'Отчёт', status: 'active', priority: 1, dueAt: '2027-01-10T18:00:00.000Z', tags: [], recurrenceRule: 'daily', recurrenceMode: 'on_due', startAt: '2027-01-10T09:00:00.000Z', startHasTime: true, subtaskCounts: { done: 1, total: 3 } },
+  { id: 't-1', title: 'Отчёт', status: 'active', priority: 1, dueAt: '2027-01-10T18:00:00.000Z', dueHasTime: true, tags: [], recurrenceRule: 'daily', recurrenceMode: 'on_due', startAt: '2027-01-10T09:00:00.000Z', startHasTime: true, subtaskCounts: { done: 1, total: 3 } },
   { id: 't-2', title: 'Встреча', status: 'active', priority: 2, dueAt: null, tags: [] },
 ];
 const SUBTASKS = [
@@ -19,6 +19,7 @@ const SUBTASKS = [
 ];
 const CALENDARS = [{ id: 'cal-1', provider: 'caldav', folder: 'Личный', accessMode: 'read_write', active: true, lastSyncAt: '2027-01-02T10:00:00Z' }];
 const BUSY = [{ id: 'b-1', connectionId: 'cal-1', startsAt: '2027-01-10T10:00:00', endsAt: '2027-01-10T11:30:00', isAllDay: false, summary: 'Созвон' }];
+const CAL_DAY = '2027-01-10';
 const PROFILE = { id: 'u1', tgUserId: 42, firstName: 'E2E', consentAt: '2027-01-01T00:00:00Z', crossBorderConsentAt: null, reminderOffsetMin: 30, notifyEnabled: true, tzOffsetMinutes: 0 };
 const INIT_DATA = `auth_date=${Math.floor(Date.now() / 1000)}&hash=e2e-placeholder-hash&signature=e2e-placeholder-signature`;
 const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.webmanifest': 'application/manifest+json' };
@@ -100,18 +101,52 @@ assert.ok(after >= 3, `list did not grow after add: ${after}`);
 await page.locator('.sheet-close').click();
 await page.waitForFunction(() => !document.querySelector('.sheet-mask')?.classList.contains('open'), { timeout: 8000 });
 
-// 6. Календарь: занятость и права
-const calTab = page.locator('[data-tab="calendar"], [data-screen="calendar"]');
-if (await calTab.count()) {
-  await calTab.first().click();
-  await page.waitForTimeout(1000);
-  const cal = await page.evaluate(() => ({
-    list: document.querySelectorAll('.calendar-item').length,
-    busy: Boolean(document.querySelector('[data-role="busy"], .busy-slot')),
-    readRadio: Boolean(document.querySelector('[data-role="access-read"]')),
-  }));
-  assert.ok(cal.list >= 0);
-}
+// 6. Календарь: занятость и права (блокирующие asserts, карта t_701146eb).
+//    Вкладка — `.v-btn[data-view="cal"]` (nav.js VIEWS id: 'cal').
+//    Дневной список строится по dueAt задачи; t-1 живёт на CAL_DAY = 2027-01-10,
+//    поэтому сначала кликаем ячейку месяца. busy-слот попадает в окно now−7д..now+60д
+//    и рендерится в .cal-busy-item строки CAL_DAY.
+await page.locator('.v-btn[data-view="cal"]').click();
+await page.waitForSelector('.cal', { timeout: 8000 });
+await page.waitForSelector('.cal-grid', { timeout: 8000 });
+
+// 6a. Ячейка CAL_DAY → дневной список: интервал «09:00–18:00» и блоки «Занято: …».
+await page.locator(`.cal-day[data-day="${CAL_DAY}"]`).click();
+await page.waitForSelector('.cal-day-list', { timeout: 8000 });
+const day = await page.evaluate(() => ({
+  interval: Boolean(document.querySelector('.task-due')?.textContent?.includes('09:00–18:00')),
+  taskItem: document.querySelector('.task-item[data-task-id="t-1"]')?.textContent ?? '',
+  busy: [...document.querySelectorAll('.cal-busy-item')].map((n) => n.textContent ?? ''),
+}));
+assert.ok(day.interval, 'интервал «09:00–18:00» (задача t-1) не отрисован в дневном списке');
+assert.match(day.taskItem, /09:00–18:00/, 'в дневном списке t-1 нет интервала «09:00–18:00»');
+assert.ok(day.busy.some((t) => t.includes('Занято:')), 'блок «Занято: …» для BUSY не отрисован');
+assert.ok(day.busy.some((t) => t.includes('Созвон')), 'в блоке «Занято: …» нет summary BUSY-слота');
+
+// 6b. Экран «Календарь»: меню → [data-role=email] → форма подключения.
+//     radio [data-role="access-read"] виден; выбор read → connectCalls[0].accessMode === 'read'.
+await page.locator('.sq-menu').click();
+await page.waitForSelector('.sheet-mask.open', { timeout: 8000 });
+await page.locator('[data-role="email"]').click();
+await page.waitForSelector('.connection-form', { timeout: 8000 });
+const readRadio = await page.evaluate(() => {
+  const el = document.querySelector('[data-role="access-read"]');
+  return el ? { value: el.value, checked: el.checked } : null;
+});
+assert.ok(readRadio, 'radio [data-role="access-read"] не найден на экране «Календарь»');
+assert.equal(readRadio.value, 'read', 'radio [data-role="access-read"] имеет value != "read"');
+
+// Выбираем read и отправляем форму.
+await page.locator('[data-role="access-read"]').check();
+// Заполняем обязательные поля (baseUrl, username, secret).
+await page.locator('[data-role="address"]').fill('https://caldav.example.com');
+await page.locator('[data-role="username"]').fill('test@example.com');
+await page.locator('[data-role="secret"]').fill('test-secret');
+await page.locator('[data-role="connect"]').click();
+await page.waitForTimeout(1500);
+const lastConnect = connectCalls[connectCalls.length - 1];
+assert.ok(lastConnect, 'после отправки формы connectCalls пуст — POST /api/v1/calendars не случился');
+assert.equal(lastConnect.accessMode, 'read', `connectCalls[${connectCalls.length - 1}].accessMode !== "read" (факт: ${JSON.stringify(lastConnect)})`);
 
 await browser.close();
 server.close();
