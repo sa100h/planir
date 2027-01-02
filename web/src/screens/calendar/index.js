@@ -184,8 +184,13 @@ export function createCalendarScreen({ client, container, data = null }) {
     const current = calendar.accessMode ?? 'write';
     if (nextMode === current) return;
     const modeLabel = (id) => ACCESS_MODES.find((m) => m.id === id)?.label ?? id;
-    // Понижение = чтение выключается или запись выключается (read_write → read|write).
-    const downgrade = current === 'read_write' && (nextMode === 'read' || nextMode === 'write');
+    // Понижение = смена режима на «read» или «write» из любого более высокого режима:
+    //   • read → write (пропущено чтение), read_write → write (пропущено чтение),
+    //   • write → read (пропущена запись), read_write → read (пропущена запись).
+    // Блокер 2 ревью t_60c3425c: write → read шёл без confirmAction, потому что
+    // проверка ограничивалась current === 'read_write'. Любое понижение до read
+    // требует подтверждения с текстом «события на сервере не удаляются».
+    const downgrade = (nextMode === 'read' && current !== 'read') || (current === 'read_write' && nextMode === 'write');
     if (downgrade) {
       const confirmed = await confirmAction({
         title: 'Понизить права?',
