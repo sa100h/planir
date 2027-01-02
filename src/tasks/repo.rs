@@ -19,8 +19,9 @@ use sqlx::{PgPool, Row as _};
 use uuid::Uuid;
 
 use crate::tasks::domain::{
-    DomainError, NewTask, Task, TaskClear, TaskPatch, TaskPriorityValue, TaskStatus,
-    axis_values_from_priority, check_start_at, default_remind_at, priority_from_axis_values,
+    DomainError, NewTask, RecurrenceMode, Task, TaskClear, TaskPatch, TaskPriorityValue, TaskStatus,
+    axis_values_from_priority, check_recurrence_rule, check_start_at, check_start_has_time,
+    default_remind_at, priority_from_axis_values,
 };
 
 /// Максимальный размер страницы списка (ТЗ §6: `limit ≤ 100`).
@@ -158,9 +159,9 @@ pub async fn insert_with_id(
     };
     let row = if let Some(id) = id {
         sqlx::query(
-            "INSERT INTO tasks (id, user_id, title, description, due_at, due_has_time, start_at, remind_at, status, priority, tags) \
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11) \
-             RETURNING id, user_id, title, description, due_at, due_has_time, start_at, remind_at, status, priority, tags, \
+            "INSERT INTO tasks (id, user_id, title, description, due_at, due_has_time, start_at, start_has_time, recurrence_rule, recurrence_mode, remind_at, status, priority, tags) \
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14) \
+             RETURNING id, user_id, title, description, due_at, due_has_time, start_at, start_has_time, recurrence_rule, recurrence_mode, series_id, recurrence_spawned_id, remind_at, status, priority, tags, \
              created_at, updated_at",
         )
         .bind(id)
@@ -170,6 +171,9 @@ pub async fn insert_with_id(
             .bind(task.due_at.map(to_db))
             .bind(task.due_has_time)
             .bind(task.start_at.map(to_db))
+            .bind(task.start_has_time)
+            .bind(task.recurrence_rule.as_deref())
+            .bind(task.recurrence_mode.as_str())
             .bind(remind_at.map(to_db))
             .bind(task.status.as_str())
             .bind(effective_priority)
@@ -178,9 +182,9 @@ pub async fn insert_with_id(
             .await?
     } else {
         sqlx::query(
-            "INSERT INTO tasks (user_id, title, description, due_at, due_has_time, start_at, remind_at, status, priority, tags) \
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) \
-             RETURNING id, user_id, title, description, due_at, due_has_time, start_at, remind_at, status, priority, tags, \
+            "INSERT INTO tasks (user_id, title, description, due_at, due_has_time, start_at, start_has_time, recurrence_rule, recurrence_mode, remind_at, status, priority, tags) \
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13) \
+             RETURNING id, user_id, title, description, due_at, due_has_time, start_at, start_has_time, recurrence_rule, recurrence_mode, series_id, recurrence_spawned_id, remind_at, status, priority, tags, \
              created_at, updated_at",
         )
         .bind(user_id)
@@ -189,6 +193,9 @@ pub async fn insert_with_id(
         .bind(task.due_at.map(to_db))
         .bind(task.due_has_time)
         .bind(task.start_at.map(to_db))
+        .bind(task.start_has_time)
+        .bind(task.recurrence_rule.as_deref())
+        .bind(task.recurrence_mode.as_str())
         .bind(remind_at.map(to_db))
         .bind(task.status.as_str())
         .bind(effective_priority)
@@ -212,7 +219,7 @@ pub async fn insert_with_id(
 /// `TaskRepoError::Database` — сбой БД; несуществующий id — `Ok(None)`.
 pub async fn get_any_user(pool: &PgPool, task_id: Uuid) -> Result<Option<Task>, TaskRepoError> {
     let row = sqlx::query(
-        "SELECT id, user_id, title, description, due_at, due_has_time, start_at, remind_at, status, priority, tags, \
+        "SELECT id, user_id, title, description, due_at, due_has_time, start_at, start_has_time, recurrence_rule, recurrence_mode, series_id, recurrence_spawned_id, remind_at, status, priority, tags, \
          created_at, updated_at \
          FROM tasks WHERE id = $1",
     )
@@ -238,7 +245,7 @@ pub async fn get(
     task_id: Uuid,
 ) -> Result<Option<Task>, TaskRepoError> {
     let row = sqlx::query(
-        "SELECT id, user_id, title, description, due_at, due_has_time, start_at, remind_at, status, priority, tags, \
+        "SELECT id, user_id, title, description, due_at, due_has_time, start_at, start_has_time, recurrence_rule, recurrence_mode, series_id, recurrence_spawned_id, remind_at, status, priority, tags, \
          created_at, updated_at \
          FROM tasks WHERE user_id = $1 AND id = $2",
     )
@@ -265,7 +272,7 @@ pub async fn get(
 /// `TaskRepoError::Database` — сбой БД.
 pub async fn list_by_user(pool: &PgPool, user_id: Uuid) -> Result<Vec<Task>, TaskRepoError> {
     let rows = sqlx::query(
-        "SELECT id, user_id, title, description, due_at, due_has_time, start_at, remind_at, status, priority, tags, \
+        "SELECT id, user_id, title, description, due_at, due_has_time, start_at, start_has_time, recurrence_rule, recurrence_mode, series_id, recurrence_spawned_id, remind_at, status, priority, tags, \
          created_at, updated_at \
          FROM tasks WHERE user_id = $1 \
          ORDER BY array_position(ARRAY['backlog','todo','doing','done','canceled'], status), \
@@ -380,7 +387,7 @@ pub async fn list(
 
     let rows = match tsquery {
         Some(tsquery) => sqlx::query(
-            "SELECT id, user_id, title, description, due_at, due_has_time, start_at, remind_at, status, priority, tags, \
+            "SELECT id, user_id, title, description, due_at, due_has_time, start_at, start_has_time, recurrence_rule, recurrence_mode, series_id, recurrence_spawned_id, remind_at, status, priority, tags, \
              created_at, updated_at \
              FROM tasks \
              WHERE user_id = $1 \
@@ -422,7 +429,7 @@ pub async fn list(
         .fetch_all(pool)
         .await?,
         None => sqlx::query(
-            "SELECT id, user_id, title, description, due_at, due_has_time, start_at, remind_at, status, priority, tags, \
+            "SELECT id, user_id, title, description, due_at, due_has_time, start_at, start_has_time, recurrence_rule, recurrence_mode, series_id, recurrence_spawned_id, remind_at, status, priority, tags, \
              created_at, updated_at \
              FROM tasks \
              WHERE user_id = $1 \
@@ -639,6 +646,35 @@ pub async fn update_with_clear(
         }
         .into());
     }
+    // Снятие старта сбрасывает флаг явного часа (§3.6); снятие старта без
+    // флага/старта невалидно.
+    let effective_start_has_time = if clear.start_at {
+        false
+    } else {
+        patch.start_has_time.unwrap_or(current.start_has_time)
+    };
+    if let Some(message) = check_start_has_time(effective_start_has_time, effective_start_at) {
+        return Err(DomainError::Invalid {
+            fields: std::collections::BTreeMap::from([("start_at".to_owned(), message)]),
+        }
+        .into());
+    }
+    // Правило повтора: новое значение проходит парсер (§3.2), снятие — валидно.
+    let effective_recurrence_rule = if clear.recurrence_rule {
+        None
+    } else {
+        patch
+            .recurrence_rule
+            .as_ref()
+            .and_then(|r| r.as_deref())
+            .or(current.recurrence_rule.as_deref())
+    };
+    if let Some(message) = check_recurrence_rule(effective_recurrence_rule) {
+        return Err(DomainError::Invalid {
+            fields: std::collections::BTreeMap::from([("recurrence_rule".to_owned(), message)]),
+        }
+        .into());
+    }
 
     let remind_at = match (patch.remind_at, patch.due_at) {
         (Some(explicit), _) => Some(explicit),
@@ -664,13 +700,16 @@ pub async fn update_with_clear(
          due_at = CASE WHEN $6 THEN NULL ELSE COALESCE($7, due_at) END, \
          due_has_time = CASE WHEN $6 THEN false WHEN $15 IS NOT NULL THEN $15 ELSE due_has_time END, \
          start_at = CASE WHEN $14 THEN NULL ELSE COALESCE($10, start_at) END, \
+         start_has_time = CASE WHEN $14 THEN false WHEN $21 IS NOT NULL THEN $21 ELSE start_has_time END, \
+         recurrence_rule = CASE WHEN $17 THEN NULL ELSE COALESCE($16, recurrence_rule) END, \
+         recurrence_mode = CASE WHEN $17 THEN 'on_due' WHEN $18 IS NOT NULL THEN $18 ELSE recurrence_mode END, \
          remind_at = CASE WHEN $6 THEN NULL ELSE COALESCE($8, remind_at) END, \
          priority = COALESCE($9, priority), \
          tags = COALESCE($11, tags), \
          status = COALESCE($12, status), \
          updated_at = now() \
          WHERE user_id = $1 AND id = $2 AND status = $13 \
-         RETURNING id, user_id, title, description, due_at, due_has_time, start_at, remind_at, status, priority, tags, \
+         RETURNING id, user_id, title, description, due_at, due_has_time, start_at, start_has_time, recurrence_rule, recurrence_mode, series_id, recurrence_spawned_id, remind_at, status, priority, tags, \
          created_at, updated_at",
     )
     .bind(user_id)
@@ -688,6 +727,10 @@ pub async fn update_with_clear(
     .bind(current.status.as_str())
     .bind(clear.start_at)
     .bind(patch.due_has_time)
+    .bind(patch.recurrence_rule.as_ref().map(|r| r.as_deref()).flatten())
+    .bind(clear.recurrence_rule)
+    .bind(patch.recurrence_mode.map(RecurrenceMode::as_str))
+    .bind(patch.start_has_time)
     .fetch_optional(pool)
     .await?;
 
@@ -871,6 +914,7 @@ async fn replace_priority_values(
 /// Отобразить строку выборки в [`Task`].
 fn task_from_row(row: &PgRow) -> Result<Task, TaskRepoError> {
     let status: String = row.try_get("status")?;
+    let recurrence_mode: String = row.try_get("recurrence_mode")?;
     Ok(Task {
         id: row.try_get("id")?,
         user_id: row.try_get("user_id")?,
@@ -879,6 +923,11 @@ fn task_from_row(row: &PgRow) -> Result<Task, TaskRepoError> {
         due_at: row.try_get("due_at")?,
         due_has_time: row.try_get("due_has_time")?,
         start_at: row.try_get("start_at")?,
+        start_has_time: row.try_get("start_has_time")?,
+        recurrence_rule: row.try_get("recurrence_rule")?,
+        recurrence_mode: recurrence_mode.parse()?,
+        series_id: row.try_get("series_id")?,
+        recurrence_spawned_id: row.try_get("recurrence_spawned_id")?,
         remind_at: row.try_get("remind_at")?,
         status: status.parse()?,
         priority: row.try_get("priority")?,
