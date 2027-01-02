@@ -19,9 +19,9 @@ use sqlx::{PgPool, Row as _};
 use uuid::Uuid;
 
 use crate::tasks::domain::{
-    DomainError, NewTask, RecurrenceMode, Task, TaskClear, TaskPatch, TaskPriorityValue, TaskStatus,
-    axis_values_from_priority, check_recurrence_rule, check_start_at, check_start_has_time,
-    default_remind_at, priority_from_axis_values,
+    DomainError, NewTask, RecurrenceMode, RecurrenceRule, Task, TaskClear, TaskPatch,
+    TaskPriorityValue, TaskStatus, axis_values_from_priority, check_recurrence_rule, check_start_at,
+    check_start_has_time, default_remind_at, next_occurrence, priority_from_axis_values,
 };
 
 /// Максимальный размер страницы списка (ТЗ §6: `limit ≤ 100`).
@@ -582,6 +582,11 @@ pub async fn update(
     patch: &TaskPatch,
     remind_offset_min: i32,
 ) -> Result<Option<Task>, TaskRepoError> {
+    let tz_offset_minutes = crate::users::repo::get_tz_offset_minutes(pool, user_id)
+        .await
+        .ok()
+        .flatten()
+        .unwrap_or(0);
     update_with_clear(
         pool,
         user_id,
@@ -589,6 +594,7 @@ pub async fn update(
         patch,
         &TaskClear::default(),
         remind_offset_min,
+        tz_offset_minutes,
     )
     .await
 }
@@ -613,6 +619,7 @@ pub async fn update_with_clear(
     patch: &TaskPatch,
     clear: &TaskClear,
     remind_offset_min: i32,
+    tz_offset_minutes: i32,
 ) -> Result<Option<Task>, TaskRepoError> {
     let Some(current) = get(pool, user_id, task_id).await? else {
         return Ok(None);
@@ -693,6 +700,8 @@ pub async fn update_with_clear(
         None => patch.priority,
     };
 
+    let mut tx = pool.begin().await?;
+
     let row = sqlx::query(
         "UPDATE tasks SET \
          title = COALESCE($3, title), \
@@ -731,7 +740,7 @@ pub async fn update_with_clear(
     .bind(clear.recurrence_rule)
     .bind(patch.recurrence_mode.map(RecurrenceMode::as_str))
     .bind(patch.start_has_time)
-    .fetch_optional(pool)
+    .fetch_optional(&mut *tx)
     .await?;
 
     let task = match row {
@@ -753,9 +762,111 @@ pub async fn update_with_clear(
         sync_axes_from_priority(pool, user_id, task_id, p).await?;
     }
 
+    // Порождение следующего экземпляра серии при переходе в Done (§3.2).
+    let mut spawned: Option<Uuid> = None;
+    if patch.status == Some(TaskStatus::Done)
+        && current.status != TaskStatus::Done
+        && task.recurrence_rule.is_some()
+        && task.recurrence_spawned_id.is_none()
+    {
+        spawned = spawn_recurrence(&mut *tx, &task, tz_offset_minutes).await?;
+        if let Some(spawned_id) = spawned {
+            sqlx::query("UPDATE tasks SET recurrence_spawned_id = $1 WHERE id = $2")
+                .bind(spawned_id)
+                .bind(task_id)
+                .execute(&mut *tx)
+                .await?;
+        }
+    }
+
+    tx.commit().await?;
+
     let mut tasks = vec![task];
     attach_priorities(pool, &mut tasks).await?;
     Ok(tasks.pop())
+}
+
+/// Порождение следующего экземпляра серии при закрытии задачи (§3.2 v0.8.0).
+///
+/// Создаёт следующий экземпляр с тем же заголовком/описанием/приоритетом/
+/// тегами и правилом повтора; срок сдвигается по [`next_occurrence`], старт —
+/// на ту же разницу `(due_at − start_at)`. Подзадачи копируются со сбросом
+/// `is_done`. Возвращает id порождённой задачи.
+async fn spawn_recurrence(
+    conn: &mut sqlx::PgConnection,
+    task: &Task,
+    tz_offset_minutes: i32,
+) -> Result<Option<Uuid>, TaskRepoError> {
+    let Some(rule_text) = task.recurrence_rule.as_deref() else {
+        return Ok(None);
+    };
+    let Ok(rule) = RecurrenceRule::parse(rule_text) else {
+        return Ok(None);
+    };
+
+    let now = Utc::now();
+    // База сдвига: для `on_due` — исходный срок, для `on_complete` — текущий момент.
+    let base = match task.recurrence_mode {
+        RecurrenceMode::OnComplete => Some(now),
+        RecurrenceMode::OnDue => task.due_at,
+    };
+    let next_due = next_occurrence(&rule, base, now, tz_offset_minutes, task.due_has_time);
+
+    // Старт: сдвиг на ту же разницу (due_at − start_at), если был старт.
+    let next_start = match (task.start_at, task.due_at) {
+        (Some(start), Some(due)) => Some(next_due - (due - start)),
+        _ => None,
+    };
+    let next_start_has_time = next_start.is_some() && task.start_has_time;
+
+    // Статус порождённого: если был срок — `todo` (её надо выполнить), иначе
+    // `backlog`.
+    let next_status = if task.due_at.is_some() {
+        TaskStatus::Todo
+    } else {
+        TaskStatus::Backlog
+    };
+
+    // Серия: у первого экземпляра series_id NULL — присваиваем id исходной
+    // задачи обоим.
+    let series_id = task.series_id.unwrap_or(task.id);
+
+    let row = sqlx::query(
+        "INSERT INTO tasks (user_id, title, description, due_at, due_has_time, start_at, start_has_time, recurrence_rule, recurrence_mode, remind_at, status, priority, tags, series_id) \
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14) \
+         RETURNING id",
+    )
+    .bind(task.user_id)
+    .bind(&task.title)
+    .bind(task.description.as_deref())
+    .bind(to_db(next_due))
+    .bind(task.due_has_time)
+    .bind(next_start.map(to_db))
+    .bind(next_start_has_time)
+    .bind(rule_text)
+    .bind(task.recurrence_mode.as_str())
+    .bind(None::<DateTime<Utc>>) // напоминание пересчитает вызывающий слой
+    .bind(next_status.as_str())
+    .bind(task.priority)
+    .bind(task.tags.clone())
+    .bind(series_id)
+    .fetch_one(&mut *conn)
+    .await?;
+
+    let spawned_id: Uuid = row.try_get("id")?;
+
+    // Скопировать подзадачи со сбросом is_done (§3.2).
+    sqlx::query(
+        "INSERT INTO task_subtasks (task_id, user_id, title, is_done, position) \
+         SELECT $1, $2, title, false, position FROM task_subtasks WHERE task_id = $3",
+    )
+    .bind(spawned_id)
+    .bind(task.user_id)
+    .bind(task.id)
+    .execute(&mut *conn)
+    .await?;
+
+    Ok(Some(spawned_id))
 }
 
 /// Сменить статус задачи по машине [`TaskStatus::can_move_to`].

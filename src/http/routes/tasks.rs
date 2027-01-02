@@ -276,6 +276,11 @@ async fn update_task(
         return Ok(Json(current).into_response());
     }
 
+    let tz_offset_minutes = crate::users::repo::get_tz_offset_minutes(state.pool(), profile.id)
+        .await
+        .ok()
+        .flatten()
+        .unwrap_or(0);
     let task = repo::update_with_clear(
         state.pool(),
         profile.id,
@@ -283,6 +288,7 @@ async fn update_task(
         &patch,
         &clear,
         profile.reminder_offset_min,
+        tz_offset_minutes,
     )
     .await
     .map_err(task_error)?
