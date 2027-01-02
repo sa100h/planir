@@ -3076,3 +3076,155 @@ async fn patch_priority_only_syncs_axes_with_legacy_mapping() -> Result<(), Box<
     assert_eq!(by_id.get(&b_uuid), Some(&false), "ось B: {by_id:?}");
     Ok(())
 }
+
+// ============================================================================
+// 0.8.0-2 · HTTP-испытания повторения и явного часа старта (ре-ревью t_a22e4f07)
+// ============================================================================
+
+/// Невалидный `recurrenceMode` в create — 422 с полем и без записи.
+#[tokio::test]
+async fn create_with_invalid_recurrence_mode_returns_422() -> Result<(), Box<dyn Error>> {
+    let Some(app) = live_app().await? else {
+        return Ok(());
+    };
+    let uid = unique_uid();
+    let user_id = app.consented_user(uid).await?;
+
+    let response = app
+        .call(
+            Method::POST,
+            "/api/v1/tasks",
+            uid,
+            Some(json!({ "title": "Плохой режим повтора", "recurrenceMode": "sometimes" })),
+        )
+        .await?;
+    assert_eq!(
+        response.status(),
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "невалидный recurrenceMode обязано давать 422: {}",
+        response.text().await?
+    );
+    let body: Value = response.json().await?;
+    let (code, fields) = error_of(&body);
+    assert_eq!(code, "validation_failed");
+    assert!(
+        fields["recurrenceMode"].is_string(),
+        "422 обязан называть поле recurrenceMode: {body}"
+    );
+    assert_eq!(
+        app.task_count(user_id).await?,
+        0,
+        "отклонённый create не создаёт задачу"
+    );
+    Ok(())
+}
+
+/// Невалидный `recurrenceMode` в PUT — 422 с полем и без записи.
+#[tokio::test]
+async fn update_with_invalid_recurrence_mode_returns_422() -> Result<(), Box<dyn Error>> {
+    let Some(app) = live_app().await? else {
+        return Ok(());
+    };
+    let uid = unique_uid();
+    app.consented_user(uid).await?;
+
+    let task = app.create(uid, "Сменю режим", json!({})).await?;
+    let path = format!("/api/v1/tasks/{}", id_of(&task));
+
+    let response = app
+        .call(
+            Method::PUT,
+            &path,
+            uid,
+            Some(json!({ "recurrenceMode": "sometimes" })),
+        )
+        .await?;
+    assert_eq!(
+        response.status(),
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "невалидный recurrenceMode в PUT обязано давать 422: {}",
+        response.text().await?
+    );
+    let body: Value = response.json().await?;
+    let (code, fields) = error_of(&body);
+    assert_eq!(code, "validation_failed");
+    assert!(
+        fields["recurrenceMode"].is_string(),
+        "422 обязан называть поле recurrenceMode: {body}"
+    );
+
+    // Отклонённое значение не записано: режим остался дефолтным.
+    let response = app.call(Method::GET, &path, uid, None).await?;
+    let current: Value = response.json().await?;
+    assert_eq!(
+        current["recurrenceMode"], "on_due",
+        "отклонённый режим не записан: {current}"
+    );
+    Ok(())
+}
+
+/// `startHasTime: true` без `startAt` — 422 в create и в PUT.
+#[tokio::test]
+async fn start_has_time_without_start_at_returns_422() -> Result<(), Box<dyn Error>> {
+    let Some(app) = live_app().await? else {
+        return Ok(());
+    };
+    let uid = unique_uid();
+    app.consented_user(uid).await?;
+
+    // create: старт не задан, но флаг явного часа включён.
+    let response = app
+        .call(
+            Method::POST,
+            "/api/v1/tasks",
+            uid,
+            Some(json!({ "title": "Час без старта", "startHasTime": true })),
+        )
+        .await?;
+    assert_eq!(
+        response.status(),
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "startHasTime без startAt обязано давать 422 в create: {}",
+        response.text().await?
+    );
+    let body: Value = response.json().await?;
+    let (code, fields) = error_of(&body);
+    assert_eq!(code, "validation_failed");
+    assert!(
+        fields["startAt"].is_string(),
+        "422 обязан называть поле startAt: {body}"
+    );
+
+    // PUT: тот же отказ на существующей задаче.
+    let task = app.create(uid, "Задача без старта", json!({})).await?;
+    let path = format!("/api/v1/tasks/{}", id_of(&task));
+    let response = app
+        .call(
+            Method::PUT,
+            &path,
+            uid,
+            Some(json!({ "startHasTime": true })),
+        )
+        .await?;
+    assert_eq!(
+        response.status(),
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "startHasTime без startAt обязано давать 422 в PUT: {}",
+        response.text().await?
+    );
+    let body: Value = response.json().await?;
+    let (code, fields) = error_of(&body);
+    assert_eq!(code, "validation_failed");
+    assert!(
+        fields["startAt"].is_string(),
+        "422 обязано называть поле startAt: {body}"
+    );
+
+    let response = app.call(Method::GET, &path, uid, None).await?;
+    let current: Value = response.json().await?;
+    assert!(
+        current["startAt"].is_null() && current["startHasTime"] == false,
+        "отклонённые значения не записаны: {current}"
+    );
+    Ok(())
+}

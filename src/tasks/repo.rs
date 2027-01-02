@@ -25,6 +25,7 @@ use crate::tasks::domain::{
     check_start_at, check_start_has_time, default_remind_at, next_occurrence,
     priority_from_axis_values,
 };
+use crate::users;
 
 /// Максимальный размер страницы списка (ТЗ §6: `limit ≤ 100`).
 pub const MAX_LIST_LIMIT: i64 = 100;
@@ -745,7 +746,7 @@ pub async fn update_with_clear(
     .fetch_optional(&mut *tx)
     .await?;
 
-    let task = match row {
+    let mut task = match row {
         Some(row) => task_from_row(&row)?,
         // Статус изменился между чтением и записью — переход считаем неавторизованным.
         None => {
@@ -778,6 +779,9 @@ pub async fn update_with_clear(
                 .bind(task_id)
                 .execute(&mut *tx)
                 .await?;
+            // Возвращаемую структуру актуализируем: UPDATE выполнен в транзакции,
+            // но taskFromRow прочитан до него — переносим spawned_id вручную.
+            task.recurrence_spawned_id = Some(sid);
         }
     }
 
@@ -788,12 +792,18 @@ pub async fn update_with_clear(
         // Пересчитать напоминание для порождённой задачи.
         let spawned_task = get(pool, user_id, sid).await?;
         if let Some(spawned) = spawned_task {
+            // notify_enabled из профиля пользователя (как для основной задачи).
+            let notify_enabled = users::repo::get_notify_enabled(pool, user_id)
+                .await
+                .ok()
+                .flatten()
+                .unwrap_or(true);
             reminders::reschedule_logged(
                 pool,
                 user_id,
                 &spawned,
                 remind_offset_min,
-                true, // notify_enabled из профиля, но для порождённой берём true
+                notify_enabled,
             )
             .await;
         }
