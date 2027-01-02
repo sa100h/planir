@@ -775,6 +775,8 @@ pub async fn update_with_clear(
             .bind(task_id)
             .execute(&mut *tx)
             .await?;
+        // Порождённому экземпляру — синхронизацию календаря (как при создании).
+        let _ = crate::calendar::sync::enqueue_sync(pool, user_id, Some(spawned_id)).await;
     }
 
     tx.commit().await?;
