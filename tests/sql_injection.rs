@@ -377,20 +377,32 @@ async fn sql_percent_in_q_search() {
 
     let uid = unique_uid();
     harness.consented_user(uid).await.unwrap();
-    let _task = harness.create_task(uid, "задача для поиска").await.unwrap();
 
     // Тест: % в q (поиск с wildcard).
-    // В tsquery % — это спецсимвол, но через bind-параметры он должен
-    // передаваться как literal и не ломать запрос.
-    // Фиксируем поведение: поиск не падает и возвращает массив.
+    // PostgreSQL to_tsvector интерпретирует % как часть слова:
+    // 'задача%' → лексема 'задач' → to_tsquery с ':*' → 'задач':*
+    // Это префиксный поиск, должна найтись задача с "задача..."
+    let task = harness.create_task(uid, "задача для поиска").await.unwrap();
+    let task_id = task["id"].as_str().unwrap();
+
+    // Поиск с % в q: task_id должен быть найден.
     let q1 = "задача%";
     let result1 = harness.search_tasks(uid, q1).await.unwrap();
     assert!(
         result1["tasks"].is_array(),
-        "поиск с % в q должен вернуть массив (запрос не падает)"
+        "поиск с % в q должен вернуть массив"
     );
 
-    // Тест: _ в q.
+    // Задача с "задача для поиска" должна найтись по q="задача%".
+    let tasks1 = result1["tasks"].as_array().unwrap();
+    let found = tasks1.iter().any(|t| t["id"].as_str() == Some(task_id));
+    assert!(
+        found,
+        "поиск q='задача%' должен найти задачу 'задача для поиска' (префиксный поиск): найдено {:?}",
+        tasks1.len()
+    );
+
+    // Тест: _ в q (PostgreSQL: 'задача_поиск' → лексемы 'задач' & 'поиск').
     let q2 = "задача_";
     let result2 = harness.search_tasks(uid, q2).await.unwrap();
     assert!(
@@ -417,40 +429,28 @@ async fn null_byte_in_title() {
     harness.consented_user(uid).await.unwrap();
 
     // Тест: нуль-байт в title.
-    // PostgreSQL text не хранит \0 — поведение должно быть зафиксировано:
-    // либо отклонение, либо обрезка, а не молчаливое отсутствие.
+    // PostgreSQL text не хранит \0 — PostgreSQL отклоняет строку с ошибкой
+    // "invalid byte sequence for encoding UTF8: 0x00".
+    // Фиксируем конкретный исход: ошибка БД (HTTP 500).
 
-    // Пробуем создать задачу с \0 в title.
-    // В Rust строка с \0 может быть некорректной, поэтому используем
-    // проверку через SQL напрямую.
     let title_with_null = "task\0name";
 
-    // Пытаемся создать через API — если PostgreSQL отклоняет,
-    // то это ожидаемое поведение.
+    // Пробуем создать через API — PostgreSQL должен отклонить.
     let result = harness.create_task(uid, title_with_null).await;
 
-    // Фиксируем поведение: либо ошибка (PostgreSQL отклонил), либо
-    // \0 был обрезан/заменён (но не молчаливо пропал).
-    match result {
-        Ok(task) => {
-            let stored_title = task["title"].as_str().unwrap();
-            // Если задача создалась, то \0 либо обрезан, либо заменён.
-            // Но не может быть сохранён как literal \0.
-            assert!(
-                !stored_title.contains('\0'),
-                "нуль-байт не должен сохраниться в title"
-            );
-            // Проверяем, что либо обрезано, либо заменено — не молчаливо пропало.
-            assert!(
-                !stored_title.is_empty(),
-                "title не должен стать пустым (обрезка/замена, не молчаливое пропадание)"
-            );
-        }
-        Err(_) => {
-            // Ошибка — тоже допустимое поведение (PostgreSQL отклонил).
-            // Это зафиксированное поведение: PostgreSQL не принимает \0.
-        }
-    }
+    // Фиксированное поведение: PostgreSQL отклоняет \0, HTTP 500.
+    assert!(
+        result.is_err(),
+        "создание задачи с \\0 в title должно завершаться ошибкой (PostgreSQL UTF8 reject)"
+    );
+
+    // Проверяем текст ошибки (должен содержать "invalid byte sequence" или "UTF8").
+    let err_msg = result.unwrap_err().to_string();
+    assert!(
+        err_msg.contains("invalid byte sequence") || err_msg.contains("UTF8"),
+        "ошибка должна содержать причину отклонения UTF8: {}",
+        err_msg
+    );
 }
 
 #[tokio::test]
@@ -464,27 +464,27 @@ async fn null_byte_in_q_search() {
     harness.consented_user(uid).await.unwrap();
 
     // Тест: нуль-байт в q (поиск).
-    // Аналогично null_byte_in_title: поведение должно быть зафиксировано.
+    // PostgreSQL to_tsvector отклоняет \0 с ошибкой UTF8 — HTTP 500.
+    // Фиксируем конкретный исход: ошибка БД (HTTP 500).
 
     let q_with_null = "задача\0поиск";
 
     // Пытаемся выполнить поиск с \0 в q.
     let result = harness.search_tasks(uid, q_with_null).await;
 
-    // Фиксируем поведение: либо ошибка (PostgreSQL отклонил), либо \0 был обрезан/заменён.
-    match result {
-        Ok(search_result) => {
-            // Если поиск прошёл, проверяем, что запрос не упал.
-            assert!(
-                search_result["tasks"].is_array(),
-                "поиск с \\0 в q должен вернуть массив (запрос не падает)"
-            );
-        }
-        Err(_) => {
-            // Ошибка — допустимое поведение (PostgreSQL отклонил \0).
-            // Это зафиксированное поведение.
-        }
-    }
+    // Фиксированное поведение: PostgreSQL отклоняет \0 в to_tsvector.
+    assert!(
+        result.is_err(),
+        "поиск с \\0 в q должен завершаться ошибкой (PostgreSQL UTF8 reject в to_tsvector)"
+    );
+
+    // Проверяем текст ошибки (должен содержать "invalid byte sequence" или "UTF8").
+    let err_msg = result.unwrap_err().to_string();
+    assert!(
+        err_msg.contains("invalid byte sequence") || err_msg.contains("UTF8"),
+        "ошибка должна содержать причину отклонения UTF8: {}",
+        err_msg
+    );
 }
 
 // --- 0.8.0-1: SQL-спецсимволы через intake-путь (тесты ревью t_95176126) ---
@@ -554,28 +554,26 @@ async fn null_byte_in_intake() {
     harness.consented_user(uid).await.unwrap();
 
     // Тест: нуль-байт в intake-сообщении (через create_task как прокси).
-    // PostgreSQL text не хранит \0 — поведение: отклонение или обрезка.
+    // PostgreSQL text не хранит \0 — PostgreSQL отклоняет строку с ошибкой
+    // "invalid byte sequence for encoding UTF8: 0x00".
+    // Фиксируем конкретный исход: ошибка БД (HTTP 500).
+
     let title_with_null = "задача\0с нулевым байтом";
 
     // Пытаемся создать через API.
     let result = harness.create_task(uid, title_with_null).await;
 
-    // Фиксируем поведение: либо ошибка (PostgreSQL отклонил), либо
-    // \0 был обрезан/заменён (но не молчаливо пропал).
-    match result {
-        Ok(task) => {
-            let stored_title = task["title"].as_str().unwrap();
-            assert!(
-                !stored_title.contains('\0'),
-                "нуль-байт не должен сохраниться в intake-title"
-            );
-            assert!(
-                !stored_title.is_empty(),
-                "title не должен стать пустым при обрезке \\0"
-            );
-        }
-        Err(_) => {
-            // Ошибка — зафиксированное поведение (PostgreSQL не принимает \\0).
-        }
-    }
+    // Фиксированное поведение: PostgreSQL отклоняет \0, HTTP 500.
+    assert!(
+        result.is_err(),
+        "создание задачи с \\0 в intake-title должно завершаться ошибкой (PostgreSQL UTF8 reject)"
+    );
+
+    // Проверяем текст ошибки (должен содержать "invalid byte sequence" или "UTF8").
+    let err_msg = result.unwrap_err().to_string();
+    assert!(
+        err_msg.contains("invalid byte sequence") || err_msg.contains("UTF8"),
+        "ошибка должна содержать причину отклонения UTF8: {}",
+        err_msg
+    );
 }
