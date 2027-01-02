@@ -431,24 +431,30 @@ async fn null_byte_in_title() {
     // Тест: нуль-байт в title.
     // PostgreSQL text не хранит \0 — PostgreSQL отклоняет строку с ошибкой
     // "invalid byte sequence for encoding UTF8: 0x00".
-    // Фиксируем конкретный исход: ошибка БД (HTTP 500).
+    // Фиксируем конкретный исход: ошибка БД → HTTP 500, код "database_error".
 
     let title_with_null = "task\0name";
 
     // Пробуем создать через API — PostgreSQL должен отклонить.
     let result = harness.create_task(uid, title_with_null).await;
 
-    // Фиксированное поведение: PostgreSQL отклоняет \0, HTTP 500.
+    // Фиксированное поведение: PostgreSQL отклоняет \0 → HTTP 500.
     assert!(
         result.is_err(),
         "создание задачи с \\0 в title должно завершаться ошибкой (PostgreSQL UTF8 reject)"
     );
 
-    // Проверяем текст ошибки (должен содержать "invalid byte sequence" или "UTF8").
+    // Ошибка в тестовом хелпере — это "create_task failed: 500 {json}"
+    // где json содержит {"error":{"code":"database_error","message":"внутренняя ошибка сервиса"}}.
     let err_msg = result.unwrap_err().to_string();
     assert!(
-        err_msg.contains("invalid byte sequence") || err_msg.contains("UTF8"),
-        "ошибка должна содержать причину отклонения UTF8: {}",
+        err_msg.contains("database_error"),
+        "ошибка должна содержать код database_error: {}",
+        err_msg
+    );
+    assert!(
+        err_msg.contains("500"),
+        "ошибка должна содержать HTTP 500: {}",
         err_msg
     );
 }
@@ -464,25 +470,31 @@ async fn null_byte_in_q_search() {
     harness.consented_user(uid).await.unwrap();
 
     // Тест: нуль-байт в q (поиск).
-    // PostgreSQL to_tsvector отклоняет \0 с ошибкой UTF8 — HTTP 500.
-    // Фиксируем конкретный исход: ошибка БД (HTTP 500).
+    // PostgreSQL to_tsvector отклоняет \0 с ошибкой UTF8 → HTTP 500, код "database_error".
+    // Фиксируем конкретный исход: ошибка БД.
 
     let q_with_null = "задача\0поиск";
 
     // Пытаемся выполнить поиск с \0 в q.
     let result = harness.search_tasks(uid, q_with_null).await;
 
-    // Фиксированное поведение: PostgreSQL отклоняет \0 в to_tsvector.
+    // Фиксированное поведение: PostgreSQL отклоняет \0 в to_tsvector → HTTP 500.
     assert!(
         result.is_err(),
         "поиск с \\0 в q должен завершаться ошибкой (PostgreSQL UTF8 reject в to_tsvector)"
     );
 
-    // Проверяем текст ошибки (должен содержать "invalid byte sequence" или "UTF8").
+    // Ошибка в тестовом хелпере — это "search_tasks failed: 500 {json}"
+    // где json содержит {"error":{"code":"database_error","message":"внутренняя ошибка сервиса"}}.
     let err_msg = result.unwrap_err().to_string();
     assert!(
-        err_msg.contains("invalid byte sequence") || err_msg.contains("UTF8"),
-        "ошибка должна содержать причину отклонения UTF8: {}",
+        err_msg.contains("database_error"),
+        "ошибка должна содержать код database_error: {}",
+        err_msg
+    );
+    assert!(
+        err_msg.contains("500"),
+        "ошибка должна содержать HTTP 500: {}",
         err_msg
     );
 }
@@ -556,24 +568,30 @@ async fn null_byte_in_intake() {
     // Тест: нуль-байт в intake-сообщении (через create_task как прокси).
     // PostgreSQL text не хранит \0 — PostgreSQL отклоняет строку с ошибкой
     // "invalid byte sequence for encoding UTF8: 0x00".
-    // Фиксируем конкретный исход: ошибка БД (HTTP 500).
+    // Фиксируем конкретный исход: ошибка БД → HTTP 500, код "database_error".
 
     let title_with_null = "задача\0с нулевым байтом";
 
     // Пытаемся создать через API.
     let result = harness.create_task(uid, title_with_null).await;
 
-    // Фиксированное поведение: PostgreSQL отклоняет \0, HTTP 500.
+    // Фиксированное поведение: PostgreSQL отклоняет \0 → HTTP 500.
     assert!(
         result.is_err(),
         "создание задачи с \\0 в intake-title должно завершаться ошибкой (PostgreSQL UTF8 reject)"
     );
 
-    // Проверяем текст ошибки (должен содержать "invalid byte sequence" или "UTF8").
+    // Ошибка в тестовом хелпере — это "create_task failed: 500 {json}"
+    // где json содержит {"error":{"code":"database_error","message":"внутренняя ошибка сервиса"}}.
     let err_msg = result.unwrap_err().to_string();
     assert!(
-        err_msg.contains("invalid byte sequence") || err_msg.contains("UTF8"),
-        "ошибка должна содержать причину отклонения UTF8: {}",
+        err_msg.contains("database_error"),
+        "ошибка должна содержать код database_error: {}",
+        err_msg
+    );
+    assert!(
+        err_msg.contains("500"),
+        "ошибка должна содержать HTTP 500: {}",
         err_msg
     );
 }
