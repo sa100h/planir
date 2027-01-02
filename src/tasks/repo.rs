@@ -710,7 +710,7 @@ pub async fn update_with_clear(
          due_at = CASE WHEN $6 THEN NULL ELSE COALESCE($7, due_at) END, \
          due_has_time = CASE WHEN $6 THEN false WHEN $15 IS NOT NULL THEN $15 ELSE due_has_time END, \
          start_at = CASE WHEN $14 THEN NULL ELSE COALESCE($10, start_at) END, \
-         start_has_time = CASE WHEN $14 THEN false WHEN $21 IS NOT NULL THEN $21 ELSE start_has_time END, \
+         start_has_time = CASE WHEN $14 THEN false WHEN $19 IS NOT NULL THEN $19 ELSE start_has_time END, \
          recurrence_rule = CASE WHEN $17 THEN NULL ELSE COALESCE($16, recurrence_rule) END, \
          recurrence_mode = CASE WHEN $17 THEN 'on_due' WHEN $18 IS NOT NULL THEN $18 ELSE recurrence_mode END, \
          remind_at = CASE WHEN $6 THEN NULL ELSE COALESCE($8, remind_at) END, \
