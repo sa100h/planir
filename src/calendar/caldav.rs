@@ -60,10 +60,68 @@ const REPORT_EVENTS: &str = r#"<?xml version="1.0" encoding="utf-8" ?>
   </C:filter>
 </C:calendar-query>"#;
 
+/// Максимальная длительность окна expand-запроса (дней): защита сервера.
+pub const MAX_EXPAND_WINDOW_DAYS: i64 = 90;
+
+/// Максимальное число слотов, которые expand может вернуть за один запрос.
+pub const MAX_BUSY_SLOTS: usize = 2000;
+
+/// REPORT с `<C:expand>` для чтения занятости (v0.8.0-3, RFC 4791 §7.8.3).
+///
+/// `<C:expand>` разворачивает повторяющиеся события (RRULE) в отдельные вхождения
+/// за заданное окно. Окно задаётся параметрами `start` и `end` в формате UTC
+/// `YYYYMMDDTHHMMSSZ`.
+///
+/// # Ограничения (t_45356f10 · блокер 4)
+///
+/// * Окно не должно превышать [`MAX_EXPAND_WINDOW_DAYS`] (90 дней): более
+///   длинные окна дороги серверу и отвергаются некоторыми провайдерами.
+/// * Результат обрезается до [`MAX_BUSY_SLOTS`] слотов, чтобы чужой календарь
+///   с плотной сеткой событий не съел память процесса.
+fn expand_report_body(start: DateTime<Utc>, end: DateTime<Utc>) -> String {
+    let start_str = start.format("%Y%m%dT%H%M%SZ");
+    let end_str = end.format("%Y%m%dT%H%M%SZ");
+    format!(
+        r#"<?xml version="1.0" encoding="utf-8" ?>
+<C:calendar-query xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:caldav">
+  <D:prop><D:getetag/><C:calendar-data/></D:prop>
+  <C:filter>
+    <C:comp-filter name="VCALENDAR">
+      <C:comp-filter name="VEVENT">
+        <C:time-range start="{start_str}" end="{end_str}"/>
+        <C:expand start="{start_str}" end="{end_str}"/>
+      </C:comp-filter>
+    </C:comp-filter>
+  </C:filter>
+</C:calendar-query>"#,
+        start_str = start_str,
+        end_str = end_str
+    )
+}
+
 const MKCALENDAR_BODY: &str = r#"<?xml version="1.0" encoding="utf-8" ?>
 <C:mkcalendar xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:caldav">
   <D:set><D:prop><D:displayname>Планир</D:displayname></D:prop></D:set>
 </C:mkcalendar>"#;
+
+/// Слот занятости (v0.8.0-3): одно вхождение события после expand.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BusySlot {
+    /// `UID` события.
+    pub uid: String,
+    /// `RECURRENCE-ID` (для повторяющихся событий; `None` — одиночное).
+    pub recurrence_id: Option<String>,
+    /// Начало вхождения в UTC.
+    pub starts_at: DateTime<Utc>,
+    /// Окончание вхождения в UTC.
+    pub ends_at: DateTime<Utc>,
+    /// `SUMMARY` события (обрезанный, без управляющих символов).
+    pub summary: Option<String>,
+    /// All-day событие (нет времени, только дата).
+    pub is_all_day: bool,
+    /// ID задачи, если событие создано планировщиком (t_8a0b02a2 · блокер 2).
+    pub task_id: Option<uuid::Uuid>,
+}
 
 /// CalDAV-провайдер: iCloud, Radicale, Fastmail и любой сервер с CalDAV.
 #[derive(Debug, Clone)]
@@ -148,6 +206,22 @@ impl CalendarProvider for CalDavProvider {
         let params = params.clone();
         let uid = uid.to_string();
         Box::pin(blocking(move || pull_blocking(timeout, &params, &uid)))
+    }
+
+    /// Занятость с `<C:expand>` (v0.8.0-3): окно ≤ 90 дней, слоты ≤ 2000.
+    ///
+    /// При `400/403/501` — fallback на обычный REPORT (одиночные события).
+    fn list_busy<'a>(
+        &'a self,
+        params: &'a ConnectionParams,
+        start: DateTime<Utc>,
+        end: DateTime<Utc>,
+    ) -> ProviderFuture<'a, Vec<super::caldav::BusySlot>> {
+        let timeout = self.timeout;
+        let params = params.clone();
+        Box::pin(blocking(move || {
+            list_busy_blocking(timeout, &params, start, end)
+        }))
     }
 }
 
@@ -274,6 +348,87 @@ fn parse_multistatus(body: &[u8]) -> Result<Vec<RemoteEvent>, ProviderError> {
         events.push(RemoteEvent { uid, etag, ics });
     }
     Ok(events)
+}
+
+/// Разбор `multistatus` с expand: извлекаем слоты занятости (v0.8.0-3).
+#[allow(dead_code)]
+fn parse_busy_slots(body: &[u8]) -> Result<Vec<BusySlot>, ProviderError> {
+    let root = xmltree::Element::parse(std::io::Cursor::new(body))
+        .map_err(|e| ProviderError::Protocol(format!("не разобран multistatus: {e}")))?;
+    let mut slots = Vec::new();
+    for child in &root.children {
+        let Some(response) = child.as_element() else {
+            continue;
+        };
+        let Some(ics) = response
+            .get_child("propstat")
+            .and_then(|stat| stat.get_child("prop"))
+            .and_then(|prop| prop.get_child("calendar-data"))
+            .and_then(|data| data.get_text())
+            .map(|data| data.into_owned())
+        else {
+            continue;
+        };
+        // Из ICS извлекаем слоты (expand может вернуть несколько вхождений).
+        if let Some(slot) = extract_busy_slot(&ics) {
+            slots.push(slot);
+        }
+    }
+    Ok(slots)
+}
+
+/// Sanitize a `SUMMARY` string: strip control characters and Bidi overrides,
+/// then truncate to 256 chars (t_45356f10 · блокер 4).
+pub fn sanitize_summary(raw: &str) -> Option<String> {
+    let cleaned: String = raw
+        .chars()
+        .filter(|c| {
+            !c.is_control()
+                && !matches!(
+                    *c as u32,
+                    // U+202A–U+202E (LRE..RLO), U+2066–U+2069 (LRI..PDI)
+                    0x202A..=0x202E | 0x2066..=0x2069
+                )
+        })
+        .collect();
+    let truncated: String = cleaned.chars().take(256).collect();
+    if truncated.is_empty() {
+        None
+    } else {
+        Some(truncated)
+    }
+}
+
+/// Извлечь слот занятости из ICS-текста события.
+fn extract_busy_slot(ics: &str) -> Option<BusySlot> {
+    let events = super::ics::parse_events(ics).ok()?;
+    let parsed = events.first()?;
+    let uid = parsed.uid.as_ref()?.clone();
+    let starts_at = parsed.starts_at?;
+    let ends_at = parsed.ends_at.unwrap_or(starts_at);
+
+    // RECURRENCE-ID (v0.8.0-3).
+    let recurrence_id = parsed.recurrence_id.clone();
+
+    // SUMMARY: санитизация — убираем управляющие символы и Bidi-маркеры,
+    // обрезка до 256 символов (t_45356f10 · блокер 4).
+    let summary = sanitize_summary(&parsed.summary);
+
+    // All-day из ParsedEvent (v0.8.0-3).
+    let is_all_day = parsed.is_all_day;
+
+    // task_id из ParsedEvent для фильтрации в sync_busy_slots (t_8a0b02a2 · блокер 2).
+    let task_id = parsed.task_id;
+
+    Some(BusySlot {
+        uid,
+        recurrence_id,
+        starts_at,
+        ends_at,
+        summary,
+        is_all_day,
+        task_id,
+    })
 }
 
 /// Перевод ответа сервера в доменную ошибку. Текст не содержит учётных данных:
@@ -628,6 +783,71 @@ fn list_blocking(
         .into_string()
         .map_err(|e| ProviderError::Transport(e.to_string()))?;
     parse_multistatus(body.as_bytes())
+}
+
+/// Список занятости с `<C:expand>` (v0.8.0-3).
+///
+/// Ограничения (t_45356f10 · блокер 4): окно ≤ [`MAX_EXPAND_WINDOW_DAYS`] (90
+/// дней, сравнение по [`Duration`]), результат ≤ [`MAX_BUSY_SLOTS`] слотов.
+///
+/// При `400/403/501` от сервера — fallback на обычный `REPORT` без expand
+/// (одиночные события работают; ошибка логируется без секретов).
+fn list_busy_blocking(
+    timeout: Duration,
+    params: &ConnectionParams,
+    start: DateTime<Utc>,
+    end: DateTime<Utc>,
+) -> Result<Vec<BusySlot>, ProviderError> {
+    let window = end - start;
+    let max_window = chrono::Duration::days(MAX_EXPAND_WINDOW_DAYS);
+    if window > max_window {
+        return Err(ProviderError::Protocol(format!(
+            "окно expand больше {} дней",
+            MAX_EXPAND_WINDOW_DAYS
+        )));
+    }
+
+    let agent = agent(timeout);
+    let url = resolve_collection(timeout, params)?;
+    let auth = auth_header(params);
+
+    // Пытаемся с expand.
+    let expand_body = expand_report_body(start, end);
+    let request = agent.request("REPORT", url.as_str()).set("Depth", "1");
+    match send(request, auth.as_deref(), &expand_body) {
+        Ok(response) => {
+            let body = response
+                .into_string()
+                .map_err(|e| ProviderError::Transport(e.to_string()))?;
+            let mut slots = parse_busy_slots(body.as_bytes()).map_err(|e| {
+                tracing::warn!(error = %e, "calendar: expand parse failed");
+                e
+            })?;
+            slots.truncate(MAX_BUSY_SLOTS);
+            Ok(slots)
+        }
+        Err(e) => match *e {
+            ureq::Error::Status(400 | 403 | 501, _) => {
+                // Fallback: обычный REPORT без expand.
+                tracing::info!("calendar: expand not supported, falling back to plain REPORT");
+                let request = agent.request("REPORT", url.as_str()).set("Depth", "1");
+                let response = send(request, auth.as_deref(), REPORT_EVENTS)
+                    .map_err(|error| map_http_error(*error, "list_busy_fallback"))?;
+                let body = response
+                    .into_string()
+                    .map_err(|e| ProviderError::Transport(e.to_string()))?;
+                let events = parse_multistatus(body.as_bytes())?;
+                // Извлекаем слоты из одиночных событий; лимит тот же.
+                let mut slots: Vec<BusySlot> = events
+                    .into_iter()
+                    .filter_map(|ev| extract_busy_slot(&ev.ics))
+                    .collect();
+                slots.truncate(MAX_BUSY_SLOTS);
+                Ok(slots)
+            }
+            other => Err(map_http_error(other, "list_busy")),
+        },
+    }
 }
 
 fn pull_blocking(

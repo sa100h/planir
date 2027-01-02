@@ -25,7 +25,7 @@ use crate::calendar::provider::{CalendarProvider, ProviderError};
 use crate::crypto::envelope::Keyring;
 use crate::jobs::worker::{JobError, JobFuture, JobHandler};
 
-use crate::calendar::sync::pull::{SyncError, SyncStats, sync_connection};
+use crate::calendar::sync::pull::{SyncError, SyncStats, sync_connection_by_mode};
 
 /// После скольких неудачных попыток одного прогона уведомляем владельца (P5-T5c).
 pub const ALERT_AFTER_ATTEMPTS: i32 = 3;
@@ -96,9 +96,9 @@ impl CalendarSyncHandler {
     ///
     /// # Ошибки
     ///
-    /// Как у [`sync_connection`].
+    /// Как у [`sync_connection_by_mode`].
     pub async fn sync(&self, connection_id: Uuid) -> Result<SyncStats, SyncError> {
-        sync_connection(
+        sync_connection_by_mode(
             &self.pool,
             self.provider.as_ref(),
             self.keyring.as_ref(),
