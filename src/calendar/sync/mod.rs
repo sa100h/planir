@@ -85,6 +85,8 @@ pub use pull::changed_tasks;
 /// Синхронизировать одно подключение целиком.
 pub use pull::sync_connection;
 
+pub use pull::sync_connection_by_mode;
+
 /// Отказ синхронизации.
 pub use error::SyncError;
 /// После скольких неудачных попыток одного прогона уведомляем владельца (P5-T5c).

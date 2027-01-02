@@ -154,4 +154,23 @@ pub trait CalendarProvider: Send + Sync + 'static {
         params: &'a ConnectionParams,
         uid: &'a str,
     ) -> ProviderFuture<'a, Option<RemoteEvent>>;
+
+    /// Список занятости в окне `[start, end]` через `expand-report`
+    /// (v0.8.0-3). Окно ≤ 90 дней; слоты ≤ 2000 (t_45356f10 · блокер 4).
+    ///
+    /// По умолчанию — `Protocol`: провайдеры без expand (будущие реализации)
+    /// возвращают ошибку, а синхронизация по режиму `read`/`read_write`
+    /// трактует её как «занятости нет» (см. `sync_read_only`).
+    fn list_busy<'a>(
+        &'a self,
+        _params: &'a ConnectionParams,
+        _start: DateTime<Utc>,
+        _end: DateTime<Utc>,
+    ) -> ProviderFuture<'a, Vec<crate::calendar::caldav::BusySlot>> {
+        Box::pin(async {
+            Err(ProviderError::Protocol(
+                "expand-report не поддерживается этим провайдером".to_string(),
+            ))
+        })
+    }
 }

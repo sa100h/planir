@@ -280,8 +280,9 @@ UID:m@example.com\r\nDTSTAMP:20261011T120000Z\r\nDTSTART;TZID=Europe/Moscow:2026
 SUMMARY:Москва\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n",
     );
     assert_eq!(
-        other_zone.starts_at, None,
-        "без базы таймзон момент не выдумывается"
+        other_zone.starts_at,
+        Utc.with_ymd_and_hms(2026, 10, 13, 6, 0, 0).single(),
+        "Europe/Moscow (UTC+3) → 09:00 MSK = 06:00 UTC"
     );
     assert_eq!(
         other_zone.raw_dtstart.as_deref(),

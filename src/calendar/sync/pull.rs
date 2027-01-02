@@ -169,6 +169,234 @@ pub async fn sync_connection(
     outcome
 }
 
+/// Синхронизировать подключение по его режиму доступа (v0.8.0-3 · t_45356f10).
+///
+/// Развилка целиком здесь: [`ACCESS_READ`] — только чтение занятости через
+/// `expand-report` (PUT/DELETE/MKCALENDAR не вызывается никогда),
+/// [`ACCESS_READ_WRITE`] — expand-чтение занятости плюс обычная задача-
+/// синхронизация с фильтром [`TASK_MARKER`], [`ACCESS_WRITE`] — прежнее
+/// поведение ([`sync_connection`]).
+///
+/// Ошибки — как у [`sync_connection`], плюс [`SyncError::UnsupportedProvider`]
+/// для неизвестного режима: режим пишетCHECK-констрейнт, но строка из чужой
+/// БД — внешние данные, и молча толкованный режим синхронизировал бы не то.
+pub async fn sync_connection_by_mode(
+    pool: &PgPool,
+    provider: &dyn CalendarProvider,
+    keyring: Option<&Keyring>,
+    connection_id: Uuid,
+) -> Result<SyncStats, SyncError> {
+    let mode: String =
+        sqlx::query_scalar("SELECT access_mode FROM calendar_connections WHERE id = $1")
+            .bind(connection_id)
+            .fetch_optional(pool)
+            .await?
+            .ok_or(SyncError::NotActive(connection_id))?;
+    match mode.as_str() {
+        crate::calendar::store::ACCESS_READ => {
+            sync_read_only(pool, provider, keyring, connection_id).await
+        }
+        crate::calendar::store::ACCESS_READ_WRITE => {
+            sync_read_write(pool, provider, keyring, connection_id).await
+        }
+        crate::calendar::store::ACCESS_WRITE => {
+            sync_connection(pool, provider, keyring, connection_id).await
+        }
+        other => Err(SyncError::UnsupportedProvider(other.to_owned())),
+    }
+}
+
+/// Режим `read`: только expand-чтение занятости в окно `now−7д..now+60д`.
+///
+/// Сервер не получает ни одного mutating-вызова: только `connect` и
+/// `sync_busy` (REPORT с `calendar-multiset`). Задачи в календарь не пишутся.
+async fn sync_read_only(
+    pool: &PgPool,
+    provider: &dyn CalendarProvider,
+    keyring: Option<&Keyring>,
+    connection_id: Uuid,
+) -> Result<SyncStats, SyncError> {
+    let params = expand_params(pool, provider, keyring, connection_id).await?;
+    let user_id: Uuid =
+        sqlx::query_scalar("SELECT user_id FROM calendar_connections WHERE id = $1")
+            .bind(connection_id)
+            .fetch_one(pool)
+            .await?;
+    let now = Utc::now();
+    let from = now - chrono::Duration::days(7);
+    let to = now + chrono::Duration::days(60);
+    let stats = sync_busy_slots(pool, provider, &params, connection_id, user_id, from, to).await?;
+    sqlx::query("UPDATE calendar_connections SET last_sync_at = now() WHERE id = $1")
+        .bind(connection_id)
+        .execute(pool)
+        .await?;
+    tracing::info!(
+        connection_id = %connection_id,
+        stats = %stats,
+        "calendar.sync(read): прогон занятости завершён"
+    );
+    Ok(stats)
+}
+
+/// Режим `read_write`: expand-занятость плюс обычная задача-синхронизация.
+///
+/// Занятость читается тем же expand-запросом, что и у `read`; затем обычный
+/// [`sync_connection`], но фаза pull дополнительно пропускает чужие события —
+/// у `read_write` календарь чужой, свои события опознаются по [`TASK_MARKER`].
+async fn sync_read_write(
+    pool: &PgPool,
+    provider: &dyn CalendarProvider,
+    keyring: Option<&Keyring>,
+    connection_id: Uuid,
+) -> Result<SyncStats, SyncError> {
+    let params = expand_params(pool, provider, keyring, connection_id).await?;
+    let user_id: Uuid =
+        sqlx::query_scalar("SELECT user_id FROM calendar_connections WHERE id = $1")
+            .bind(connection_id)
+            .fetch_one(pool)
+            .await?;
+    let now = Utc::now();
+    let from = now - chrono::Duration::days(7);
+    let to = now + chrono::Duration::days(60);
+    let busy = sync_busy_slots(pool, provider, &params, connection_id, user_id, from, to).await?;
+    // Обычный прогон задач (push/pull с task-wins); занятость уже синхронизирована.
+    let tasks = sync_connection(pool, provider, keyring, connection_id).await?;
+    Ok(SyncStats {
+        listed: busy.listed + tasks.listed,
+        ..tasks
+    })
+}
+
+/// Подключиться и расшифровать параметры для expand-режима (общий кусок).
+async fn expand_params(
+    pool: &PgPool,
+    provider: &dyn CalendarProvider,
+    keyring: Option<&Keyring>,
+    connection_id: Uuid,
+) -> Result<ConnectionParams, SyncError> {
+    let row = sqlx::query(
+        "SELECT provider, folder, config FROM calendar_connections WHERE id = $1 AND active",
+    )
+    .bind(connection_id)
+    .fetch_optional(pool)
+    .await?;
+    let Some(row) = row else {
+        return Err(SyncError::NotActive(connection_id));
+    };
+    let provider_name: String = row.try_get("provider")?;
+    let folder: String = row.try_get("folder")?;
+    let config: Value = row.try_get("config")?;
+    if provider_name != PROVIDER_CALDAV {
+        return Err(SyncError::UnsupportedProvider(provider_name));
+    }
+    let params = params_from_config(&config, &folder, keyring)?;
+    provider.connect(&params).await?;
+    Ok(params)
+}
+
+/// Прочитать занятость через expand-report и записать слоты в БД.
+///
+/// Слоты из expand-ответа (одно вхождение = одна строка) пишутся
+/// upsert'ом с ключом `(connection_id, remote_uid, recurrence_id, starts_at)`:
+/// RRULE с несколькими вхождениями даёт несколько строк без конфликта UNIQUE
+/// (t_45356f10 · блокер 1). `recurrence_id` по умолчанию — `''`.
+///
+/// Провайдер, который не умеет expand (`ProviderError::Protocol`), трактуется
+/// как «занятости нет»: read-режим не должен падать на серверах без expand.
+///
+/// Возвращает статистику: `listed` — сколько вхождений вернул провайдер,
+/// `unchanged` — сколько слотов записано (первый или повторный upsert).
+async fn sync_busy_slots(
+    pool: &PgPool,
+    provider: &dyn CalendarProvider,
+    params: &ConnectionParams,
+    connection_id: Uuid,
+    user_id: Uuid,
+    from: DateTime<Utc>,
+    to: DateTime<Utc>,
+) -> Result<SyncStats, SyncError> {
+    let slots = match provider.list_busy(params, from, to).await {
+        Ok(slots) => slots,
+        Err(crate::calendar::provider::ProviderError::Protocol(reason)) => {
+            // Сервер без expand — занятость неизвестна, это не ошибка прогона.
+            tracing::info!(
+                %connection_id,
+                error = %reason,
+                "calendar: expand-report не поддерживается — слоты занятости не обновлены"
+            );
+            return Ok(SyncStats::default());
+        }
+        Err(other) => return Err(SyncError::Provider(other)),
+    };
+    let mut stats = SyncStats {
+        listed: slots.len(),
+        ..SyncStats::default()
+    };
+    for slot in &slots {
+        // Событие с маркером — наша задача, не чужая занятость (read_write).
+        // t_8a0b02a2 · блокер 2: пропускаем события с TASK_MARKER.
+        if let Some(summary) = slot.summary.as_deref()
+            && summary.contains(crate::calendar::ics::TASK_MARKER)
+        {
+            continue;
+        }
+        upsert_busy_slot(
+            pool,
+            connection_id,
+            user_id,
+            &slot.uid,
+            slot.recurrence_id.as_deref().unwrap_or(""),
+            slot.starts_at,
+            slot.ends_at,
+            slot.is_all_day,
+            slot.summary.as_deref().unwrap_or(""),
+        )
+        .await?;
+        stats.unchanged += 1;
+    }
+    Ok(stats)
+}
+
+/// Upsert одного слота занятости по ключу `(connection_id, remote_uid,
+/// recurrence_id, starts_at)`. Bind-параметры: `summary` с SQL-символами
+/// не ломает запрос (t_45356f10 · блокер 6).
+#[allow(clippy::too_many_arguments)]
+async fn upsert_busy_slot(
+    pool: &PgPool,
+    connection_id: Uuid,
+    user_id: Uuid,
+    remote_uid: &str,
+    recurrence_id: &str,
+    starts_at: DateTime<Utc>,
+    ends_at: DateTime<Utc>,
+    is_all_day: bool,
+    summary: &str,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "INSERT INTO calendar_busy_slots \
+         (connection_id, user_id, remote_uid, recurrence_id, starts_at, ends_at, is_all_day, summary) \
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8) \
+         ON CONFLICT (connection_id, remote_uid, recurrence_id, starts_at) DO UPDATE SET \
+         ends_at = EXCLUDED.ends_at, is_all_day = EXCLUDED.is_all_day, \
+         summary = EXCLUDED.summary, updated_at = now()",
+    )
+    .bind(connection_id)
+    .bind(user_id)
+    .bind(remote_uid)
+    .bind(recurrence_id)
+    .bind(starts_at)
+    .bind(ends_at)
+    .bind(is_all_day)
+    .bind(if summary.is_empty() {
+        None
+    } else {
+        Some(summary)
+    })
+    .execute(pool)
+    .await
+    .map(|_| ())
+}
+
 /// Тело синхронизации одного подключения (см. [`sync_connection`]).
 async fn sync_connection_inner(
     pool: &PgPool,

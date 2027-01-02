@@ -23,7 +23,9 @@ use plannir::bot::limits::SendLimits;
 use plannir::bot::send::{SendConfig, SendQueue, SendRequest};
 use plannir::calendar::caldav::CalDavProvider;
 use plannir::calendar::keyring_from_env;
-use plannir::calendar::purge::{CalendarPurgeHandler, PURGE_JOB_KIND};
+use plannir::calendar::purge::{
+    CLEANUP_REMOTE_JOB_KIND, CalendarCleanupRemoteHandler, CalendarPurgeHandler, PURGE_JOB_KIND,
+};
 use plannir::calendar::sync::{
     AlertFuture, CalendarSyncHandler, NotifyAlert, REALIGN_TICK_SECS, SYNC_JOB_KIND,
     realign_connections,
@@ -97,7 +99,17 @@ async fn main() -> Result<(), Box<dyn Error>> {
         PURGE_JOB_KIND,
         Arc::new(CalendarPurgeHandler::new(
             pool.clone(),
-            provider,
+            provider.clone(),
+            keyring_from_env(),
+        )),
+    );
+    // t_8a0b02a2 · блокер 3: очистка серверных событий при понижении до read
+    // с cleanupRemote=true. Строка подключения остаётся, удаляются только события.
+    handlers.register(
+        CLEANUP_REMOTE_JOB_KIND,
+        Arc::new(CalendarCleanupRemoteHandler::new(
+            pool.clone(),
+            provider.clone(),
             keyring_from_env(),
         )),
     );

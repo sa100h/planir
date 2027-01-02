@@ -51,6 +51,12 @@ pub struct CreateCalendarRequest {
     /// Путь коллекции; пусто — [`DEFAULT_FOLDER`].
     #[serde(default)]
     pub folder: Option<String>,
+    /// Режим доступа (v0.8.0-3): `read`, `write`, `read_write`. Пусто — `write`.
+    #[serde(default)]
+    pub access_mode: Option<String>,
+    /// Отображаемое имя календаря (v0.8.0-3).
+    #[serde(default)]
+    pub display_name: Option<String>,
 }
 
 /// Проверенная форма создания: значения, готовые к шифрованию и записи.
@@ -66,6 +72,10 @@ pub struct CalendarDraft {
     pub username: String,
     /// Пароль приложения.
     pub secret: String,
+    /// Режим доступа (v0.8.0-3): `read`, `write`, `read_write`.
+    pub access_mode: String,
+    /// Отображаемое имя календаря (v0.8.0-3).
+    pub display_name: Option<String>,
 }
 
 impl CreateCalendarRequest {
@@ -153,6 +163,25 @@ impl CreateCalendarRequest {
             None => DEFAULT_FOLDER.to_owned(),
         };
 
+        let access_mode = match self.access_mode {
+            Some(raw) => {
+                let mode = raw.trim().to_ascii_lowercase();
+                if mode.is_empty() || !matches!(mode.as_str(), "read" | "write" | "read_write") {
+                    fields.insert(
+                        "accessMode".to_owned(),
+                        "режим доступа: read, write или read_write".to_owned(),
+                    );
+                }
+                mode
+            }
+            None => "write".to_owned(),
+        };
+
+        let display_name = self
+            .display_name
+            .map(|s| s.trim().to_owned())
+            .filter(|s| !s.is_empty());
+
         if !fields.is_empty() {
             return Err(AppError::Validation { fields });
         }
@@ -163,6 +192,8 @@ impl CreateCalendarRequest {
             base_url,
             username,
             secret,
+            access_mode,
+            display_name,
         })
     }
 }
@@ -177,6 +208,10 @@ pub struct CalendarView {
     pub provider: String,
     /// Путь коллекции.
     pub folder: String,
+    /// Режим доступа (v0.8.0-3): `read`, `write`, `read_write`.
+    pub access_mode: String,
+    /// Отображаемое имя календаря (v0.8.0-3).
+    pub display_name: Option<String>,
     /// Активно ли подключение.
     pub active: bool,
     /// Время последней синхронизации.
@@ -191,6 +226,8 @@ impl From<Connection> for CalendarView {
             id: connection.id,
             provider: connection.provider,
             folder: connection.folder,
+            access_mode: connection.access_mode,
+            display_name: connection.display_name,
             active: connection.active,
             last_sync_at: connection.last_sync_at,
             created_at: connection.created_at,
@@ -214,4 +251,34 @@ pub struct QueuedJobResponse {
     pub job_id: String,
     /// Строка создана этим запросом; `false` — такая строка уже стояла.
     pub queued: bool,
+}
+
+/// Тело `PATCH /api/v1/calendars/{id}` (v0.8.0-3).
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateCalendarRequest {
+    /// Режим доступа: `read`, `write`, `read_write`.
+    #[serde(default)]
+    pub access_mode: Option<String>,
+    /// Отображаемое имя календаря.
+    #[serde(default)]
+    pub display_name: Option<String>,
+}
+
+/// Слот занятости календаря (v0.8.0-3).
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BusySlotView {
+    /// Первичный ключ слота.
+    pub id: Uuid,
+    /// Подключение, откуда получен слот.
+    pub connection_id: Uuid,
+    /// Начало вхождения в UTC.
+    pub starts_at: DateTime<Utc>,
+    /// Окончание вхождения в UTC.
+    pub ends_at: DateTime<Utc>,
+    /// All-day событие.
+    pub is_all_day: bool,
+    /// `SUMMARY` события (обрезанный).
+    pub summary: Option<String>,
 }
