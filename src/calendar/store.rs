@@ -28,6 +28,10 @@ pub struct Connection {
     pub provider: String,
     /// Папка календаря у провайдера.
     pub folder: String,
+    /// Режим доступа (v0.8.0-3): `read`, `write`, `read_write`.
+    pub access_mode: String,
+    /// Отображаемое имя календаря (v0.8.0-3).
+    pub display_name: Option<String>,
     /// Подключение активно: по нему идёт синхронизация.
     pub active: bool,
     /// Время последней успешной синхронизации.
@@ -57,6 +61,8 @@ fn from_row(row: &sqlx::postgres::PgRow) -> Result<Connection, sqlx::Error> {
         id: row.try_get("id")?,
         provider: row.try_get("provider")?,
         folder: row.try_get("folder")?,
+        access_mode: row.try_get("access_mode")?,
+        display_name: row.try_get("display_name")?,
         active: row.try_get("active")?,
         last_sync_at: row.try_get("last_sync_at")?,
         created_at: row.try_get("created_at")?,
@@ -75,16 +81,20 @@ pub async fn create(
     user_id: Uuid,
     provider: &str,
     folder: &str,
+    access_mode: &str,
+    display_name: Option<&str>,
     config: &Value,
 ) -> Result<Connection, sqlx::Error> {
     let row = sqlx::query(
-        "INSERT INTO calendar_connections (user_id, provider, folder, config) \
-         VALUES ($1, $2, $3, $4::jsonb) \
-         RETURNING id, provider, folder, active, last_sync_at, created_at",
+        "INSERT INTO calendar_connections (user_id, provider, folder, access_mode, display_name, config) \
+         VALUES ($1, $2, $3, $4, $5, $6::jsonb) \
+         RETURNING id, provider, folder, access_mode, display_name, active, last_sync_at, created_at",
     )
     .bind(user_id)
     .bind(provider)
     .bind(folder)
+    .bind(access_mode)
+    .bind(display_name)
     .bind(config)
     .fetch_one(pool)
     .await?;
@@ -97,7 +107,7 @@ pub async fn create(
 /// [`sqlx::Error`] — сбой запроса.
 pub async fn list(pool: &PgPool, user_id: Uuid) -> Result<Vec<Connection>, sqlx::Error> {
     let rows = sqlx::query(
-        "SELECT id, provider, folder, active, last_sync_at, created_at FROM calendar_connections WHERE user_id = $1 ORDER BY created_at DESC"
+        "SELECT id, provider, folder, access_mode, display_name, active, last_sync_at, created_at FROM calendar_connections WHERE user_id = $1 ORDER BY created_at DESC"
     )
     .bind(user_id)
     .fetch_all(pool)
@@ -115,7 +125,7 @@ pub async fn get(
     connection_id: Uuid,
 ) -> Result<Option<Connection>, sqlx::Error> {
     let row = sqlx::query(
-        "SELECT id, provider, folder, active, last_sync_at, created_at FROM calendar_connections WHERE user_id = $1 AND id = $2"
+        "SELECT id, provider, folder, access_mode, display_name, active, last_sync_at, created_at FROM calendar_connections WHERE user_id = $1 AND id = $2"
     )
     .bind(user_id)
     .bind(connection_id)
@@ -136,7 +146,7 @@ pub async fn load_with_config(
     connection_id: Uuid,
 ) -> Result<Option<ConnectionWithConfig>, sqlx::Error> {
     let row = sqlx::query(
-        "SELECT id, provider, folder, active, last_sync_at, created_at, user_id, config FROM calendar_connections WHERE id = $1"
+        "SELECT id, provider, folder, access_mode, display_name, active, last_sync_at, created_at, user_id, config FROM calendar_connections WHERE id = $1"
     )
     .bind(connection_id)
     .fetch_optional(pool)
@@ -170,10 +180,39 @@ pub async fn deactivate(
     let row = sqlx::query(
         "UPDATE calendar_connections SET active = false \
          WHERE user_id = $1 AND id = $2 AND active \
-         RETURNING id, provider, folder, active, last_sync_at, created_at",
+         RETURNING id, provider, folder, access_mode, display_name, active, last_sync_at, created_at",
     )
     .bind(user_id)
     .bind(connection_id)
+    .fetch_optional(pool)
+    .await?;
+    row.as_ref().map(from_row).transpose()
+}
+
+/// Обновить `access_mode` и `display_name` подключения (v0.8.0-3).
+///
+/// Возвращает обновлённую строку; `None` — подключения нет или оно чужое.
+///
+/// # Ошибки
+/// [`sqlx::Error`] — сбой запроса.
+pub async fn update_access(
+    pool: &PgPool,
+    user_id: Uuid,
+    connection_id: Uuid,
+    access_mode: Option<&str>,
+    display_name: Option<&str>,
+) -> Result<Option<Connection>, sqlx::Error> {
+    let row = sqlx::query(
+        "UPDATE calendar_connections SET \
+           access_mode = COALESCE($3, access_mode), \
+           display_name = COALESCE($4, display_name) \
+         WHERE user_id = $1 AND id = $2 \
+         RETURNING id, provider, folder, access_mode, display_name, active, last_sync_at, created_at",
+    )
+    .bind(user_id)
+    .bind(connection_id)
+    .bind(access_mode)
+    .bind(display_name)
     .fetch_optional(pool)
     .await?;
     row.as_ref().map(from_row).transpose()

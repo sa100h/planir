@@ -1,6 +1,6 @@
 //! iCalendar-слой: событие из задачи и безопасный разбор чужого ICS.
 //!
-//! P5-T1. Здесь только преобразование «задача ⇄ VEVENT» — транспорт к
+//! P5-T1, v0.8.0-3. Здесь только преобразование «задача ⇄ VEVENT» — транспорт к
 //! провайдерам (CalDAV, Google) и синхронизация живут в P5-T3…P5-T6.
 //!
 //! # Зафиксированные решения
@@ -17,15 +17,16 @@
 //!   большой вход → [`IcsError::TooLarge`], битый → [`IcsError::InvalidCalendar`],
 //!   непонятное время → `starts_at == None` плюс сырое значение в
 //!   [`ParsedEvent::raw_dtstart`].
-//! * Разбора таймзон `TZID` здесь нет: без базы tz (фича `chrono-tz` крейта
-//!   `icalendar` не включена, чтобы не тянуть зависимость) чужое событие с
-//!   `TZID` получает `starts_at == None`, но остаётся в выдаче. Свои события
-//!   всегда UTC, поэтому на синхронизацию это не влияет.
+//! * v0.8.0-3: `TZID` разбирается через `chrono_tz::Tz`. Если зона неизвестна —
+//!   прежнее поведение (`starts_at == None`), без паники.
+//! * v0.8.0-3: `RECURRENCE-ID` извлекается для поддержки повторяющихся событий.
+//! * v0.8.0-3: `VALUE=DATE` (all-day событие) → полночь UTC.
 
 use std::fmt;
 use std::str::FromStr;
 
-use chrono::{DateTime, Duration, NaiveDateTime, Utc};
+use chrono::{DateTime, Duration, NaiveDateTime, TimeZone, Utc};
+use chrono_tz::Tz;
 use icalendar::{
     Calendar, CalendarDateTime, Component, DatePerhapsTime, Event, EventLike, EventStatus, Property,
 };
@@ -116,6 +117,10 @@ pub struct ParsedEvent {
     pub raw_dtstart: Option<String>,
     /// Время было «плавающим» (без зоны) и принято как UTC.
     pub time_floating: bool,
+    /// `RECURRENCE-ID` (v0.8.0-3) — для повторяющихся событий.
+    pub recurrence_id: Option<String>,
+    /// All-day событие (v0.8.0-3): `VALUE=DATE` без времени.
+    pub is_all_day: bool,
 }
 
 impl ParsedEvent {
@@ -148,8 +153,11 @@ pub fn parse_events(ics: &str) -> Result<Vec<ParsedEvent>, IcsError> {
 
 /// Одно событие календаря в наши поля.
 fn parsed_event(event: &Event) -> ParsedEvent {
-    let (starts_at, raw_dtstart, time_floating) = convert_time(event.get_start());
-    let (ends_at, _, _) = convert_time(event.get_end());
+    let (starts_at, raw_dtstart, time_floating, is_all_day) = convert_time(event.get_start());
+    let (ends_at, _, _, _) = convert_time(event.get_end());
+
+    // RECURRENCE-ID из property (v0.8.0-3).
+    let recurrence_id = event.property_value("RECURRENCE-ID").map(str::to_owned);
 
     ParsedEvent {
         uid: event.property_value("UID").map(str::to_owned),
@@ -170,40 +178,57 @@ fn parsed_event(event: &Event) -> ParsedEvent {
         status: status_text(event.get_status()),
         raw_dtstart,
         time_floating,
+        recurrence_id,
+        is_all_day,
     }
 }
 
 /// Перевести время события в UTC, не угадывая.
 ///
-/// Возвращает `(момент в UTC, сырое значение, было ли время плавающим)`.
+/// Возвращает `(момент в UTC, сырое значение, было ли время плавающим, all_day)`.
 /// `None` в первом элементе означает «перевести нельзя» — например `TZID`
-/// с зоной, которую мы не умеем разобрать без базы таймзон.
-fn convert_time(value: Option<DatePerhapsTime>) -> (Option<DateTime<Utc>>, Option<String>, bool) {
+/// с зоной, которую мы не умеем разобрать.
+fn convert_time(
+    value: Option<DatePerhapsTime>,
+) -> (Option<DateTime<Utc>>, Option<String>, bool, bool) {
     let Some(value) = value else {
-        return (None, None, false);
+        return (None, None, false, false);
     };
 
     match value {
         DatePerhapsTime::DateTime(CalendarDateTime::Utc(at)) => {
-            (Some(at), Some(format_utc(at)), false)
+            (Some(at), Some(format_utc(at)), false, false)
         }
         DatePerhapsTime::DateTime(CalendarDateTime::Floating(naive)) => (
             Some(naive_to_utc(naive)),
             Some(naive.format("%Y%m%dT%H%M%S").to_string()),
             true,
+            false,
         ),
         DatePerhapsTime::DateTime(CalendarDateTime::WithTimezone { date_time, tzid }) => {
             let raw = format!("{};TZID={}", date_time.format("%Y%m%dT%H%M%S"), tzid);
             if is_utc_tzid(&tzid) {
-                (Some(naive_to_utc(date_time)), Some(raw), false)
+                (Some(naive_to_utc(date_time)), Some(raw), false, false)
+            } else if let Ok(tz) = Tz::from_str(&tzid) {
+                // v0.8.0-3: разбираем TZID через chrono_tz.
+                match tz.from_local_datetime(&date_time).single() {
+                    Some(local_dt) => (Some(local_dt.with_timezone(&Utc)), Some(raw), false, false),
+                    None => (None, Some(raw), false, false),
+                }
             } else {
-                // Базы таймзон в сборке нет: момент не вычисляем и не выдумываем.
-                (None, Some(raw), false)
+                // Зона неизвестна: момент не вычисляем и не выдумываем.
+                (None, Some(raw), false, false)
             }
         }
         DatePerhapsTime::Date(date) => {
+            // v0.8.0-3: VALUE=DATE (all-day) — полночь UTC.
             let converted = date.and_hms_opt(0, 0, 0).map(naive_to_utc);
-            (converted, Some(date.format("%Y%m%d").to_string()), true)
+            (
+                converted,
+                Some(date.format("%Y%m%d").to_string()),
+                true,
+                true,
+            )
         }
     }
 }
@@ -276,5 +301,114 @@ impl fmt::Display for ParsedEvent {
             (Some(task_id), None) => write!(f, "задача {task_id} (время не переведено)"),
             (None, _) => write!(f, "чужое событие «{}»", self.summary),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use chrono::Timelike;
+
+    #[test]
+    fn tzid_moscow_converted_to_utc() {
+        let ics = r#"BEGIN:VCALENDAR
+VERSION:2.0
+PRODID:-//Test//Test//EN
+BEGIN:VEVENT
+UID:test-moscow@example.com
+DTSTART;TZID=Europe/Moscow:20270101T100000
+DTEND;TZID=Europe/Moscow:20270101T110000
+SUMMARY:Test
+END:VEVENT
+END:VCALENDAR"#;
+        let events = parse_events(ics).unwrap();
+        assert_eq!(events.len(), 1);
+        let ev = &events[0];
+        assert!(
+            ev.starts_at.is_some(),
+            "TZID=Europe/Moscow должен быть разобран"
+        );
+        // Europe/Moscow UTC+3: 10:00 MSK = 07:00 UTC.
+        assert_eq!(ev.starts_at.unwrap().naive_utc().hour(), 7);
+    }
+
+    #[test]
+    fn tzid_new_york_converted_to_utc() {
+        let ics = r#"BEGIN:VCALENDAR
+VERSION:2.0
+PRODID:-//Test//Test//EN
+BEGIN:VEVENT
+UID:test-ny@example.com
+DTSTART;TZID=America/New_York:20270101T100000
+SUMMARY:Test
+END:VEVENT
+END:VCALENDAR"#;
+        let events = parse_events(ics).unwrap();
+        assert_eq!(events.len(), 1);
+        let ev = &events[0];
+        assert!(
+            ev.starts_at.is_some(),
+            "TZID=America/New_York должен быть разобран"
+        );
+        // America/New_York UTC-5: 10:00 EST = 15:00 UTC.
+        assert_eq!(ev.starts_at.unwrap().naive_utc().hour(), 15);
+    }
+
+    #[test]
+    fn value_date_all_day() {
+        let ics = r#"BEGIN:VCALENDAR
+VERSION:2.0
+PRODID:-//Test//Test//EN
+BEGIN:VEVENT
+UID:test-allday@example.com
+DTSTART;VALUE=DATE:20270101
+SUMMARY:All day
+END:VEVENT
+END:VCALENDAR"#;
+        let events = parse_events(ics).unwrap();
+        assert_eq!(events.len(), 1);
+        let ev = &events[0];
+        assert!(ev.is_all_day, "VALUE=DATE должен быть all-day");
+        assert_eq!(ev.starts_at.unwrap().naive_utc().hour(), 0);
+        assert_eq!(ev.starts_at.unwrap().naive_utc().minute(), 0);
+    }
+
+    #[test]
+    fn unknown_tzid_returns_none() {
+        let ics = r#"BEGIN:VCALENDAR
+VERSION:2.0
+PRODID:-//Test//Test//EN
+BEGIN:VEVENT
+UID:test-unknown@example.com
+DTSTART;TZID=Mars/Olympus_Mons:20270101T100000
+SUMMARY:Unknown TZ
+END:VEVENT
+END:VCALENDAR"#;
+        let events = parse_events(ics).unwrap();
+        assert_eq!(events.len(), 1);
+        let ev = &events[0];
+        assert!(
+            ev.starts_at.is_none(),
+            "неизвестная TZID → starts_at = None"
+        );
+        assert!(ev.raw_dtstart.is_some(), "raw_dtstart сохраняется");
+    }
+
+    #[test]
+    fn recurrence_id_extracted() {
+        let ics = r#"BEGIN:VCALENDAR
+VERSION:2.0
+PRODID:-//Test//Test//EN
+BEGIN:VEVENT
+UID:test-recurring@example.com
+DTSTART:20270101T100000Z
+RECURRENCE-ID:20270101T100000Z
+SUMMARY:Recurring
+END:VEVENT
+END:VCALENDAR"#;
+        let events = parse_events(ics).unwrap();
+        assert_eq!(events.len(), 1);
+        let ev = &events[0];
+        assert_eq!(ev.recurrence_id.as_deref(), Some("20270101T100000Z"));
     }
 }

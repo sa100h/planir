@@ -8,6 +8,7 @@
 
 use crate::crypto::envelope::{EnvelopeKey, Keyring};
 
+pub mod busy;
 pub mod caldav;
 pub mod ics;
 pub mod provider;

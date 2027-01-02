@@ -60,10 +60,54 @@ const REPORT_EVENTS: &str = r#"<?xml version="1.0" encoding="utf-8" ?>
   </C:filter>
 </C:calendar-query>"#;
 
+/// REPORT с `<C:expand>` для чтения занятости (v0.8.0-3, RFC 4791 §7.8.3).
+///
+/// `<C:expand>` разворачивает повторяющиеся события (RRULE) в отдельные вхождения
+/// за заданное окно. Окно задаётся параметрами `start` и `end` в формате UTC
+/// `YYYYMMDDTHHMMSSZ`.
+#[allow(dead_code)]
+fn expand_report_body(start: DateTime<Utc>, end: DateTime<Utc>) -> String {
+    let start_str = start.format("%Y%m%dT%H%M%SZ");
+    let end_str = end.format("%Y%m%dT%H%M%SZ");
+    format!(
+        r#"<?xml version="1.0" encoding="utf-8" ?>
+<C:calendar-query xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:caldav">
+  <D:prop><D:getetag/><C:calendar-data/></D:prop>
+  <C:filter>
+    <C:comp-filter name="VCALENDAR">
+      <C:comp-filter name="VEVENT">
+        <C:time-range start="{start_str}" end="{end_str}"/>
+        <C:expand start="{start_str}" end="{end_str}"/>
+      </C:comp-filter>
+    </C:comp-filter>
+  </C:filter>
+</C:calendar-query>"#,
+        start_str = start_str,
+        end_str = end_str
+    )
+}
+
 const MKCALENDAR_BODY: &str = r#"<?xml version="1.0" encoding="utf-8" ?>
 <C:mkcalendar xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:caldav">
   <D:set><D:prop><D:displayname>Планир</D:displayname></D:prop></D:set>
 </C:mkcalendar>"#;
+
+/// Слот занятости (v0.8.0-3): одно вхождение события после expand.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BusySlot {
+    /// `UID` события.
+    pub uid: String,
+    /// `RECURRENCE-ID` (для повторяющихся событий; `None` — одиночное).
+    pub recurrence_id: Option<String>,
+    /// Начало вхождения в UTC.
+    pub starts_at: DateTime<Utc>,
+    /// Окончание вхождения в UTC.
+    pub ends_at: DateTime<Utc>,
+    /// `SUMMARY` события (обрезанный, без управляющих символов).
+    pub summary: Option<String>,
+    /// All-day событие (нет времени, только дата).
+    pub is_all_day: bool,
+}
 
 /// CalDAV-провайдер: iCloud, Radicale, Fastmail и любой сервер с CalDAV.
 #[derive(Debug, Clone)]
@@ -274,6 +318,66 @@ fn parse_multistatus(body: &[u8]) -> Result<Vec<RemoteEvent>, ProviderError> {
         events.push(RemoteEvent { uid, etag, ics });
     }
     Ok(events)
+}
+
+/// Разбор `multistatus` с expand: извлекаем слоты занятости (v0.8.0-3).
+#[allow(dead_code)]
+fn parse_busy_slots(body: &[u8]) -> Result<Vec<BusySlot>, ProviderError> {
+    let root = xmltree::Element::parse(std::io::Cursor::new(body))
+        .map_err(|e| ProviderError::Protocol(format!("не разобран multistatus: {e}")))?;
+    let mut slots = Vec::new();
+    for child in &root.children {
+        let Some(response) = child.as_element() else {
+            continue;
+        };
+        let Some(ics) = response
+            .get_child("propstat")
+            .and_then(|stat| stat.get_child("prop"))
+            .and_then(|prop| prop.get_child("calendar-data"))
+            .and_then(|data| data.get_text())
+            .map(|data| data.into_owned())
+        else {
+            continue;
+        };
+        // Из ICS извлекаем слоты (expand может вернуть несколько вхождений).
+        if let Some(slot) = extract_busy_slot(&ics) {
+            slots.push(slot);
+        }
+    }
+    Ok(slots)
+}
+
+/// Извлечь слот занятости из ICS-текста события.
+#[allow(dead_code)]
+fn extract_busy_slot(ics: &str) -> Option<BusySlot> {
+    let events = super::ics::parse_events(ics).ok()?;
+    let parsed = events.first()?;
+    let uid = parsed.uid.as_ref()?.clone();
+    let starts_at = parsed.starts_at?;
+    let ends_at = parsed.ends_at.unwrap_or(starts_at);
+
+    // RECURRENCE-ID (v0.8.0-3).
+    let recurrence_id = parsed.recurrence_id.clone();
+
+    // SUMMARY: обрезаем до 256 символов, убираем управляющие.
+    let summary = Some(parsed.summary.clone()).map(|s| {
+        s.chars()
+            .take(256)
+            .filter(|c| !c.is_control())
+            .collect::<String>()
+    });
+
+    // All-day из ParsedEvent (v0.8.0-3).
+    let is_all_day = parsed.is_all_day;
+
+    Some(BusySlot {
+        uid,
+        recurrence_id,
+        starts_at,
+        ends_at,
+        summary,
+        is_all_day,
+    })
 }
 
 /// Перевод ответа сервера в доменную ошибку. Текст не содержит учётных данных:
@@ -628,6 +732,56 @@ fn list_blocking(
         .into_string()
         .map_err(|e| ProviderError::Transport(e.to_string()))?;
     parse_multistatus(body.as_bytes())
+}
+
+/// Список занятости с `<C:expand>` (v0.8.0-3).
+///
+/// При `400/403/501` от сервера — fallback на обычный `REPORT` без expand
+/// (одиночные события работают; ошибка логируется без секретов).
+#[allow(dead_code)]
+fn list_busy_blocking(
+    timeout: Duration,
+    params: &ConnectionParams,
+    start: DateTime<Utc>,
+    end: DateTime<Utc>,
+) -> Result<Vec<BusySlot>, ProviderError> {
+    let agent = agent(timeout);
+    let url = resolve_collection(timeout, params)?;
+    let auth = auth_header(params);
+
+    // Пытаемся с expand.
+    let expand_body = expand_report_body(start, end);
+    let request = agent.request("REPORT", url.as_str()).set("Depth", "1");
+    match send(request, auth.as_deref(), &expand_body) {
+        Ok(response) => {
+            let body = response
+                .into_string()
+                .map_err(|e| ProviderError::Transport(e.to_string()))?;
+            parse_busy_slots(body.as_bytes()).map_err(|e| {
+                tracing::warn!(error = %e, "calendar: expand parse failed");
+                e
+            })
+        }
+        Err(e) => match *e {
+            ureq::Error::Status(400 | 403 | 501, _) => {
+                // Fallback: обычный REPORT без expand.
+                tracing::info!("calendar: expand not supported, falling back to plain REPORT");
+                let request = agent.request("REPORT", url.as_str()).set("Depth", "1");
+                let response = send(request, auth.as_deref(), REPORT_EVENTS)
+                    .map_err(|error| map_http_error(*error, "list_busy_fallback"))?;
+                let body = response
+                    .into_string()
+                    .map_err(|e| ProviderError::Transport(e.to_string()))?;
+                let events = parse_multistatus(body.as_bytes())?;
+                // Извлекаем слоты из одиночных событий.
+                Ok(events
+                    .into_iter()
+                    .filter_map(|ev| extract_busy_slot(&ev.ics))
+                    .collect())
+            }
+            other => Err(map_http_error(other, "list_busy")),
+        },
+    }
 }
 
 fn pull_blocking(

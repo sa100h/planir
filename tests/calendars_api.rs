@@ -799,6 +799,8 @@ async fn purge_deletes_our_events_and_keeps_foreign_ones() -> Result<(), Box<dyn
         user_id,
         store::PROVIDER_CALDAV,
         "/tasks",
+        "write",
+        None,
         &config,
     )
     .await?;
@@ -924,6 +926,8 @@ async fn encrypted_connection_is_purged_through_the_keyring() -> Result<(), Box<
         user_id,
         store::PROVIDER_CALDAV,
         "/tasks",
+        "write",
+        None,
         &config,
     )
     .await?;
