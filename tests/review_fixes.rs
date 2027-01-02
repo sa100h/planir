@@ -616,89 +616,184 @@ async fn http_busy_window_exactly_90d_passes_90d_plus_1h_fails() -> Result<(), B
     Ok(())
 }
 
-/// (2) Тест CalDAV-лимита MAX_BUSY_SLOTS=2000: результат expand обрезается до 2000.
+/// (2) Тест CalDAV-лимита MAX_BUSY_SLOTS=2000 через httpmock CalDAV.
 ///
-/// Блокер 2 из ре-ревью t_88780e89: нужен тест на обрезку результата expand.
-/// Проверяем логику truncate в list_busy_blocking (src/calendar/caldav.rs:826/845).
-#[test]
-fn caldav_max_busy_slots_truncates_to_2000() {
-    // Создаем больше 2000 слотов для проверки обрезки.
-    let start = Utc::now();
+/// Ре-ревью t_c28942e6 · блокер 1: прежний тест симулировал обрезку локально
+/// и не вызывал прод-код. Теперь поднимается CalDAV-сервер (httpmock),
+/// отвечающий `multistatus` с 3000 событиями; вызывается прод-код
+/// `CalDavProvider::list_busy` (→ `list_busy_blocking`,
+/// src/calendar/caldav.rs:826), результат проверяется на ровно
+/// `MAX_BUSY_SLOTS` слотов.
+#[tokio::test]
+async fn caldav_max_busy_slots_truncates_to_2000() {
+    let server = httpmock::MockServer::start();
 
-    // Симулируем результат expand с 3000 слотами.
-    let all_slots: Vec<BusySlot> = (0..3000)
-        .map(|i| BusySlot {
-            uid: format!("slot-{i}"),
-            recurrence_id: None,
-            starts_at: start + chrono::Duration::minutes(i as i64),
-            ends_at: start + chrono::Duration::minutes(i as i64 + 30),
-            summary: Some(format!("Слот {i}")),
-            is_all_day: false,
-            task_id: None,
-        })
-        .collect();
+    // Прямой путь коллекции отвечает 200 на PROPFIND — discovery не нужен.
+    server.mock(|when, then| {
+        when.method("PROPFIND").path("/tasks/");
+        then.status(200);
+    });
 
-    // Проверяем, что truncate до MAX_BUSY_SLOTS (2000) работает корректно.
-    let max_slots = plannir::calendar::caldav::MAX_BUSY_SLOTS;
-    assert_eq!(max_slots, 2000, "MAX_BUSY_SLOTS должен быть 2000");
-
-    // Симулируем обрезку (как в src/calendar/caldav.rs:826/845).
-    let mut truncated = all_slots.clone();
-    truncated.truncate(max_slots);
-
-    assert_eq!(
-        truncated.len(),
-        max_slots,
-        "после truncate должно остаться ровно MAX_BUSY_SLOTS слотов"
+    // 3000 событий в multistatus — больше, чем лимит.
+    let start = Utc.with_ymd_and_hms(2026, 1, 1, 10, 0, 0).unwrap();
+    let mut multistatus = String::from(
+        r#"<?xml version="1.0" encoding="utf-8" ?>
+<D:multistatus xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:caldav">"#,
     );
+    for i in 0..3000 {
+        let day = i / 48;
+        let hour = 8 + (i % 48) / 2;
+        let dtstart = start + chrono::Duration::days(day as i64) + chrono::Duration::hours(hour as i64 - 10);
+        let dtend = dtstart + chrono::Duration::minutes(30);
+        multistatus.push_str(&format!(
+            r#"<D:response>
+  <D:href>/tasks/event-{i}.ics</D:href>
+  <D:propstat><D:prop>
+    <C:calendar-data>BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//planner test//EN\r\nBEGIN:VEVENT\r\nUID:event-{i}\r\nDTSTART:{}\r\nDTEND:{}\r\nSUMMARY:Слот {}\r\nEND:VEVENT\r\nEND:VCALENDAR</C:calendar-data>
+    <D:getetag>"etag-{i}"</D:getetag>
+  </D:prop><D:status>HTTP/1.1 200 OK</D:status></D:propstat>
+</D:response>"#,
+            dtstart.format("%Y%m%dT%H%M%SZ"),
+            dtend.format("%Y%m%dT%H%M%SZ"),
+            i
+        ));
+    }
+    multistatus.push_str("</D:multistatus>");
 
-    // Проверяем, что первые слоты сохранены.
-    assert_eq!(truncated[0].uid, "slot-0");
-    assert_eq!(truncated[1999].uid, "slot-1999");
+    let mock = server.mock(|when, then| {
+        when.method("REPORT").path("/tasks/");
+        then.status(200)
+            .header("Content-Type", "application/xml; charset=utf-8")
+            .body(multistatus);
+    });
+
+    let params = ConnectionParams::new(server.base_url(), "/tasks");
+    let provider = CalDavProvider::with_timeout(std::time::Duration::from_secs(10));
+    let slots = provider
+        .list_busy(&params, start, start + chrono::Duration::days(1))
+        .await
+        .expect("прод-код list_busy_blocking должен отработать");
+
+    mock.assert_hits(1);
+    assert_eq!(
+        slots.len(),
+        plannir::calendar::caldav::MAX_BUSY_SLOTS,
+        "прод-код обрезает результат expand до MAX_BUSY_SLOTS"
+    );
+    assert_eq!(slots.len(), 2000);
+    assert_eq!(slots[0].uid, "event-0");
+    assert_eq!(slots[1999].uid, "event-1999");
+    assert!(slots[1999].starts_at >= slots[0].starts_at, "слоты отсортированы");
 }
 
-/// (3) Тесты fallback expand при 400/403/501: при этих статусах идёт обычный REPORT без expand.
+/// (3) Тесты fallback expand при 400/403/501 через httpmock CalDAV.
 ///
-/// Блокер 2 из ре-ревью t_88780e89: нужны тесты на fallback логику.
-/// Проверяем, что при 400/403/501 сервер отвечает обычным REPORT без expand.
-#[test]
-fn caldav_expand_fallback_on_400_403_501() {
-    // Тестируем логику выбора expand vs plain REPORT.
-    // В src/calendar/caldav.rs:817-845 реализована логика:
-    // - При успехе: используется expand сtruncate до MAX_BUSY_SLOTS
-    // - При 400/403/501: fallback на обычный REPORT без expand
+/// Ре-ревью t_c28942e6 · блокер 2: прежний тест проверял только константы и
+/// симулировал валидацию окна локально, не вызывая прод-код. Теперь поднимается
+/// CalDAV-сервер (httpmock), отвечающий 400/403/501 на expand-REPORT, и
+/// вызывается прод-код `CalDavProvider::list_busy` (→ `list_busy_blocking`,
+/// src/calendar/caldav.rs:829-847). Проверяется fallback на обычный REPORT
+/// без expand и что результат (слоты из событий) корректен.
+#[tokio::test]
+async fn caldav_expand_fallback_on_400_403_501() {
+    for &status in &[400, 403, 501] {
+        let server = httpmock::MockServer::start();
 
-    // Проверяем, что константы определены корректно.
-    let max_window = plannir::calendar::caldav::MAX_EXPAND_WINDOW_DAYS;
-    let max_slots = plannir::calendar::caldav::MAX_BUSY_SLOTS;
+        // PROPFIND на коллекцию — 200 (discovery не нужен).
+        server.mock(|when, then| {
+            when.method("PROPFIND").path("/tasks/");
+            then.status(200);
+        });
 
-    assert_eq!(max_window, 90, "MAX_EXPAND_WINDOW_DAYS должен быть 90");
-    assert_eq!(max_slots, 2000, "MAX_BUSY_SLOTS должен быть 2000");
+        // Expand-REPORT (содержит <C:expand>) → статус-код из списка.
+        let expand_mock = server.mock(|when, then| {
+            when.method("REPORT").path("/tasks/");
+            then.status(status);
+        });
 
-    // Тестируем логику валидации окна (как в list_busy_blocking).
-    let start = Utc::now();
+        // Fallback: обычный REPORT без expand (тело не содержит <C:expand>) → 200 с multistatus.
+        let fallback_mock = server.mock(|when, then| {
+            when.method("REPORT").path("/tasks/");
+            then.status(200)
+                .header("Content-Type", "application/xml; charset=utf-8")
+                .body(
+                    r#"<?xml version="1.0" encoding="utf-8" ?>
+<D:multistatus xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:caldav">
+  <D:response>
+    <D:href>/tasks/event-fallback.ics</D:href>
+    <D:propstat><D:prop>
+      <C:calendar-data>BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//planner test//EN\r\nBEGIN:VEVENT\r\nUID:event-fallback\r\nDTSTART:20260101T100000Z\r\nDTEND:20260101T110000Z\r\nSUMMARY:Fallback event\r\nEND:VEVENT\r\nEND:VCALENDAR</C:calendar-data>
+      <D:getetag>"etag-fallback"</D:getetag>
+    </D:prop><D:status>HTTP/1.1 200 OK</D:status></D:propstat>
+  </D:response>
+</D:multistatus>"#,
+                );
+        });
 
-    // Окно ровно 90 дней — проходит.
-    let end_90d = start + chrono::Duration::days(90);
-    let window = end_90d - start;
-    assert!(
-        window <= chrono::Duration::days(max_window),
-        "окно 90 дней должно проходить валидацию"
-    );
+        let params = ConnectionParams::new(server.base_url(), "/tasks");
+        let provider = plannir::calendar::caldav::CalDavProvider::with_timeout(std::time::Duration::from_secs(10));
+        let start = Utc.with_ymd_and_hms(2026, 1, 1, 10, 0, 0).unwrap();
+        let end = start + chrono::Duration::hours(1);
 
-    // Окно 90 дней + 1 час — не проходит (должно вызвать fallback или ошибку).
-    let end_90d_plus_1h = start + chrono::Duration::days(90) + chrono::Duration::hours(1);
-    let window = end_90d_plus_1h - start;
-    assert!(
-        window > chrono::Duration::days(max_window),
-        "окно 90 дней + 1 час не должно проходить валидацию"
-    );
+        let slots = provider
+            .list_busy(&params, start, end)
+            .await
+            .expect("прод-код должен вернуть слоты после fallback");
 
-    // Проверяем, что fallback логика существует (в коде caldav.rs).
-    // При 400/403/501 от сервера должно выполняться:
-    // 1. Отправляется обычный REPORT без expand
-    // 2. Результат такжеtruncate до MAX_BUSY_SLOTS
-    // Это проверяется косвенно через константы и структуру кода.
+        // Expand-REPORT был вызван (и вернул status).
+        assert_eq!(expand_mock.hits(), 1, "expand-REPORT должен быть вызван");
+        // Fallback REPORT был вызван (200 с multistatus).
+        assert_eq!(fallback_mock.hits(), 1, "fallback REPORT должен быть вызван");
+        // Результат: один слот из fallback-события.
+        assert_eq!(slots.len(), 1, "один слот из fallback");
+        assert_eq!(slots[0].uid, "event-fallback");
+    }
+}
+
+/// Проверка: при 200 от expand-REPORT fallback НЕ вызывается.
+#[tokio::test]
+async fn caldav_expand_200_skips_fallback() {
+    let server = httpmock::MockServer::start();
+
+    server.mock(|when, then| {
+        when.method("PROPFIND").path("/tasks/");
+        then.status(200);
+    });
+
+    // Expand-REPORT → 200 с одним событием.
+    let expand_mock = server.mock(|when, then| {
+        when.method("REPORT").path("/tasks/");
+        then.status(200)
+            .header("Content-Type", "application/xml; charset=utf-8")
+            .body(
+                r#"<?xml version="1.0" encoding="utf-8" ?>
+<D:multistatus xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:caldav">
+  <D:response>
+    <D:href>/tasks/event-ok.ics</D:href>
+    <D:propstat><D:prop>
+      <C:calendar-data>BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//planner test//EN\r\nBEGIN:VEVENT\r\nUID:event-ok\r\nDTSTART:20260101T100000Z\r\nDTEND:20260101T110000Z\r\nSUMMARY:OK event\r\nEND:VEVENT\r\nEND:VCALENDAR</C:calendar-data>
+      <D:getetag>"etag-ok"</D:getetag>
+    </D:prop><D:status>HTTP/1.1 200 OK</D:status></D:propstat>
+  </D:response>
+</D:multistatus>"#,
+            );
+    });
+
+    let params = ConnectionParams::new(server.base_url(), "/tasks");
+    let provider = plannir::calendar::caldav::CalDavProvider::with_timeout(std::time::Duration::from_secs(10));
+    let start = Utc.with_ymd_and_hms(2026, 1, 1, 10, 0, 0).unwrap();
+    let end = start + chrono::Duration::hours(1);
+
+    let slots = provider
+        .list_busy(&params, start, end)
+        .await
+        .expect("прод-код list_busy_blocking должен отработать");
+
+    // Expand-REPORT вызван один раз.
+    assert_eq!(expand_mock.hits(), 1);
+    // Результат: один слот.
+    assert_eq!(slots.len(), 1);
+    assert_eq!(slots[0].uid, "event-ok");
 }
 
 /// (4) Тест постановки задачи calendar.cleanup_remote при PATCH cleanupRemote=true.
