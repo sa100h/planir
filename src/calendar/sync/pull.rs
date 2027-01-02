@@ -217,10 +217,15 @@ async fn sync_read_only(
     connection_id: Uuid,
 ) -> Result<SyncStats, SyncError> {
     let params = expand_params(pool, provider, keyring, connection_id).await?;
+    let user_id: Uuid =
+        sqlx::query_scalar("SELECT user_id FROM calendar_connections WHERE id = $1")
+            .bind(connection_id)
+            .fetch_one(pool)
+            .await?;
     let now = Utc::now();
     let from = now - chrono::Duration::days(7);
     let to = now + chrono::Duration::days(60);
-    let stats = sync_busy_slots(pool, provider, &params, connection_id, from, to).await?;
+    let stats = sync_busy_slots(pool, provider, &params, connection_id, user_id, from, to).await?;
     sqlx::query("UPDATE calendar_connections SET last_sync_at = now() WHERE id = $1")
         .bind(connection_id)
         .execute(pool)
@@ -245,10 +250,15 @@ async fn sync_read_write(
     connection_id: Uuid,
 ) -> Result<SyncStats, SyncError> {
     let params = expand_params(pool, provider, keyring, connection_id).await?;
+    let user_id: Uuid =
+        sqlx::query_scalar("SELECT user_id FROM calendar_connections WHERE id = $1")
+            .bind(connection_id)
+            .fetch_one(pool)
+            .await?;
     let now = Utc::now();
     let from = now - chrono::Duration::days(7);
     let to = now + chrono::Duration::days(60);
-    let busy = sync_busy_slots(pool, provider, &params, connection_id, from, to).await?;
+    let busy = sync_busy_slots(pool, provider, &params, connection_id, user_id, from, to).await?;
     // Обычный прогон задач (push/pull с task-wins); занятость уже синхронизирована.
     let tasks = sync_connection(pool, provider, keyring, connection_id).await?;
     Ok(SyncStats {
@@ -301,6 +311,7 @@ async fn sync_busy_slots(
     provider: &dyn CalendarProvider,
     params: &ConnectionParams,
     connection_id: Uuid,
+    user_id: Uuid,
     from: DateTime<Utc>,
     to: DateTime<Utc>,
 ) -> Result<SyncStats, SyncError> {
@@ -326,6 +337,7 @@ async fn sync_busy_slots(
         upsert_busy_slot(
             pool,
             connection_id,
+            user_id,
             &slot.uid,
             slot.recurrence_id.as_deref().unwrap_or(""),
             slot.starts_at,
@@ -346,6 +358,7 @@ async fn sync_busy_slots(
 async fn upsert_busy_slot(
     pool: &PgPool,
     connection_id: Uuid,
+    user_id: Uuid,
     remote_uid: &str,
     recurrence_id: &str,
     starts_at: DateTime<Utc>,
@@ -355,13 +368,14 @@ async fn upsert_busy_slot(
 ) -> Result<(), sqlx::Error> {
     sqlx::query(
         "INSERT INTO calendar_busy_slots \
-         (connection_id, remote_uid, recurrence_id, starts_at, ends_at, is_all_day, summary) \
-         VALUES ($1, $2, $3, $4, $5, $6, $7) \
+         (connection_id, user_id, remote_uid, recurrence_id, starts_at, ends_at, is_all_day, summary) \
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8) \
          ON CONFLICT (connection_id, remote_uid, recurrence_id, starts_at) DO UPDATE SET \
          ends_at = EXCLUDED.ends_at, is_all_day = EXCLUDED.is_all_day, \
-         summary = EXCLUDED.summary, fetched_at = now()",
+         summary = EXCLUDED.summary, updated_at = now()",
     )
     .bind(connection_id)
+    .bind(user_id)
     .bind(remote_uid)
     .bind(recurrence_id)
     .bind(starts_at)
