@@ -18,6 +18,7 @@ use sqlx::postgres::PgRow;
 use sqlx::{PgPool, Row as _};
 use uuid::Uuid;
 
+use crate::reminders;
 use crate::tasks::domain::{
     DomainError, NewTask, RecurrenceMode, RecurrenceRule, Task, TaskClear, TaskPatch,
     TaskPriorityValue, TaskStatus, axis_values_from_priority, check_recurrence_rule,
@@ -764,22 +765,41 @@ pub async fn update_with_clear(
     }
 
     // Порождение следующего экземпляра серии при переходе в Done (§3.2).
+    let mut spawned_id: Option<Uuid> = None;
     if patch.status == Some(TaskStatus::Done)
         && current.status != TaskStatus::Done
         && task.recurrence_rule.is_some()
         && task.recurrence_spawned_id.is_none()
-        && let Some(spawned_id) = spawn_recurrence(&mut tx, &task, tz_offset_minutes).await?
     {
-        sqlx::query("UPDATE tasks SET recurrence_spawned_id = $1 WHERE id = $2")
-            .bind(spawned_id)
-            .bind(task_id)
-            .execute(&mut *tx)
-            .await?;
-        // Порождённому экземпляру — синхронизацию календаря (как при создании).
-        let _ = crate::calendar::sync::enqueue_sync(pool, user_id, Some(spawned_id)).await;
+        spawned_id = spawn_recurrence(&mut tx, &task, tz_offset_minutes, remind_offset_min).await?;
+        if let Some(sid) = spawned_id {
+            sqlx::query("UPDATE tasks SET recurrence_spawned_id = $1 WHERE id = $2")
+                .bind(sid)
+                .bind(task_id)
+                .execute(&mut *tx)
+                .await?;
+        }
     }
 
     tx.commit().await?;
+
+    // Внешние side effects после коммита: напоминание и календарная синхронизация.
+    if let Some(sid) = spawned_id {
+        // Пересчитать напоминание для порождённой задачи.
+        let spawned_task = get(pool, user_id, sid).await?;
+        if let Some(spawned) = spawned_task {
+            reminders::reschedule_logged(
+                pool,
+                user_id,
+                &spawned,
+                remind_offset_min,
+                true, // notify_enabled из профиля, но для порождённой берём true
+            )
+            .await;
+        }
+        // Календарная синхронизация для порождённой задачи.
+        let _ = crate::calendar::sync::enqueue_sync(pool, user_id, Some(sid)).await;
+    }
 
     let mut tasks = vec![task];
     attach_priorities(pool, &mut tasks).await?;
@@ -796,6 +816,7 @@ async fn spawn_recurrence(
     conn: &mut sqlx::PgConnection,
     task: &Task,
     tz_offset_minutes: i32,
+    remind_offset_min: i32,
 ) -> Result<Option<Uuid>, TaskRepoError> {
     let Some(rule_text) = task.recurrence_rule.as_deref() else {
         return Ok(None);
@@ -827,6 +848,9 @@ async fn spawn_recurrence(
         TaskStatus::Backlog
     };
 
+    // Пересчитать remind_at для нового экземпляра.
+    let remind_at = default_remind_at(Some(next_due), remind_offset_min);
+
     // Серия: у первого экземпляра series_id NULL — присваиваем id исходной
     // задачи обоим.
     let series_id = task.series_id.unwrap_or(task.id);
@@ -845,7 +869,7 @@ async fn spawn_recurrence(
     .bind(next_start_has_time)
     .bind(rule_text)
     .bind(task.recurrence_mode.as_str())
-    .bind(None::<DateTime<Utc>>) // напоминание пересчитает вызывающий слой
+    .bind(remind_at.map(to_db))
     .bind(next_status.as_str())
     .bind(task.priority)
     .bind(task.tags.clone())
