@@ -30,7 +30,7 @@ ALTER TABLE tasks
   ADD CONSTRAINT tasks_start_has_time_needs_start
   CHECK (NOT start_has_time OR start_at IS NOT NULL);
 
-CREATE TABLE task_subtasks (
+CREATE TABLE IF NOT EXISTS task_subtasks (
   id         UUID PRIMARY KEY DEFAULT gen_random_uuid(),
   task_id    UUID NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
   user_id    UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -41,4 +41,4 @@ CREATE TABLE task_subtasks (
   updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
-CREATE INDEX task_subtasks_task_pos ON task_subtasks (task_id, position, created_at);
+CREATE INDEX IF NOT EXISTS task_subtasks_task_pos ON task_subtasks (task_id, position, created_at);
