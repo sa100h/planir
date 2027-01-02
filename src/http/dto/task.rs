@@ -96,6 +96,13 @@ pub struct CreateTaskRequest {
 }
 
 impl CreateTaskRequest {
+    /// Проверить `recurrenceMode` (если передан); вернуть причину для 422.
+    pub fn validate_recurrence_mode(&self) -> Option<String> {
+        self.recurrence_mode
+            .as_deref()
+            .and_then(validate_recurrence_mode_text)
+    }
+
     /// Собрать доменную задачу (дефолты уже подставлены `serde`).
     pub fn into_new_task(self) -> NewTask {
         NewTask {
@@ -127,6 +134,17 @@ fn parse_recurrence_mode(text: &str) -> Option<RecurrenceMode> {
         "on_due" => Some(RecurrenceMode::OnDue),
         "on_complete" => Some(RecurrenceMode::OnComplete),
         _ => None,
+    }
+}
+
+/// Проверить сырой текст `recurrenceMode` из DTO; вернуть причину отказа для 422.
+fn validate_recurrence_mode_text(text: &str) -> Option<String> {
+    match text {
+        "on_due" | "on_complete" => None,
+        _ => Some(format!(
+            "допустимые значения: on_due, on_complete; получено: {}",
+            text
+        )),
     }
 }
 
@@ -186,6 +204,13 @@ pub struct UpdateTaskRequest {
 }
 
 impl UpdateTaskRequest {
+    /// Проверить `recurrenceMode` (если передан); вернуть причину для 422.
+    pub fn validate_recurrence_mode(&self) -> Option<String> {
+        self.recurrence_mode
+            .as_deref()
+            .and_then(validate_recurrence_mode_text)
+    }
+
     /// Разложить тело на патч домена и список полей к обнулению.
     pub fn into_change(self) -> (TaskPatch, TaskClear) {
         let mut clear = TaskClear::default();

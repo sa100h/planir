@@ -199,6 +199,14 @@ async fn create_task(
     JsonBody(body): JsonBody<CreateTaskRequest>,
 ) -> Result<Response, AppError> {
     let profile = consented_profile(&state, &user).await?;
+    
+    // Валидация recurrenceMode (422 при невалидном значении).
+    if let Some(reason) = body.validate_recurrence_mode() {
+        let mut fields = std::collections::BTreeMap::new();
+        fields.insert("recurrenceMode".to_owned(), reason);
+        return Err(AppError::Validation { fields });
+    }
+    
     let id = body.id;
     let new_task = body.into_new_task();
     new_task.validate_at(Utc::now()).map_err(domain_error)?;
@@ -286,6 +294,14 @@ async fn update_task(
     JsonBody(body): JsonBody<UpdateTaskRequest>,
 ) -> Result<Response, AppError> {
     let profile = consented_profile(&state, &user).await?;
+    
+    // Валидация recurrenceMode (422 при невалидном значении).
+    if let Some(reason) = body.validate_recurrence_mode() {
+        let mut fields = std::collections::BTreeMap::new();
+        fields.insert("recurrenceMode".to_owned(), reason);
+        return Err(AppError::Validation { fields });
+    }
+    
     let task_id = parse_task_id(&id)?;
     let base = base_updated_at(&headers, body.base_updated_at)?;
     let (patch, clear) = body.into_change();
