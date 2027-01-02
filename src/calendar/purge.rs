@@ -36,6 +36,9 @@ use crate::jobs::worker::{JobError, JobFuture, JobHandler};
 /// Вид задачи очереди: чистка календаря при отключении.
 pub const PURGE_JOB_KIND: &str = "calendar.purge";
 
+/// Вид задачи очереди: очистка серверных событий при понижении до read (t_8a0b02a2 · блокер 3).
+pub const CLEANUP_REMOTE_JOB_KIND: &str = "calendar.cleanup_remote";
+
 /// Строка `payload`-а с подключением.
 const KEY_CONNECTION_ID: &str = "connection_id";
 /// Строка `payload`-а с владельцем подключения.
@@ -132,6 +135,117 @@ pub async fn enqueue_purge(
         .await?
         .is_some();
     Ok((job_id, queued))
+}
+
+/// Ключ идемпотентности очистки серверных событий.
+pub fn cleanup_remote_job_key(connection_id: Uuid) -> String {
+    format!("{CLEANUP_REMOTE_JOB_KIND}:{connection_id}")
+}
+
+/// Поставить очистку серверных событий при понижении до read (t_8a0b02a2 · блокер 3).
+///
+/// Возвращает ключ идемпотентности и признак «строка создана сейчас».
+///
+/// # Ошибки
+/// [`AppError::Database`] — сбой запроса.
+pub async fn enqueue_cleanup_remote(
+    pool: &PgPool,
+    user_id: Uuid,
+    connection_id: Uuid,
+) -> Result<(String, bool), AppError> {
+    let job_id = cleanup_remote_job_key(connection_id);
+    let payload = serde_json::json!({
+        KEY_JOB_ID: job_id,
+        KEY_CONNECTION_ID: connection_id.to_string(),
+        KEY_USER_ID: user_id.to_string(),
+    });
+    let queued = queue::enqueue(pool, CLEANUP_REMOTE_JOB_KIND, &payload, chrono::Utc::now())
+        .await?
+        .is_some();
+    Ok((job_id, queued))
+}
+
+/// Удалить из календаря «наши» события, не трогая строку подключения.
+///
+/// Используется при понижении режима до `read` с `cleanupRemote=true`
+/// (t_8a0b02a2 · блокер 3): серверные события удаляются, но подключение
+/// остаётся (пользователь может переключить режим обратно).
+///
+/// # Ошибки
+///
+/// [`PurgeError::Gone`] — подключения нет;
+/// [`PurgeError::Config`]/[`PurgeError::Crypto`] — `config` не разобран;
+/// [`PurgeError::Provider`] — отказ календаря;
+/// [`PurgeError::Database`] — база.
+pub async fn cleanup_remote_events(
+    pool: &PgPool,
+    provider: &dyn CalendarProvider,
+    keyring: Option<&Keyring>,
+    connection_id: Uuid,
+) -> Result<PurgeStats, PurgeError> {
+    let Some(row) = store::load_with_config(pool, connection_id).await? else {
+        return Err(PurgeError::Gone(connection_id));
+    };
+    if row.connection.provider != store::PROVIDER_CALDAV {
+        return Err(PurgeError::Unsupported(row.connection.provider));
+    }
+
+    let params = params_from_config(&row.config, &row.connection.folder, keyring).map_err(
+        |err| match err {
+            SyncError::Crypto(err) => PurgeError::Crypto(err),
+            SyncError::Config(reason) => PurgeError::Config(reason),
+            other => PurgeError::Config(other.to_string()),
+        },
+    )?;
+
+    let events = provider.list(&params, None).await?;
+    let mut stats = PurgeStats {
+        listed: events.len(),
+        ..PurgeStats::default()
+    };
+    for event in &events {
+        // Удаляем только своё: у чужого события маркера нет, и оно не наше.
+        let ours = match parse_events(&event.ics) {
+            Ok(parsed) => parsed.iter().any(|item| item.task_id.is_some()),
+            Err(err) => {
+                tracing::warn!(
+                    %connection_id,
+                    uid = %event.uid,
+                    error = %err,
+                    "calendar.cleanup: событие не разобрано — оставлено как чужое"
+                );
+                stats.unparsable += 1;
+                continue;
+            }
+        };
+        if !ours {
+            stats.foreign += 1;
+            continue;
+        }
+        match provider
+            .delete(&params, &event.uid, event.etag.as_deref())
+            .await
+        {
+            Ok(()) => stats.deleted += 1,
+            // Событие уже исчезло (удалено руками в календаре) — цель достигнута.
+            Err(ProviderError::NotFound) => stats.deleted += 1,
+            Err(err) => return Err(err.into()),
+        }
+    }
+
+    // Локальные привязки и busy-слоты убираем: события удалены с сервера.
+    let dropped = store::drop_events(pool, connection_id).await?;
+    crate::calendar::busy::clear_busy_slots(pool, connection_id).await?;
+    tracing::info!(
+        %connection_id,
+        listed = stats.listed,
+        deleted = stats.deleted,
+        foreign = stats.foreign,
+        unparsable = stats.unparsable,
+        bindings = dropped,
+        "calendar.cleanup: серверные события удалены, строки привязок убраны"
+    );
+    Ok(stats)
 }
 
 /// Удалить из календаря «наши» события, затем строки привязок и подключение.
@@ -310,6 +424,81 @@ impl JobHandler for CalendarPurgeHandler {
                 }
                 Err(err) => {
                     tracing::warn!(%connection_id, error = %err, "calendar.purge: отказ");
+                    Err(job_error(&err))
+                }
+            }
+        })
+    }
+}
+
+/// Обработчик очереди `calendar.cleanup_remote` (t_8a0b02a2 · блокер 3).
+///
+/// Выполняет очистку серверных событий при понижении режима до `read` с
+/// `cleanupRemote=true`. Строка подключения остаётся (пользователь может
+/// переключить режим обратно), удаляются только события с сервера.
+pub struct CalendarCleanupRemoteHandler {
+    /// Пул PostgreSQL.
+    pool: PgPool,
+    /// Провайдер календаря.
+    provider: Arc<dyn CalendarProvider>,
+    /// Ключи конверта секретов.
+    keyring: Option<Keyring>,
+}
+
+impl CalendarCleanupRemoteHandler {
+    /// Обработчик с готовым провайдером и (необязательным) набором ключей.
+    pub fn new(
+        pool: PgPool,
+        provider: Arc<dyn CalendarProvider>,
+        keyring: Option<Keyring>,
+    ) -> Self {
+        Self {
+            pool,
+            provider,
+            keyring,
+        }
+    }
+
+    /// Очистка по конкретному подключению (испытания и ручной запуск).
+    ///
+    /// # Ошибки
+    ///
+    /// Как у [`cleanup_remote_events`].
+    pub async fn cleanup(&self, connection_id: Uuid) -> Result<PurgeStats, PurgeError> {
+        cleanup_remote_events(
+            &self.pool,
+            self.provider.as_ref(),
+            self.keyring.as_ref(),
+            connection_id,
+        )
+        .await
+    }
+}
+
+impl JobHandler for CalendarCleanupRemoteHandler {
+    fn handle<'a>(&'a self, payload: Value) -> JobFuture<'a> {
+        Box::pin(async move {
+            let Some(connection_id) = payload
+                .get(KEY_CONNECTION_ID)
+                .and_then(Value::as_str)
+                .and_then(|raw| Uuid::parse_str(raw).ok())
+            else {
+                return Err(JobError::permanent(
+                    "calendar.cleanup_remote: в payload-е нет connection_id".to_owned(),
+                ));
+            };
+
+            match self.cleanup(connection_id).await {
+                Ok(stats) => {
+                    tracing::info!(%connection_id, deleted = stats.deleted, "calendar.cleanup_remote: сделано");
+                    Ok(())
+                }
+                Err(PurgeError::Gone(_)) => {
+                    tracing::info!(%connection_id, "calendar.cleanup_remote: подключения нет — чистить нечего");
+                    Ok(())
+                }
+                Err(err) => {
+                    tracing::warn!(%connection_id, error = %err, "calendar.cleanup_remote: отказ");
                     Err(job_error(&err))
                 }
             }

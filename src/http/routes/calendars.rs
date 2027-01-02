@@ -212,18 +212,27 @@ async fn update_calendar(
         );
     }
 
-    // Понижение до read: серверные события удаляются только при cleanupRemote=true.
-    // Пока flag обрабатывается в задаче purge (см. purge.rs): read-режим сервер
-    // не трогает, поэтому здесь — только лог-предупреждение для оператора.
+    // Понижение до read: серверные события удаляются только при cleanupRemote=true
+    // (t_8a0b02a2 · блокер 3). Ставится задача calendar.cleanup_remote: воркер
+    // удалит события с сервера, строка подключения останется.
     if new_mode == store::ACCESS_READ && old_mode != store::ACCESS_READ {
         let cleanup = query
             .get("cleanupRemote")
             .map(|v| v == "true")
             .unwrap_or(false);
         if cleanup {
+            // Ставим задачу очистки серверных событий.
+            let (job_id, queued) = crate::calendar::purge::enqueue_cleanup_remote(
+                state.pool(),
+                profile.id,
+                connection_id,
+            )
+            .await?;
             tracing::info!(
                 connection_id = %connection_id,
-                "календарь: понижение до read с cleanupRemote=true — серверные события                  будут удалены при следующем purge (read-режим не трогает сервер)"
+                %job_id,
+                queued,
+                "календарь: понижение до read с cleanupRemote=true — задача очистки поставлена"
             );
         } else {
             tracing::info!(

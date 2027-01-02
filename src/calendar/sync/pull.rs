@@ -334,6 +334,12 @@ async fn sync_busy_slots(
     };
     for slot in &slots {
         // Событие с маркером — наша задача, не чужая занятость (read_write).
+        // t_8a0b02a2 · блокер 2: пропускаем события с TASK_MARKER.
+        if let Some(summary) = slot.summary.as_deref()
+            && summary.contains(crate::calendar::ics::TASK_MARKER)
+        {
+            continue;
+        }
         upsert_busy_slot(
             pool,
             connection_id,
