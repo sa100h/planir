@@ -10,8 +10,8 @@
 
 use chrono::{Duration, TimeZone, Utc};
 use plannir::tasks::domain::{
-    NewTask, RecurrenceMode, RecurrenceRule, TaskClear, TaskPatch, TaskStatus,
-    default_remind_at, next_occurrence,
+    NewTask, RecurrenceMode, RecurrenceRule, TaskClear, TaskPatch, TaskStatus, default_remind_at,
+    next_occurrence,
 };
 use plannir::tasks::repo;
 use sqlx::PgPool;
@@ -31,7 +31,10 @@ fn next_occurrence_on_due_overdue_3_days() {
     let next = next_occurrence(&rule, Some(overdue_due), now, 0, false);
 
     assert!(next > now, "следующий экземпляр должен быть в будущем");
-    assert!(next <= now + Duration::days(1), "on_due должен сдвинуться на ~1 день");
+    assert!(
+        next <= now + Duration::days(1),
+        "on_due должен сдвинуться на ~1 день"
+    );
 }
 
 #[test]
@@ -44,8 +47,16 @@ fn next_occurrence_monthly_31() {
     let next = next_occurrence(&rule, Some(base), now, 0, false);
 
     // В феврале 2024 (високосный) последний день — 29.
-    assert_eq!(next.format("%d").to_string(), "29", "monthly:31 в феврале должен прижаться к 29");
-    assert_eq!(next.format("%m").to_string(), "02", "следующий месяц — февраль");
+    assert_eq!(
+        next.format("%d").to_string(),
+        "29",
+        "monthly:31 в феврале должен прижаться к 29"
+    );
+    assert_eq!(
+        next.format("%m").to_string(),
+        "02",
+        "следующий месяц — февраль"
+    );
 }
 
 #[test]
@@ -58,7 +69,11 @@ fn next_occurrence_monthly_last() {
     let next = next_occurrence(&rule, Some(base), now, 0, false);
 
     // Последний день января — 31.
-    assert_eq!(next.format("%d").to_string(), "31", "monthly:last в январе должен дать 31");
+    assert_eq!(
+        next.format("%d").to_string(),
+        "31",
+        "monthly:last в январе должен дать 31"
+    );
     assert_eq!(next.format("%m").to_string(), "01", "тот же месяц (январь)");
 }
 
@@ -71,7 +86,10 @@ fn next_occurrence_every_3_days() {
     let next = next_occurrence(&rule, Some(now), now, 0, false);
 
     let diff = (next - now).num_hours();
-    assert_eq!(diff, 72, "every:3:days должен сдвинуться на 72 часа (3 дня)");
+    assert_eq!(
+        diff, 72,
+        "every:3:days должен сдвинуться на 72 часа (3 дня)"
+    );
 }
 
 #[test]
@@ -87,14 +105,15 @@ fn next_occurrence_on_complete() {
     // Для daily on_complete: следующий экземпляр — завтра в то же время.
     let expected_hour = now.format("%H").to_string();
     let next_hour = next.format("%H").to_string();
-    assert_eq!(expected_hour, next_hour, "on_complete сохраняет время суток");
+    assert_eq!(
+        expected_hour, next_hour,
+        "on_complete сохраняет время суток"
+    );
 }
 
 #[test]
 fn next_occurrence_no_rule_returns_none() {
     // Нет правила — нет следующего экземпляра.
-    let now = Utc::now();
-    let base = now;
     // Пустая строка — невалидное правило.
     let rule_text = "";
 
@@ -129,11 +148,13 @@ async fn setup_pool() -> Option<PgPool> {
 }
 
 async fn cleanup_user(pool: &PgPool, tg_user_id: i64) {
-    sqlx::query("DELETE FROM task_subtasks WHERE user_id IN (SELECT id FROM users WHERE tg_user_id = $1)")
-        .bind(tg_user_id)
-        .execute(pool)
-        .await
-        .ok();
+    sqlx::query(
+        "DELETE FROM task_subtasks WHERE user_id IN (SELECT id FROM users WHERE tg_user_id = $1)",
+    )
+    .bind(tg_user_id)
+    .execute(pool)
+    .await
+    .ok();
     sqlx::query("DELETE FROM tasks WHERE user_id IN (SELECT id FROM users WHERE tg_user_id = $1)")
         .bind(tg_user_id)
         .execute(pool)
@@ -195,44 +216,42 @@ async fn spawn_recurrence_creates_one_instance() {
     };
     let clear = TaskClear::default();
 
-    let updated = repo::update_with_clear(
-        &pool,
-        user_id,
-        task.id,
-        &patch,
-        &clear,
-        30,
-        0,
-    )
-    .await
-    .expect("задача обновляется")
-    .expect("задача существует");
+    let updated = repo::update_with_clear(&pool, user_id, task.id, &patch, &clear, 30, 0)
+        .await
+        .expect("задача обновляется")
+        .expect("задача существует");
 
     // Проверить: у исходной задачи есть recurrence_spawned_id.
-    assert!(updated.recurrence_spawned_id.is_some(), "исходная задача должна иметь spawned_id");
+    assert!(
+        updated.recurrence_spawned_id.is_some(),
+        "исходная задача должна иметь spawned_id"
+    );
 
     // Проверить: в БД ровно 2 задачи (исходная + порождённая).
-    let count: (i64,) = sqlx::query_as(
-        "SELECT COUNT(*) FROM tasks WHERE user_id = $1",
-    )
-    .bind(user_id)
-    .fetch_one(&pool)
-    .await
-    .expect("подсчёт задач");
+    let count: (i64,) = sqlx::query_as("SELECT COUNT(*) FROM tasks WHERE user_id = $1")
+        .bind(user_id)
+        .fetch_one(&pool)
+        .await
+        .expect("подсчёт задач");
 
-    assert_eq!(count.0, 2, "должно быть ровно 2 задачи (исходная + порождённая)");
+    assert_eq!(
+        count.0, 2,
+        "должно быть ровно 2 задачи (исходная + порождённая)"
+    );
 
     // Проверить: порождённая задача имеет не-NULL remind_at.
     let spawned_id = updated.recurrence_spawned_id.unwrap();
-    let spawned: (Option<chrono::DateTime<chrono::Utc>>,) = sqlx::query_as(
-        "SELECT remind_at FROM tasks WHERE id = $1",
-    )
-    .bind(spawned_id)
-        .fetch_one(&pool)
-        .await
-        .expect("порождённая задача существует");
+    let spawned: (Option<chrono::DateTime<chrono::Utc>>,) =
+        sqlx::query_as("SELECT remind_at FROM tasks WHERE id = $1")
+            .bind(spawned_id)
+            .fetch_one(&pool)
+            .await
+            .expect("порождённая задача существует");
 
-    assert!(spawned.0.is_some(), "порождённая задача должна иметь remind_at");
+    assert!(
+        spawned.0.is_some(),
+        "порождённая задача должна иметь remind_at"
+    );
 
     cleanup_user(&pool, tg_user_id).await;
 }
@@ -279,9 +298,17 @@ async fn spawn_recurrence_copies_subtasks_with_is_done_false() {
         .await
         .expect("подзадачи читаются");
     assert_eq!(subtasks.len(), 1);
-    repo::update_subtask(&pool, user_id, task.id, subtasks[0].id, None, Some(true), None)
-        .await
-        .expect("подзадача обновляется");
+    repo::update_subtask(
+        &pool,
+        user_id,
+        task.id,
+        subtasks[0].id,
+        None,
+        Some(true),
+        None,
+    )
+    .await
+    .expect("подзадача обновляется");
 
     // Перевести задачу в Done.
     let patch = TaskPatch {
@@ -290,27 +317,28 @@ async fn spawn_recurrence_copies_subtasks_with_is_done_false() {
     };
     let clear = TaskClear::default();
 
-    let updated = repo::update_with_clear(
-        &pool,
-        user_id,
-        task.id,
-        &patch,
-        &clear,
-        30,
-        0,
-    )
-    .await
-    .expect("задача обновляется")
-    .expect("задача существует");
+    let updated = repo::update_with_clear(&pool, user_id, task.id, &patch, &clear, 30, 0)
+        .await
+        .expect("задача обновляется")
+        .expect("задача существует");
 
     // Проверить: у порождённой задачи есть подзадача с is_done=false.
-    let spawned_id = updated.recurrence_spawned_id.expect("порождённая задача создана");
+    let spawned_id = updated
+        .recurrence_spawned_id
+        .expect("порождённая задача создана");
     let spawned_subtasks = repo::list_subtasks(&pool, user_id, spawned_id)
         .await
         .expect("подзадачи порождённой задачи читаются");
 
-    assert_eq!(spawned_subtasks.len(), 1, "порождённая задача должна иметь 1 подзадачу");
-    assert!(!spawned_subtasks[0].is_done, "копия подзадачи должна иметь is_done=false");
+    assert_eq!(
+        spawned_subtasks.len(),
+        1,
+        "порождённая задача должна иметь 1 подзадачу"
+    );
+    assert!(
+        !spawned_subtasks[0].is_done,
+        "копия подзадачи должна иметь is_done=false"
+    );
 
     cleanup_user(&pool, tg_user_id).await;
 }
@@ -354,56 +382,34 @@ async fn no_duplicate_on_done_to_todo_to_done() {
     };
     let clear = TaskClear::default();
 
-    let updated = repo::update_with_clear(
-        &pool,
-        user_id,
-        task.id,
-        &patch,
-        &clear,
-        30,
-        0,
-    )
-    .await
-    .expect("задача обновляется в Done")
-    .expect("задача существует");
+    let updated = repo::update_with_clear(&pool, user_id, task.id, &patch, &clear, 30, 0)
+        .await
+        .expect("задача обновляется в Done")
+        .expect("задача существует");
 
-    let spawned_id = updated.recurrence_spawned_id.expect("порождённая задача создана");
+    let spawned_id = updated
+        .recurrence_spawned_id
+        .expect("порождённая задача создана");
 
     // Перевести обратно в Todo.
     let patch = TaskPatch {
         status: Some(TaskStatus::Todo),
         ..Default::default()
     };
-    let _updated = repo::update_with_clear(
-        &pool,
-        user_id,
-        task.id,
-        &patch,
-        &clear,
-        30,
-        0,
-    )
-    .await
-    .expect("задача обновляется в Todo")
-    .expect("задача существует");
+    let _updated = repo::update_with_clear(&pool, user_id, task.id, &patch, &clear, 30, 0)
+        .await
+        .expect("задача обновляется в Todo")
+        .expect("задача существует");
 
     // Перевести снова в Done — не должно породить второй экземпляр.
     let patch = TaskPatch {
         status: Some(TaskStatus::Done),
         ..Default::default()
     };
-    let updated = repo::update_with_clear(
-        &pool,
-        user_id,
-        task.id,
-        &patch,
-        &clear,
-        30,
-        0,
-    )
-    .await
-    .expect("задача обновляется снова в Done")
-    .expect("задача существует");
+    let updated = repo::update_with_clear(&pool, user_id, task.id, &patch, &clear, 30, 0)
+        .await
+        .expect("задача обновляется снова в Done")
+        .expect("задача существует");
 
     // Проверить: всё ещё ровно 2 задачи (исходная + один порождённый).
     let count: (i64,) = sqlx::query_as("SELECT COUNT(*) FROM tasks WHERE user_id = $1")
@@ -413,7 +419,11 @@ async fn no_duplicate_on_done_to_todo_to_done() {
         .expect("подсчёт задач");
 
     assert_eq!(count.0, 2, "не должно быть дубля при done→todo→done");
-    assert_eq!(updated.recurrence_spawned_id, Some(spawned_id), "spawned_id не изменился");
+    assert_eq!(
+        updated.recurrence_spawned_id,
+        Some(spawned_id),
+        "spawned_id не изменился"
+    );
 
     cleanup_user(&pool, tg_user_id).await;
 }
@@ -459,7 +469,10 @@ async fn subtask_crud_and_limit_30() {
 
     // Попытка добавить 31-ю — должна вернуть ошибку (лимит 30).
     let result = repo::create_subtask(&pool, user_id, task.id, "Subtask 31").await;
-    assert!(result.is_err(), "превышение лимита 30 подзадач должно возвращать ошибку");
+    assert!(
+        result.is_err(),
+        "превышение лимита 30 подзадач должно возвращать ошибку"
+    );
 
     // Проверить: ровно 30 подзадач.
     let subtasks = repo::list_subtasks(&pool, user_id, task.id)
@@ -468,9 +481,17 @@ async fn subtask_crud_and_limit_30() {
     assert_eq!(subtasks.len(), 30, "должно быть ровно 30 подзадач");
 
     // Обновить одну подзадачу.
-    repo::update_subtask(&pool, user_id, task.id, subtasks[0].id, None, Some(true), None)
-        .await
-        .expect("подзадача обновляется");
+    repo::update_subtask(
+        &pool,
+        user_id,
+        task.id,
+        subtasks[0].id,
+        None,
+        Some(true),
+        None,
+    )
+    .await
+    .expect("подзадача обновляется");
 
     // Удалить одну подзадачу.
     repo::delete_subtask(&pool, user_id, task.id, subtasks[1].id)
@@ -529,7 +550,10 @@ async fn subtask_title_with_sql_special_chars() {
         .await
         .expect("подзадачи читаются");
     assert_eq!(subtasks.len(), 1);
-    assert_eq!(subtasks[0].title, special_title, "title с SQL-спецсимволами сохранён корректно");
+    assert_eq!(
+        subtasks[0].title, special_title,
+        "title с SQL-спецсимволами сохранён корректно"
+    );
 
     cleanup_user(&pool, tg_user_id).await;
 }
