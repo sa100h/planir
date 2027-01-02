@@ -6,11 +6,12 @@
 //! * (c) TASK_MARKER-фильтр в busy-пути (событие с маркером не попадает в busy_slots);
 //! * (d) PATCH cleanupRemote=true ставит задачу calendar.cleanup_remote.
 
+use axum::response::IntoResponse;
 use std::error::Error;
 use std::sync::Mutex;
 
-use chrono::{DateTime, Duration, Utc};
-use plannir::calendar::caldav::BusySlot;
+use chrono::{DateTime, Duration, TimeZone as _, Utc};
+use plannir::calendar::caldav::{BusySlot, CalDavProvider};
 use plannir::calendar::provider::{
     CalendarProvider, ConnectionParams, ProviderFuture, RemoteEvent,
 };
@@ -43,6 +44,152 @@ async fn live_pool() -> Option<PgPool> {
             eprintln!("[пропуск] PostgreSQL недоступен: {err}");
             None
         }
+    }
+}
+
+/// httpmock 0.8 не знает WebDAV-методы (enum `Method`: GET..PATCH), поэтому
+/// PROPFIND/REPORT мокаются сервером на axum. PROPFIND отвечает 200 (прямой
+/// путь коллекции существует — discovery не нужен). REPORT с `<C:expand>` в
+/// теле (expand-запрос прод-кода) отвечает `expand_status`/`expand_body`;
+/// REPORT без expand (fallback) отвечает `fallback_status`/`fallback_body`.
+/// Ведёт счётчики вызовов, чтобы тест проверял сам факт fallback.
+/// Возвращает (base_url, guard-обработчик сервера).
+async fn start_caldav_server(
+    expand_status: u16,
+    expand_body: String,
+    fallback_status: u16,
+    fallback_body: String,
+) -> (String, tokio::task::JoinHandle<()>) {
+    let expand_counter = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let fallback_counter = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let expand_body_cell = std::sync::Arc::new(expand_body);
+    let fallback_body_cell = std::sync::Arc::new(fallback_body);
+
+    let app = axum::Router::new().fallback(move |req: axum::extract::Request| {
+        let expand_counter = std::sync::Arc::clone(&expand_counter);
+        let fallback_counter = std::sync::Arc::clone(&fallback_counter);
+        let expand_body_cell = std::sync::Arc::clone(&expand_body_cell);
+        let fallback_body_cell = std::sync::Arc::clone(&fallback_body_cell);
+        async move {
+            let method = req.method().clone();
+            if method == "PROPFIND" {
+                return axum::http::Response::builder()
+                    .status(axum::http::StatusCode::OK)
+                    .body(axum::body::Body::from(String::new()))
+                    .unwrap()
+                    .into_response();
+            }
+            let body = axum::body::to_bytes(req.into_body(), 10 * 1024 * 1024)
+                .await
+                .unwrap();
+            let is_expand = String::from_utf8_lossy(&body).contains("<C:expand>");
+            let (status_code, body) = if is_expand {
+                expand_counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                (expand_status, expand_body_cell.as_ref().clone())
+            } else {
+                fallback_counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                (fallback_status, fallback_body_cell.as_ref().clone())
+            };
+            axum::http::Response::builder()
+                .status(axum::http::StatusCode::from_u16(status_code).unwrap())
+                .header("Content-Type", "application/xml; charset=utf-8")
+                .body(axum::body::Body::from(body))
+                .unwrap()
+                .into_response()
+        }
+    });
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let handle = tokio::spawn(async move {
+        if let Err(err) = axum::serve(listener, app).await {
+            eprintln!("caldav test server: {err}");
+        }
+    });
+    (format!("http://127.0.0.1:{port}"), handle)
+}
+
+/// CalDAV-сервер для проверки fallback с точным ответом по телу запроса:
+/// REPORT с `<C:expand>` в теле → `expand_status`; REPORT без expand →
+/// 200 `fallback_body`. Ведёт счётчики вызовов, чтобы тест проверил сам факт
+/// fallback. PROPFIND отвечает 200.
+struct FallbackServer {
+    base_url: String,
+    expand_calls: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    fallback_calls: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    _guard: tokio::task::JoinHandle<()>,
+}
+
+impl FallbackServer {
+    async fn start(expand_status: u16, fallback_body: String) -> Self {
+        let expand_counter = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let fallback_counter = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let body_for_fallback = std::sync::Arc::new(fallback_body);
+        let expand_status_cell = std::sync::Arc::new(expand_status);
+        let expand_counter_closure = std::sync::Arc::clone(&expand_counter);
+        let fallback_counter_closure = std::sync::Arc::clone(&fallback_counter);
+
+        let app = axum::Router::new().fallback(move |req: axum::extract::Request| {
+            let expand_counter = std::sync::Arc::clone(&expand_counter_closure);
+            let fallback_counter = std::sync::Arc::clone(&fallback_counter_closure);
+            let body_for_fallback = std::sync::Arc::clone(&body_for_fallback);
+            let expand_status_cell = std::sync::Arc::clone(&expand_status_cell);
+            async move {
+                let method = req.method().clone();
+                if method == "PROPFIND" {
+                    return axum::http::Response::builder()
+                        .status(axum::http::StatusCode::OK)
+                        .body(axum::body::Body::from(String::new()))
+                        .unwrap()
+                        .into_response();
+                }
+                let body = axum::body::to_bytes(req.into_body(), 10 * 1024 * 1024)
+                    .await
+                    .unwrap();
+                let is_expand = String::from_utf8_lossy(&body).contains("<C:expand>");
+                if is_expand {
+                    expand_counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    axum::http::Response::builder()
+                        .status(axum::http::StatusCode::from_u16(*expand_status_cell).unwrap())
+                        .body(axum::body::Body::from(String::new()))
+                        .unwrap()
+                        .into_response()
+                } else {
+                    fallback_counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    axum::http::Response::builder()
+                        .status(axum::http::StatusCode::OK)
+                        .header("Content-Type", "application/xml; charset=utf-8")
+                        .body(axum::body::Body::from(body_for_fallback.as_ref().clone()))
+                        .unwrap()
+                        .into_response()
+                }
+            }
+        });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let handle = tokio::spawn(async move {
+            if let Err(err) = axum::serve(listener, app).await {
+                eprintln!("caldav test server: {err}");
+            }
+        });
+        Self {
+            base_url: format!("http://127.0.0.1:{port}"),
+            expand_calls: expand_counter,
+            fallback_calls: fallback_counter,
+            _guard: handle,
+        }
+    }
+
+    fn base_url(&self) -> &str {
+        &self.base_url
+    }
+
+    fn expand_calls(&self) -> usize {
+        self.expand_calls.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    fn fallback_calls(&self) -> usize {
+        self.fallback_calls
+            .load(std::sync::atomic::Ordering::SeqCst)
     }
 }
 
@@ -626,14 +773,6 @@ async fn http_busy_window_exactly_90d_passes_90d_plus_1h_fails() -> Result<(), B
 /// `MAX_BUSY_SLOTS` слотов.
 #[tokio::test]
 async fn caldav_max_busy_slots_truncates_to_2000() {
-    let server = httpmock::MockServer::start();
-
-    // Прямой путь коллекции отвечает 200 на PROPFIND — discovery не нужен.
-    server.mock(|when, then| {
-        when.method("PROPFIND").path("/tasks/");
-        then.status(200);
-    });
-
     // 3000 событий в multistatus — больше, чем лимит.
     let start = Utc.with_ymd_and_hms(2026, 1, 1, 10, 0, 0).unwrap();
     let mut multistatus = String::from(
@@ -643,7 +782,8 @@ async fn caldav_max_busy_slots_truncates_to_2000() {
     for i in 0..3000 {
         let day = i / 48;
         let hour = 8 + (i % 48) / 2;
-        let dtstart = start + chrono::Duration::days(day as i64) + chrono::Duration::hours(hour as i64 - 10);
+        let dtstart =
+            start + chrono::Duration::days(day as i64) + chrono::Duration::hours(hour as i64 - 10);
         let dtend = dtstart + chrono::Duration::minutes(30);
         multistatus.push_str(&format!(
             r#"<D:response>
@@ -660,21 +800,15 @@ async fn caldav_max_busy_slots_truncates_to_2000() {
     }
     multistatus.push_str("</D:multistatus>");
 
-    let mock = server.mock(|when, then| {
-        when.method("REPORT").path("/tasks/");
-        then.status(200)
-            .header("Content-Type", "application/xml; charset=utf-8")
-            .body(multistatus);
-    });
-
-    let params = ConnectionParams::new(server.base_url(), "/tasks");
+    // Expand-REPORT отвечает 200 с multistatus (3000 событий) — успех,
+    // fallback не вызывается.
+    let (base_url, _guard) = start_caldav_server(200, multistatus, 200, String::new()).await;
+    let params = ConnectionParams::new(base_url, "/tasks");
     let provider = CalDavProvider::with_timeout(std::time::Duration::from_secs(10));
     let slots = provider
         .list_busy(&params, start, start + chrono::Duration::days(1))
         .await
         .expect("прод-код list_busy_blocking должен отработать");
-
-    mock.assert_hits(1);
     assert_eq!(
         slots.len(),
         plannir::calendar::caldav::MAX_BUSY_SLOTS,
@@ -683,7 +817,10 @@ async fn caldav_max_busy_slots_truncates_to_2000() {
     assert_eq!(slots.len(), 2000);
     assert_eq!(slots[0].uid, "event-0");
     assert_eq!(slots[1999].uid, "event-1999");
-    assert!(slots[1999].starts_at >= slots[0].starts_at, "слоты отсортированы");
+    assert!(
+        slots[1999].starts_at >= slots[0].starts_at,
+        "слоты отсортированы"
+    );
 }
 
 /// (3) Тесты fallback expand при 400/403/501 через httpmock CalDAV.
@@ -696,28 +833,7 @@ async fn caldav_max_busy_slots_truncates_to_2000() {
 /// без expand и что результат (слоты из событий) корректен.
 #[tokio::test]
 async fn caldav_expand_fallback_on_400_403_501() {
-    for &status in &[400, 403, 501] {
-        let server = httpmock::MockServer::start();
-
-        // PROPFIND на коллекцию — 200 (discovery не нужен).
-        server.mock(|when, then| {
-            when.method("PROPFIND").path("/tasks/");
-            then.status(200);
-        });
-
-        // Expand-REPORT (содержит <C:expand>) → статус-код из списка.
-        let expand_mock = server.mock(|when, then| {
-            when.method("REPORT").path("/tasks/");
-            then.status(status);
-        });
-
-        // Fallback: обычный REPORT без expand (тело не содержит <C:expand>) → 200 с multistatus.
-        let fallback_mock = server.mock(|when, then| {
-            when.method("REPORT").path("/tasks/");
-            then.status(200)
-                .header("Content-Type", "application/xml; charset=utf-8")
-                .body(
-                    r#"<?xml version="1.0" encoding="utf-8" ?>
+    let fallback_multistatus = r#"<?xml version="1.0" encoding="utf-8" ?>
 <D:multistatus xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:caldav">
   <D:response>
     <D:href>/tasks/event-fallback.ics</D:href>
@@ -726,12 +842,15 @@ async fn caldav_expand_fallback_on_400_403_501() {
       <D:getetag>"etag-fallback"</D:getetag>
     </D:prop><D:status>HTTP/1.1 200 OK</D:status></D:propstat>
   </D:response>
-</D:multistatus>"#,
-                );
-        });
+</D:multistatus>"#;
 
+    // Прод-код (src/calendar/caldav.rs:829-847) при 400/403/501 на expand
+    // делает fallback на обычный REPORT без expand. Для каждого статуса:
+    // первый REPORT отвечает {status}, второй (fallback) — 200 multistatus.
+    for status in [400u16, 403, 501] {
+        let server = FallbackServer::start(status, fallback_multistatus.to_string()).await;
         let params = ConnectionParams::new(server.base_url(), "/tasks");
-        let provider = plannir::calendar::caldav::CalDavProvider::with_timeout(std::time::Duration::from_secs(10));
+        let provider = CalDavProvider::with_timeout(std::time::Duration::from_secs(10));
         let start = Utc.with_ymd_and_hms(2026, 1, 1, 10, 0, 0).unwrap();
         let end = start + chrono::Duration::hours(1);
 
@@ -740,33 +859,28 @@ async fn caldav_expand_fallback_on_400_403_501() {
             .await
             .expect("прод-код должен вернуть слоты после fallback");
 
-        // Expand-REPORT был вызван (и вернул status).
-        assert_eq!(expand_mock.hits(), 1, "expand-REPORT должен быть вызван");
-        // Fallback REPORT был вызван (200 с multistatus).
-        assert_eq!(fallback_mock.hits(), 1, "fallback REPORT должен быть вызван");
-        // Результат: один слот из fallback-события.
-        assert_eq!(slots.len(), 1, "один слот из fallback");
+        assert_eq!(
+            server.expand_calls(),
+            1,
+            "expand-REPORT должен быть вызван (статус {status})"
+        );
+        assert_eq!(
+            server.fallback_calls(),
+            1,
+            "fallback REPORT должен быть вызван (статус {status})"
+        );
+        assert_eq!(slots.len(), 1, "один слот из fallback (статус {status})");
         assert_eq!(slots[0].uid, "event-fallback");
     }
 }
 
 /// Проверка: при 200 от expand-REPORT fallback НЕ вызывается.
+///
+/// Прод-код (src/calendar/caldav.rs:826) при успехе обрезает результат
+/// expand до MAX_BUSY_SLOTS; fallback (829-847) не срабатывает.
 #[tokio::test]
 async fn caldav_expand_200_skips_fallback() {
-    let server = httpmock::MockServer::start();
-
-    server.mock(|when, then| {
-        when.method("PROPFIND").path("/tasks/");
-        then.status(200);
-    });
-
-    // Expand-REPORT → 200 с одним событием.
-    let expand_mock = server.mock(|when, then| {
-        when.method("REPORT").path("/tasks/");
-        then.status(200)
-            .header("Content-Type", "application/xml; charset=utf-8")
-            .body(
-                r#"<?xml version="1.0" encoding="utf-8" ?>
+    let multistatus = r#"<?xml version="1.0" encoding="utf-8" ?>
 <D:multistatus xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:caldav">
   <D:response>
     <D:href>/tasks/event-ok.ics</D:href>
@@ -775,12 +889,11 @@ async fn caldav_expand_200_skips_fallback() {
       <D:getetag>"etag-ok"</D:getetag>
     </D:prop><D:status>HTTP/1.1 200 OK</D:status></D:propstat>
   </D:response>
-</D:multistatus>"#,
-            );
-    });
+</D:multistatus>"#;
 
+    let server = FallbackServer::start(200, multistatus.to_string()).await;
     let params = ConnectionParams::new(server.base_url(), "/tasks");
-    let provider = plannir::calendar::caldav::CalDavProvider::with_timeout(std::time::Duration::from_secs(10));
+    let provider = CalDavProvider::with_timeout(std::time::Duration::from_secs(10));
     let start = Utc.with_ymd_and_hms(2026, 1, 1, 10, 0, 0).unwrap();
     let end = start + chrono::Duration::hours(1);
 
@@ -789,9 +902,13 @@ async fn caldav_expand_200_skips_fallback() {
         .await
         .expect("прод-код list_busy_blocking должен отработать");
 
-    // Expand-REPORT вызван один раз.
-    assert_eq!(expand_mock.hits(), 1);
-    // Результат: один слот.
+    // Expand-REPORT вызван один раз, fallback — ноль.
+    assert_eq!(server.expand_calls(), 1);
+    assert_eq!(
+        server.fallback_calls(),
+        0,
+        "fallback не должен вызываться при 200"
+    );
     assert_eq!(slots.len(), 1);
     assert_eq!(slots[0].uid, "event-ok");
 }
