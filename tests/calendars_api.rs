@@ -1122,19 +1122,20 @@ async fn busy_returns_bare_array() -> Result<(), Box<dyn Error>> {
     // GET /busy → голый массив (не {"slots": [...]}).
     let from = chrono::Utc::now() - chrono::Duration::days(1);
     let to = chrono::Utc::now() + chrono::Duration::days(1);
+    let enc = |s: &str| s.replace(':', "%3A").replace('+', "%2B");
     let response = harness
         .call(
             Method::GET,
             &format!(
                 "/api/v1/calendars/busy?from={}&to={}",
-                from.to_rfc3339(),
-                to.to_rfc3339()
+                enc(&from.to_rfc3339()),
+                enc(&to.to_rfc3339())
             ),
             uid,
             None,
         )
         .await?;
-    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(response.status(), StatusCode::OK, "busy 200");
     let body: Value = response.json().await?;
     assert!(body.is_array(), "ответ — голый массив, а не обёртка");
     assert_eq!(body.as_array().expect("массив").len(), 2, "два слота");
@@ -1148,8 +1149,8 @@ async fn busy_returns_bare_array() -> Result<(), Box<dyn Error>> {
             Method::GET,
             &format!(
                 "/api/v1/calendars/busy?from={}&to={}",
-                from.to_rfc3339(),
-                to_long.to_rfc3339()
+                enc(&from.to_rfc3339()),
+                enc(&to_long.to_rfc3339())
             ),
             uid,
             None,
