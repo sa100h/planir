@@ -979,3 +979,184 @@ async fn encrypted_connection_is_purged_through_the_keyring() -> Result<(), Box<
     harness.cleanup(user_id).await;
     Ok(())
 }
+
+// ---------------------------------------------------------------------------
+// v0.8.0-3 · t_45356f10: PATCH /api/v1/calendars/{id} и GET /api/v1/calendars/busy
+// ---------------------------------------------------------------------------
+
+/// PATCH с неверным `accessMode` → 422 (не 500 из CHECK-констрейнта).
+#[tokio::test]
+async fn patch_invalid_access_mode_is_422() -> Result<(), Box<dyn Error>> {
+    let Some(harness) = live_app_with_key().await? else {
+        return Ok(());
+    };
+    let uid = unique_uid();
+    let user_id = harness.consented_user(uid).await?;
+
+    // Создать подключение.
+    let (status, body) = harness
+        .create_connection(uid, Harness::caldav_body())
+        .await?;
+    assert_eq!(status, StatusCode::CREATED, "подключение создано: {body}");
+    let connection_id = body["id"].as_str().expect("id подключения").to_owned();
+
+    // PATCH с неверным режимом → 422.
+    let response = harness
+        .call(
+            Method::PATCH,
+            &format!("/api/v1/calendars/{connection_id}"),
+            uid,
+            Some(json!({ "accessMode": "invalid_mode" })),
+        )
+        .await?;
+    assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+
+    // Валидные режимы проходят.
+    for mode in ["read", "write", "read_write"] {
+        let response = harness
+            .call(
+                Method::PATCH,
+                &format!("/api/v1/calendars/{connection_id}"),
+                uid,
+                Some(json!({ "accessMode": mode })),
+            )
+            .await?;
+        assert_eq!(
+            response.status(),
+            StatusCode::OK,
+            "режим {mode} проходит валидацию"
+        );
+    }
+
+    harness.cleanup(user_id).await;
+    Ok(())
+}
+
+/// PATCH на `write` чистит слоты занятости.
+#[tokio::test]
+async fn patch_to_write_clears_busy_slots() -> Result<(), Box<dyn Error>> {
+    let Some(harness) = live_app_with_key().await? else {
+        return Ok(());
+    };
+    let uid = unique_uid();
+    let user_id = harness.consented_user(uid).await?;
+
+    // Создать подключение в режиме read.
+    let mut body = Harness::caldav_body();
+    body["accessMode"] = json!("read");
+    let (status, created) = harness.create_connection(uid, body).await?;
+    assert_eq!(status, StatusCode::CREATED);
+    let connection_id = created["id"].as_str().expect("id").to_owned();
+
+    // Вставить слот занятости напрямую в БД.
+    sqlx::query(
+        "INSERT INTO calendar_busy_slots (connection_id, user_id, remote_uid, starts_at, ends_at) \
+         VALUES ($1, $2, 'slot-to-clear', now(), now() + interval '1 hour')",
+    )
+    .bind(Uuid::parse_str(&connection_id)?)
+    .bind(user_id)
+    .execute(&harness.pool)
+    .await?;
+
+    let slots_before: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM calendar_busy_slots WHERE connection_id = $1")
+            .bind(Uuid::parse_str(&connection_id)?)
+            .fetch_one(&harness.pool)
+            .await?;
+    assert_eq!(slots_before, 1, "слот вставлен");
+
+    // PATCH на write → слоты должны быть очищены.
+    let response = harness
+        .call(
+            Method::PATCH,
+            &format!("/api/v1/calendars/{connection_id}"),
+            uid,
+            Some(json!({ "accessMode": "write" })),
+        )
+        .await?;
+    assert_eq!(response.status(), StatusCode::OK);
+
+    let slots_after: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM calendar_busy_slots WHERE connection_id = $1")
+            .bind(Uuid::parse_str(&connection_id)?)
+            .fetch_one(&harness.pool)
+            .await?;
+    assert_eq!(slots_after, 0, "слоты очищены при переходе на write");
+
+    harness.cleanup(user_id).await;
+    Ok(())
+}
+
+/// GET /api/v1/calendars/busy возвращает голый массив.
+#[tokio::test]
+async fn busy_returns_bare_array() -> Result<(), Box<dyn Error>> {
+    let Some(harness) = live_app_with_key().await? else {
+        return Ok(());
+    };
+    let uid = unique_uid();
+    let user_id = harness.consented_user(uid).await?;
+
+    // Создать подключение.
+    let (status, created) = harness
+        .create_connection(uid, Harness::caldav_body())
+        .await?;
+    assert_eq!(status, StatusCode::CREATED);
+    let connection_id = created["id"].as_str().expect("id").to_owned();
+
+    // Вставить два слота.
+    for i in 0..2 {
+        sqlx::query(
+            "INSERT INTO calendar_busy_slots \
+             (connection_id, user_id, remote_uid, starts_at, ends_at, summary) \
+             VALUES ($1, $2, $3, now() + ($4 || ' hours')::interval, now() + ($4 + 1 || ' hours')::interval, $5)",
+        )
+        .bind(Uuid::parse_str(&connection_id)?)
+        .bind(user_id)
+        .bind(format!("busy-{i}"))
+        .bind(i)
+        .bind(format!("Слот {i}"))
+        .execute(&harness.pool)
+        .await?;
+    }
+
+    // GET /busy → голый массив (не {"slots": [...]}).
+    let from = chrono::Utc::now() - chrono::Duration::days(1);
+    let to = chrono::Utc::now() + chrono::Duration::days(1);
+    let response = harness
+        .call(
+            Method::GET,
+            &format!(
+                "/api/v1/calendars/busy?from={}&to={}",
+                from.to_rfc3339(),
+                to.to_rfc3339()
+            ),
+            uid,
+            None,
+        )
+        .await?;
+    assert_eq!(response.status(), StatusCode::OK);
+    let body: Value = response.json().await?;
+    assert!(body.is_array(), "ответ — голый массив, а не обёртка");
+    assert_eq!(body.as_array().expect("массив").len(), 2, "два слота");
+
+    // Проверка границ: окно > 90 дней → 422.
+    // Важно: from/to в query должны быть в формате, который парсится.
+    // DateTime::to_rfc3339() даёт "2027-01-02T12:34:56.789+00:00" — это валидный RFC3339.
+    let to_long = from + chrono::Duration::days(91);
+    let response = harness
+        .call(
+            Method::GET,
+            &format!(
+                "/api/v1/calendars/busy?from={}&to={}",
+                from.to_rfc3339(),
+                to_long.to_rfc3339()
+            ),
+            uid,
+            None,
+        )
+        .await?;
+    assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+
+    harness.cleanup(user_id).await;
+    Ok(())
+}
