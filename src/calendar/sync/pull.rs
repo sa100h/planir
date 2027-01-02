@@ -148,6 +148,8 @@ impl fmt::Display for SyncStats {
     }
 }
 
+use crate::calendar::ics::TASK_MARKER;
+
 /// Синхронизировать одно подключение целиком.
 ///
 /// # Ошибки
