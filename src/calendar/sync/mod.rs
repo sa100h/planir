@@ -85,6 +85,8 @@ pub use pull::changed_tasks;
 /// Синхронизировать одно подключение целиком.
 pub use pull::sync_connection;
 
+/// Прочитать занятость и записать слоты в БД.
+pub use pull::sync_busy_slots;
 pub use pull::sync_connection_by_mode;
 
 /// Отказ синхронизации.

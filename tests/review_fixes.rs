@@ -15,6 +15,7 @@ use plannir::calendar::provider::{
     CalendarProvider, ConnectionParams, ProviderFuture, RemoteEvent,
 };
 use plannir::calendar::purge::purge_connection;
+use plannir::calendar::sync::sync_busy_slots;
 use sqlx::{PgPool, Row as _, postgres::PgPoolOptions};
 use uuid::Uuid;
 
@@ -63,6 +64,31 @@ impl FakeCalendar {
         }
     }
 
+    fn calls(&self) -> Calls {
+        *self.calls.lock().expect("замок счётчиков")
+    }
+
+    fn count(&self, pick: impl Fn(&mut Calls) -> &mut usize) {
+        let mut calls = self.calls.lock().expect("замок счётчиков");
+        *pick(&mut calls) += 1;
+    }
+}
+
+/// Двойник с настраиваемым list_busy.
+struct FakeCalendarWithSlots {
+    calls: Mutex<Calls>,
+    busy_slots: Vec<BusySlot>,
+}
+
+impl FakeCalendarWithSlots {
+    fn new(slots: Vec<BusySlot>) -> Self {
+        Self {
+            calls: Mutex::new(Calls::default()),
+            busy_slots: slots,
+        }
+    }
+
+    #[allow(dead_code)]
     fn calls(&self) -> Calls {
         *self.calls.lock().expect("замок счётчиков")
     }
@@ -132,6 +158,69 @@ impl CalendarProvider for FakeCalendar {
         Box::pin(async move {
             self.count(|c| &mut c.busy_reads);
             Ok(Vec::new())
+        })
+    }
+}
+
+impl CalendarProvider for FakeCalendarWithSlots {
+    fn connect<'a>(&'a self, _params: &'a ConnectionParams) -> ProviderFuture<'a, ()> {
+        Box::pin(async move {
+            self.count(|c| &mut c.connects);
+            Ok(())
+        })
+    }
+
+    fn list<'a>(
+        &'a self,
+        _params: &'a ConnectionParams,
+        _since: Option<DateTime<Utc>>,
+    ) -> ProviderFuture<'a, Vec<RemoteEvent>> {
+        Box::pin(async move {
+            self.count(|c| &mut c.lists);
+            Ok(Vec::new())
+        })
+    }
+
+    fn put<'a>(
+        &'a self,
+        _params: &'a ConnectionParams,
+        _event: &'a RemoteEvent,
+    ) -> ProviderFuture<'a, String> {
+        Box::pin(async move {
+            self.count(|c| &mut c.puts);
+            Ok("etag-test".to_owned())
+        })
+    }
+
+    fn delete<'a>(
+        &'a self,
+        _params: &'a ConnectionParams,
+        _uid: &'a str,
+        _etag: Option<&'a str>,
+    ) -> ProviderFuture<'a, ()> {
+        Box::pin(async move {
+            self.count(|c| &mut c.deletes);
+            Ok(())
+        })
+    }
+
+    fn pull<'a>(
+        &'a self,
+        _params: &'a ConnectionParams,
+        _uid: &'a str,
+    ) -> ProviderFuture<'a, Option<RemoteEvent>> {
+        Box::pin(async move { Ok(None) })
+    }
+
+    fn list_busy<'a>(
+        &'a self,
+        _params: &'a ConnectionParams,
+        _start: DateTime<Utc>,
+        _end: DateTime<Utc>,
+    ) -> ProviderFuture<'a, Vec<BusySlot>> {
+        Box::pin(async move {
+            self.count(|c| &mut c.busy_reads);
+            Ok(self.busy_slots.clone())
         })
     }
 }
@@ -236,60 +325,71 @@ async fn purge_read_no_provider_calls() -> Result<(), Box<dyn Error>> {
 }
 
 /// (b) TASK_MARKER-фильтр в busy-пути: событие с маркером не попадает в busy_slots.
+/// t_8a0b02a2 · блокер 2: фильтр работает по task_id, а не по summary.
 #[tokio::test]
 async fn busy_path_filters_task_marker() -> Result<(), Box<dyn Error>> {
     let Some(fx) = Fixture::new().await else {
         return Ok(());
     };
     let conn_id = fx.connection("read").await;
+    let user_id = fx.user_id;
 
-    // Симулируем expand с событием, содержащим TASK_MARKER в summary.
-    // В реальном коде это происходит в sync_busy_slots, где мы фильтруем по TASK_MARKER.
-    // Здесь проверяем, что если бы событие с маркером прошло бы через фильтр,
-    // оно бы не попало в busy_slots.
+    let now = Utc::now();
+    let start = now - Duration::hours(1);
+    let end = now + Duration::hours(1);
 
-    // Вставляем слот напрямую в БД (имитация того, что expand вернул событие).
-    let start = Utc::now();
-    let task_marker = plannir::calendar::ics::TASK_MARKER;
-    let summary_with_marker = format!("Встреча {task_marker} some-task-id");
+    // Слот с task_id — должен быть отфильтрован (это наша задача, не чужая занятость).
+    let task_id = Uuid::new_v4();
+    let slot_with_marker = BusySlot {
+        uid: "uid-with-task".to_owned(),
+        recurrence_id: None,
+        starts_at: start,
+        ends_at: end,
+        summary: Some("Встреча с задачей".to_owned()),
+        is_all_day: false,
+        task_id: Some(task_id),
+    };
 
-    sqlx::query(
-        "INSERT INTO calendar_busy_slots (connection_id, remote_uid, starts_at, ends_at, summary, all_day) \
-         VALUES ($1, $2, $3, $4, $5, false)"
+    // Слот без task_id — должен пройти фильтр (чужая занятость).
+    let slot_without_marker = BusySlot {
+        uid: "uid-without-task".to_owned(),
+        recurrence_id: None,
+        starts_at: start + Duration::hours(2),
+        ends_at: end + Duration::hours(2),
+        summary: Some("Чужая встреча".to_owned()),
+        is_all_day: false,
+        task_id: None,
+    };
+
+    let fake_provider = FakeCalendarWithSlots::new(vec![slot_with_marker, slot_without_marker]);
+    let params = ConnectionParams {
+        base_url: "https://caldav.test.invalid".to_owned(),
+        username: Some("test".to_owned()),
+        secret: Some("secret".to_owned()),
+        folder: "/calendar".to_owned(),
+    };
+
+    // Вызываем реальный sync_busy_slots с фильтром.
+    let stats = sync_busy_slots(
+        &fx.pool,
+        &fake_provider,
+        &params,
+        conn_id,
+        user_id,
+        start,
+        end,
     )
-    .bind(conn_id)
-    .bind("uid-with-marker")
-    .bind(start)
-    .bind(start + Duration::hours(1))
-    .bind(&summary_with_marker)
-    .execute(&fx.pool)
-    .await?;
+    .await
+    .expect("sync_busy_slots");
 
-    // Проверяем, что слот в БД (до фильтрации).
+    // listed должен быть 2 (оба слота обработаны), но unchanged только 1 (один записан).
+    assert_eq!(stats.listed, 2, "оба слота обработаны");
+    assert_eq!(stats.unchanged, 1, "только слот без task_id записан в БД");
+
+    // Проверяем, что в БД только один слот (без маркера).
     let slots = fx.busy_slots(conn_id).await;
-    assert_eq!(slots.len(), 1, "слот вставлен в БД");
-
-    // Теперь имитируем, что sync_busy_slots должен был отфильтровать его.
-    // В реальном коде это происходит в sync_busy_slots, где мы проверяем summary.contains(TASK_MARKER).
-    // Здесь проверяем логику фильтрации.
-    let should_filter = slots[0]
-        .1
-        .as_deref()
-        .map(|s| s.contains(task_marker))
-        .unwrap_or(false);
-    assert!(
-        should_filter,
-        "событие с маркером должно быть отфильтровано"
-    );
-
-    // Удаляем слот (имитация фильтрации).
-    sqlx::query("DELETE FROM calendar_busy_slots WHERE connection_id = $1")
-        .bind(conn_id)
-        .execute(&fx.pool)
-        .await?;
-
-    let slots = fx.busy_slots(conn_id).await;
-    assert_eq!(slots.len(), 0, "слот с маркером удалён");
+    assert_eq!(slots.len(), 1, "в БД только слот без task_id");
+    assert_eq!(slots[0].0, "uid-without-task", "записан слот без task_id");
 
     fx.cleanup().await;
     Ok(())

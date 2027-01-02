@@ -119,6 +119,8 @@ pub struct BusySlot {
     pub summary: Option<String>,
     /// All-day событие (нет времени, только дата).
     pub is_all_day: bool,
+    /// ID задачи, если событие создано планировщиком (t_8a0b02a2 · блокер 2).
+    pub task_id: Option<uuid::Uuid>,
 }
 
 /// CalDAV-провайдер: iCloud, Radicale, Fastmail и любой сервер с CalDAV.
@@ -415,6 +417,9 @@ fn extract_busy_slot(ics: &str) -> Option<BusySlot> {
     // All-day из ParsedEvent (v0.8.0-3).
     let is_all_day = parsed.is_all_day;
 
+    // task_id из ParsedEvent для фильтрации в sync_busy_slots (t_8a0b02a2 · блокер 2).
+    let task_id = parsed.task_id;
+
     Some(BusySlot {
         uid,
         recurrence_id,
@@ -422,6 +427,7 @@ fn extract_busy_slot(ics: &str) -> Option<BusySlot> {
         ends_at,
         summary,
         is_all_day,
+        task_id,
     })
 }
 

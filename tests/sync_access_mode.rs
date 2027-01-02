@@ -236,6 +236,7 @@ async fn read_mode_no_mutating_calls() -> Result<(), Box<dyn Error>> {
         ends_at: start + Duration::hours(1),
         summary: Some("Занят".to_owned()),
         is_all_day: false,
+        task_id: None,
     });
 
     let stats = sync_connection_by_mode(&fx.pool, &cal, None, conn_id).await?;
@@ -274,6 +275,7 @@ async fn read_write_reads_busy_and_syncs_tasks() -> Result<(), Box<dyn Error>> {
         ends_at: start + Duration::hours(1),
         summary: Some("Встреча".to_owned()),
         is_all_day: false,
+        task_id: None,
     });
 
     let stats = sync_connection_by_mode(&fx.pool, &cal, None, conn_id).await?;
@@ -310,6 +312,7 @@ async fn rrule_multiple_occurrences_no_unique_conflict() -> Result<(), Box<dyn E
             ends_at: start + Duration::days(i) + Duration::hours(1),
             summary: Some(format!("Встреча {}", i)),
             is_all_day: false,
+            task_id: None,
         });
     }
 
@@ -341,6 +344,7 @@ async fn summary_sql_symbols_safe() -> Result<(), Box<dyn Error>> {
         ends_at: start + Duration::hours(1),
         summary: Some(nasty.to_owned()),
         is_all_day: false,
+        task_id: None,
     });
 
     let stats = sync_connection_by_mode(&fx.pool, &cal, None, conn_id).await?;

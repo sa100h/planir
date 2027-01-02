@@ -306,7 +306,7 @@ async fn expand_params(
 ///
 /// Возвращает статистику: `listed` — сколько вхождений вернул провайдер,
 /// `unchanged` — сколько слотов записано (первый или повторный upsert).
-async fn sync_busy_slots(
+pub async fn sync_busy_slots(
     pool: &PgPool,
     provider: &dyn CalendarProvider,
     params: &ConnectionParams,
@@ -334,10 +334,8 @@ async fn sync_busy_slots(
     };
     for slot in &slots {
         // Событие с маркером — наша задача, не чужая занятость (read_write).
-        // t_8a0b02a2 · блокер 2: пропускаем события с TASK_MARKER.
-        if let Some(summary) = slot.summary.as_deref()
-            && summary.contains(crate::calendar::ics::TASK_MARKER)
-        {
+        // t_8a0b02a2 · блокер 2: пропускаем события с TASK_MARKER (task_id != None).
+        if slot.task_id.is_some() {
             continue;
         }
         upsert_busy_slot(
