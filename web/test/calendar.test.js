@@ -457,6 +457,19 @@ function buttonByRole(root, role) {
   return walk(root);
 }
 
+/** Найти select с данным `data-role` (для access-select). */
+function selectByRole(root, role) {
+  const walk = (node) => {
+    if (node.tag === 'select' && node.attributes?.get?.('data-role') === role) return node;
+    for (const child of node.childNodes) {
+      const found = walk(child);
+      if (found) return found;
+    }
+    return null;
+  };
+  return walk(root);
+}
+
 /** Все кнопки с данным `data-role` (для различения строк с одинаковыми ролями). */
 function buttonsByRole(root, role) {
   const found = [];
@@ -733,4 +746,126 @@ test('флаг занятости держится при перекрытых �
   resolveFirst();
   await settle();
   assert.equal(client.state.syncCalls.length, 2, 'всего два sync-вызова, ни одного дубликата');
+});
+
+// --- Блокер 2 ревью t_60c3425c: write → read требует confirmAction ----------------
+
+/** Очистить document.body от остатков confirm-панелей предыдущих тестов. */
+function cleanBody() {
+  while (document.body.childNodes.length > 0) {
+    document.body.removeChild(document.body.childNodes[0]);
+  }
+}
+
+/**
+ * write → read: понижение прав должно требовать confirmAction.
+ * Без подтверждения PATCH не вызывается.
+ */
+test('права: write → read требует подтверждения confirmAction', async () => {
+  cleanBody();
+  const client = makeClient({
+    connect: () => Promise.resolve(),
+    list: () => ({ calendars: [{ id: 'cal-1', provider: 'caldav', folder: 'Личное', accessMode: 'write' }] }),
+  });
+  const container = new TestNode('div');
+  const screen = createCalendarScreen({ client, container });
+  await screen.mount();
+  await tick();
+
+  // Находим select прав доступа и меняем на read.
+  const select = selectByRole(container, 'access-select');
+  assert.ok(select, 'select [data-role="access-select"] не найден');
+  select.value = 'read';
+  for (const handler of select.listeners.get('change') ?? []) handler({ target: select });
+  await settle();
+
+  // confirmAction должен быть показан — панель на document.body.
+  // Проверяем, что кнопка confirm появилась (значит confirmAction отрисован).
+  const confirmBtn = buttonByRole(document.body, 'confirm');
+  assert.ok(confirmBtn, 'confirmAction не показан при write → read');
+  assert.match(document.body.textContent, /События на сервере не удалятся/, 'в confirmAction нет текста «События на сервере не удалятся»');
+
+  // Отменяем — PATCH не вызывается.
+  click(buttonByRole(document.body, 'cancel'));
+  await settle();
+  assert.equal(client.state.patchCalls.length, 0, 'на «Отмена» PATCH не вызывается');
+});
+
+/**
+ * write → read с подтверждением: PATCH вызывается с правильным телом.
+ */
+test('права: write → read после подтверждения вызывает patchCalendar', async () => {
+  cleanBody();
+  const client = makeClient({
+    connect: () => Promise.resolve(),
+    list: () => ({ calendars: [{ id: 'cal-1', provider: 'caldav', folder: 'Личное', accessMode: 'write' }] }),
+  });
+  const container = new TestNode('div');
+  const screen = createCalendarScreen({ client, container });
+  await screen.mount();
+  await tick();
+
+  const select = selectByRole(container, 'access-select');
+  select.value = 'read';
+  for (const handler of select.listeners.get('change') ?? []) handler({ target: select });
+  await settle();
+
+  // Подтверждаем.
+  click(buttonByRole(document.body, 'confirm'));
+  await settle();
+
+  assert.equal(client.state.patchCalls.length, 1, 'после подтверждения PATCH вызван один раз');
+  assert.equal(client.state.patchCalls[0].id, 'cal-1', 'PATCH отправлен для cal-1');
+  assert.equal(client.state.patchCalls[0].patchData.accessMode, 'read', 'тело PATCH содержит accessMode: read');
+});
+
+/**
+ * read_write → read: понижение требует подтверждения.
+ */
+test('права: read_write → read требует подтверждения', async () => {
+  cleanBody();
+  const client = makeClient({
+    connect: () => Promise.resolve(),
+    list: () => ({ calendars: [{ id: 'cal-1', provider: 'caldav', folder: 'Личное', accessMode: 'read_write' }] }),
+  });
+  const container = new TestNode('div');
+  const screen = createCalendarScreen({ client, container });
+  await screen.mount();
+  await tick();
+
+  const select = selectByRole(container, 'access-select');
+  select.value = 'read';
+  for (const handler of select.listeners.get('change') ?? []) handler({ target: select });
+  await settle();
+
+  const confirmBtn = buttonByRole(document.body, 'confirm');
+  assert.ok(confirmBtn, 'confirmAction не показан при read_write → read');
+  assert.match(document.body.textContent, /События на сервере не удалятся/, 'в confirmAction нет текста «События на сервере не удалятся»');
+
+  click(buttonByRole(document.body, 'cancel'));
+  await settle();
+  assert.equal(client.state.patchCalls.length, 0, 'на «Отмена» PATCH не вызывается');
+});
+
+/**
+ * write → write (без смены): confirmAction не показывается, PATCH не вызывается.
+ */
+test('права: смена на тот же режим не вызывает confirmAction и PATCH', async () => {
+  cleanBody();
+  const client = makeClient({
+    connect: () => Promise.resolve(),
+    list: () => ({ calendars: [{ id: 'cal-1', provider: 'caldav', folder: 'Личное', accessMode: 'write' }] }),
+  });
+  const container = new TestNode('div');
+  const screen = createCalendarScreen({ client, container });
+  await screen.mount();
+  await tick();
+
+  const select = selectByRole(container, 'access-select');
+  select.value = 'write'; // тот же режим
+  for (const handler of select.listeners.get('change') ?? []) handler({ target: select });
+  await settle();
+
+  assert.equal(buttonByRole(document.body, 'confirm'), null, 'confirmAction не показан при смене на тот же режим');
+  assert.equal(client.state.patchCalls.length, 0, 'PATCH не вызван при смене на тот же режим');
 });
