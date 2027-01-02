@@ -800,8 +800,7 @@ async fn caldav_max_busy_slots_truncates_to_2000() {
 #[tokio::test]
 async fn caldav_expand_fallback_on_400_403_501() {
     // ICS через формат с реальными CRLF (\r\n), а не raw-строка с литералом.
-    let fallback_ics =
-        "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//planner test//EN\r\nBEGIN:VEVENT\r\nUID:event-fallback\r\nDTSTART:20260101T100000Z\r\nDTEND:20260101T110000Z\r\nSUMMARY:Fallback event\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+    let fallback_ics = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//planner test//EN\r\nBEGIN:VEVENT\r\nUID:event-fallback\r\nDTSTART:20260101T100000Z\r\nDTEND:20260101T110000Z\r\nSUMMARY:Fallback event\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
     let fallback_multistatus = format!(
         r#"<?xml version="1.0" encoding="utf-8" ?>
 <D:multistatus xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:caldav">
@@ -849,8 +848,7 @@ async fn caldav_expand_fallback_on_400_403_501() {
 #[tokio::test]
 async fn caldav_expand_200_skips_fallback() {
     // ICS через формат с реальными CRLF (\r\n), а не raw-строка с литералом.
-    let ok_ics =
-        "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//planner test//EN\r\nBEGIN:VEVENT\r\nUID:event-ok\r\nDTSTART:20260101T100000Z\r\nDTEND:20260101T110000Z\r\nSUMMARY:OK event\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+    let ok_ics = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//planner test//EN\r\nBEGIN:VEVENT\r\nUID:event-ok\r\nDTSTART:20260101T100000Z\r\nDTEND:20260101T110000Z\r\nSUMMARY:OK event\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
     let multistatus = format!(
         r#"<?xml version="1.0" encoding="utf-8" ?>
 <D:multistatus xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:caldav">
