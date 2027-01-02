@@ -20,8 +20,9 @@ use uuid::Uuid;
 
 use crate::tasks::domain::{
     DomainError, NewTask, RecurrenceMode, RecurrenceRule, Task, TaskClear, TaskPatch,
-    TaskPriorityValue, TaskStatus, axis_values_from_priority, check_recurrence_rule, check_start_at,
-    check_start_has_time, default_remind_at, next_occurrence, priority_from_axis_values,
+    TaskPriorityValue, TaskStatus, axis_values_from_priority, check_recurrence_rule,
+    check_start_at, check_start_has_time, default_remind_at, next_occurrence,
+    priority_from_axis_values,
 };
 
 /// Максимальный размер страницы списка (ТЗ §6: `limit ≤ 100`).
@@ -1039,6 +1040,7 @@ fn task_from_row(row: &PgRow) -> Result<Task, TaskRepoError> {
         recurrence_mode: recurrence_mode.parse()?,
         series_id: row.try_get("series_id")?,
         recurrence_spawned_id: row.try_get("recurrence_spawned_id")?,
+        subtask_counts: None,
         remind_at: row.try_get("remind_at")?,
         status: status.parse()?,
         priority: row.try_get("priority")?,
@@ -1087,6 +1089,185 @@ async fn attach_priorities(pool: &PgPool, tasks: &mut [Task]) -> Result<(), Task
         }
     }
     Ok(())
+}
+
+/// Подзадача задачи (§3.3 v0.8.0).
+#[derive(Debug, Clone, sqlx::FromRow)]
+pub struct SubtaskRow {
+    pub id: Uuid,
+    pub task_id: Uuid,
+    pub user_id: Uuid,
+    pub title: String,
+    pub is_done: bool,
+    pub position: i32,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}
+
+/// Список подзадач задачи (сортировка position, created_at). Чужая задача —
+/// пустой список (изолиция по user_id).
+pub async fn list_subtasks(
+    pool: &PgPool,
+    user_id: Uuid,
+    task_id: Uuid,
+) -> Result<Vec<SubtaskRow>, TaskRepoError> {
+    let rows = sqlx::query_as::<_, SubtaskRow>(
+        "SELECT id, task_id, user_id, title, is_done, position, created_at, updated_at \
+         FROM task_subtasks WHERE user_id = $1 AND task_id = $2 \
+         ORDER BY position, created_at",
+    )
+    .bind(user_id)
+    .bind(task_id)
+    .fetch_all(pool)
+    .await?;
+    Ok(rows)
+}
+
+/// Создать подзадачу. Лимит ≤ 30 на задачу — `TaskRepoError::Domain`.
+/// Возвращает созданную подзадачу.
+pub async fn create_subtask(
+    pool: &PgPool,
+    user_id: Uuid,
+    task_id: Uuid,
+    title: &str,
+) -> Result<SubtaskRow, TaskRepoError> {
+    // Лимит: считать подзадачи задачи.
+    let count: (i64,) = sqlx::query_as("SELECT count(*) FROM task_subtasks WHERE task_id = $1")
+        .bind(task_id)
+        .fetch_one(pool)
+        .await?;
+    if count.0 >= crate::tasks::domain::SUBTASKS_MAX_COUNT {
+        return Err(DomainError::Invalid {
+            fields: std::collections::BTreeMap::from([(
+                "subtasks".to_owned(),
+                format!(
+                    "достигнут лимит подзадач ({})",
+                    crate::tasks::domain::SUBTASKS_MAX_COUNT
+                ),
+            )]),
+        }
+        .into());
+    }
+
+    // Position = max(position)+1.
+    let max_pos: (Option<i32>,) =
+        sqlx::query_as("SELECT max(position) FROM task_subtasks WHERE task_id = $1")
+            .bind(task_id)
+            .fetch_one(pool)
+            .await?;
+    let position = max_pos.0.unwrap_or(0) + 1;
+
+    // Идемпотентность: если передан id (офлайн-очередь) — использовать его.
+    // Здесь id генерирует БД; дедупликация по (task_id, title) не делается —
+    // создание с тем же заголовком Допускается (лимит 30 ограничивает).
+
+    let row = sqlx::query_as::<_, SubtaskRow>(
+        "INSERT INTO task_subtasks (task_id, user_id, title, is_done, position) \
+         VALUES ($1, $2, $3, false, $4) \
+         RETURNING id, task_id, user_id, title, is_done, position, created_at, updated_at",
+    )
+    .bind(task_id)
+    .bind(user_id)
+    .bind(title)
+    .bind(position)
+    .fetch_one(pool)
+    .await?;
+
+    // Все мутации подзадач обновляют tasks.updated_at (§3.3).
+    sqlx::query("UPDATE tasks SET updated_at = now() WHERE id = $1")
+        .bind(task_id)
+        .execute(pool)
+        .await?;
+
+    Ok(row)
+}
+
+/// Частично обновить подзадачу (title/isDone/position). Чужая подзадача —
+/// `Ok(None)` (изолиция по user_id).
+pub async fn update_subtask(
+    pool: &PgPool,
+    user_id: Uuid,
+    task_id: Uuid,
+    sub_id: Uuid,
+    title: Option<&str>,
+    is_done: Option<bool>,
+    position: Option<i32>,
+) -> Result<Option<SubtaskRow>, TaskRepoError> {
+    let row = sqlx::query_as::<_, SubtaskRow>(
+        "UPDATE task_subtasks SET \
+         title = COALESCE($3, title), \
+         is_done = COALESCE($4, is_done), \
+         position = COALESCE($5, position), \
+         updated_at = now() \
+         WHERE user_id = $1 AND task_id = $2 AND id = $6 \
+         RETURNING id, task_id, user_id, title, is_done, position, created_at, updated_at",
+    )
+    .bind(user_id)
+    .bind(task_id)
+    .bind(title)
+    .bind(is_done)
+    .bind(position)
+    .bind(sub_id)
+    .fetch_optional(pool)
+    .await?;
+
+    if row.is_some() {
+        sqlx::query("UPDATE tasks SET updated_at = now() WHERE id = $1")
+            .bind(task_id)
+            .execute(pool)
+            .await?;
+    }
+    Ok(row)
+}
+
+/// Удалить подзадачу. `true` — удалена, `false` — не найдена (чужая).
+pub async fn delete_subtask(
+    pool: &PgPool,
+    user_id: Uuid,
+    task_id: Uuid,
+    sub_id: Uuid,
+) -> Result<bool, TaskRepoError> {
+    let result =
+        sqlx::query("DELETE FROM task_subtasks WHERE user_id = $1 AND task_id = $2 AND id = $3")
+            .bind(user_id)
+            .bind(task_id)
+            .bind(sub_id)
+            .execute(pool)
+            .await?;
+
+    if result.rows_affected() > 0 {
+        sqlx::query("UPDATE tasks SET updated_at = now() WHERE id = $1")
+            .bind(task_id)
+            .execute(pool)
+            .await?;
+        return Ok(true);
+    }
+    Ok(false)
+}
+
+/// Счётчики подзадач по списку задач одним запросом (без N+1):
+/// `(total, done)` на задачу. Отсутствующие задачи — `(0, 0)`.
+pub async fn subtask_counts(
+    pool: &PgPool,
+    user_id: Uuid,
+    task_ids: &[Uuid],
+) -> Result<std::collections::HashMap<Uuid, (i64, i64)>, TaskRepoError> {
+    let mut map = std::collections::HashMap::new();
+    if task_ids.is_empty() {
+        return Ok(map);
+    }
+    let rows = sqlx::query_as::<_, (Uuid, i64, i64)>(
+        "SELECT task_id, count(*), count(*) FILTER (WHERE is_done) \
+         FROM task_subtasks WHERE user_id = $1 AND task_id = ANY($2) GROUP BY task_id",
+    )
+    .bind(user_id)
+    .bind(task_ids)
+    .fetch_all(pool)
+    .await?;
+    for (task_id, total, done) in rows {
+        map.insert(task_id, (total, done));
+    }
+    Ok(map)
 }
 
 /// Тип даты-времени, которым оперирует репозиторий (для удобства вызывающих).

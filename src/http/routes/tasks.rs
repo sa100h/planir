@@ -79,6 +79,14 @@ pub fn router() -> Router<AppState> {
                 .delete(delete_task),
         )
         .route("/api/v1/tasks/{id}/status", patch(change_status))
+        .route(
+            "/api/v1/tasks/{id}/subtasks",
+            get(list_subtasks).post(create_subtask),
+        )
+        .route(
+            "/api/v1/tasks/{id}/subtasks/{sub_id}",
+            patch(update_subtask).delete(delete_subtask),
+        )
 }
 
 /// Извлечь `base_updated_at` из заголовка `If-Unmodified-Since` (приоритет)
@@ -127,6 +135,15 @@ fn ensure_fresh(task: &Task, base: Option<DateTime<Utc>>) -> Option<Response> {
     }
 }
 
+/// Сериализовать задачу с `subtaskCounts: {done, total}` (§3.3). Счётчики
+/// берутся из [`Task::subtask_counts`]; если они не заполнены — `{0, 0}`.
+fn task_json(task: &Task) -> Json<serde_json::Value> {
+    let mut value = serde_json::to_value(task).expect("задача сериализуется");
+    let (done, total) = task.subtask_counts.unwrap_or((0, 0));
+    value["subtaskCounts"] = json!({"done": done, "total": total});
+    Json(value)
+}
+
 /// `GET /api/v1/tasks` — страница задач с фильтрами и курсором.
 ///
 /// # Ошибки
@@ -139,9 +156,16 @@ async fn list_tasks(
 ) -> Result<Json<TaskListResponse>, AppError> {
     let profile = consented_profile(&state, &user).await?;
     let filter = query.parse()?;
-    let slice = repo::list(state.pool(), profile.id, &filter)
+    let mut slice = repo::list(state.pool(), profile.id, &filter)
         .await
         .map_err(task_error)?;
+    // Счётчики подзадач страницы — одним запросом (§3.3, без N+1).
+    let ids: Vec<Uuid> = slice.tasks.iter().map(|t| t.id).collect();
+    if let Ok(counts) = repo::subtask_counts(state.pool(), profile.id, &ids).await {
+        for task in &mut slice.tasks {
+            task.subtask_counts = counts.get(&task.id).copied();
+        }
+    }
     Ok(Json(TaskListResponse::new(slice)))
 }
 
@@ -189,7 +213,7 @@ async fn create_task(
             .map_err(task_error)?
     {
         if existing.user_id == profile.id {
-            return Ok((StatusCode::OK, Json(existing)).into_response());
+            return Ok((StatusCode::OK, task_json(&existing)).into_response());
         }
         return Err(AppError::Conflict("id задачи занят".to_owned()));
     }
@@ -219,7 +243,7 @@ async fn create_task(
     // больше нет. Дебаунс и отсутствие подключения отработаны внутри
     // `enqueue_sync`, отказ очереди виден в логе.
     sync::enqueue_sync_logged(state.pool(), profile.id, Some(task.id)).await;
-    Ok((StatusCode::CREATED, Json(task)).into_response())
+    Ok((StatusCode::CREATED, task_json(&task)).into_response())
 }
 
 /// `GET /api/v1/tasks/{id}` — задача пользователя.
@@ -231,14 +255,18 @@ async fn get_task(
     State(state): State<AppState>,
     user: AuthUser,
     Path(id): Path<String>,
-) -> Result<Json<Task>, AppError> {
+) -> Result<Response, AppError> {
     let profile = consented_profile(&state, &user).await?;
     let task_id = parse_task_id(&id)?;
-    let task = repo::get(state.pool(), profile.id, task_id)
+    let mut task = repo::get(state.pool(), profile.id, task_id)
         .await
         .map_err(task_error)?
         .ok_or(AppError::NotFound)?;
-    Ok(Json(task))
+    // Счётчики подзадач — одним запросом (§3.3).
+    if let Ok(counts) = repo::subtask_counts(state.pool(), profile.id, &[task_id]).await {
+        task.subtask_counts = counts.get(&task_id).copied();
+    }
+    Ok(task_json(&task).into_response())
 }
 
 /// `PUT /api/v1/tasks/{id}` — частичное обновление.
@@ -273,7 +301,7 @@ async fn update_task(
     }
 
     if patch.is_empty() && clear.is_empty() {
-        return Ok(Json(current).into_response());
+        return Ok(task_json(&current).into_response());
     }
 
     let tz_offset_minutes = crate::users::repo::get_tz_offset_minutes(state.pool(), profile.id)
@@ -307,7 +335,193 @@ async fn update_task(
     // без срока события не держит. Дебаунс и отсутствие подключения — внутри
     // `enqueue_sync`.
     sync::enqueue_sync_logged(state.pool(), profile.id, Some(task.id)).await;
-    Ok(Json(task).into_response())
+    Ok(task_json(&task).into_response())
+}
+
+/// `GET /api/v1/tasks/{id}/subtasks` — список подзадач задачи (§3.3).
+///
+/// Сортировка `position, created_at`. Чужая/несуществующая задача — пустой
+/// список (изолиция по `user_id`; 404 не отдаём, чтобы не раскрывать наличие
+/// чужих задач).
+async fn list_subtasks(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Path(id): Path<String>,
+) -> Result<Json<serde_json::Value>, AppError> {
+    let profile = consented_profile(&state, &user).await?;
+    let task_id = parse_task_id(&id)?;
+    let subtasks = repo::list_subtasks(state.pool(), profile.id, task_id)
+        .await
+        .map_err(task_error)?;
+    let items: Vec<serde_json::Value> = subtasks
+        .iter()
+        .map(|s| {
+            json!({
+                "id": s.id,
+                "title": s.title,
+                "isDone": s.is_done,
+                "position": s.position,
+                "updatedAt": s.updated_at,
+            })
+        })
+        .collect();
+    Ok(Json(json!({"subtasks": items})))
+}
+
+/// Тело `POST /api/v1/tasks/{id}/subtasks`.
+#[derive(Deserialize)]
+struct CreateSubtaskRequest {
+    title: String,
+    /// Опциональный id для идемпотентности офлайн-очереди (не используется —
+    /// id генерирует БД; поле принимаётся, чтобы не ломать клиентов).
+    #[serde(default)]
+    #[allow(dead_code)]
+    id: Option<Uuid>,
+}
+
+/// `POST /api/v1/tasks/{id}/subtasks` — создать подзадачу; 201 + подзадача.
+///
+/// Лимит ≤ 30 подзадач на задачу — 422. Чужая/несуществующая задача — 404.
+async fn create_subtask(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Path(id): Path<String>,
+    JsonBody(body): JsonBody<CreateSubtaskRequest>,
+) -> Result<Response, AppError> {
+    let profile = consented_profile(&state, &user).await?;
+    let task_id = parse_task_id(&id)?;
+    // Задача должна существовать и быть своей (иначе 404, не 422).
+    let Some(_task) = repo::get(state.pool(), profile.id, task_id)
+        .await
+        .map_err(task_error)?
+    else {
+        return Err(AppError::NotFound);
+    };
+    let title = body.title.trim();
+    if title.is_empty() {
+        return Err(AppError::Validation {
+            fields: std::collections::BTreeMap::from([(
+                "title".to_owned(),
+                "название подзадачи не может быть пустым".to_owned(),
+            )]),
+        });
+    }
+    if title.chars().count() > crate::tasks::domain::SUBTASK_TITLE_MAX_LEN {
+        return Err(AppError::Validation {
+            fields: std::collections::BTreeMap::from([(
+                "title".to_owned(),
+                format!(
+                    "название подзадачи не длиннее {} символов",
+                    crate::tasks::domain::SUBTASK_TITLE_MAX_LEN
+                ),
+            )]),
+        });
+    }
+    let subtask = repo::create_subtask(state.pool(), profile.id, task_id, title)
+        .await
+        .map_err(task_error)?;
+    sync::enqueue_sync_logged(state.pool(), profile.id, Some(task_id)).await;
+    Ok((
+        StatusCode::CREATED,
+        Json(json!({
+            "id": subtask.id,
+            "title": subtask.title,
+            "isDone": subtask.is_done,
+            "position": subtask.position,
+            "updatedAt": subtask.updated_at,
+        })),
+    )
+        .into_response())
+}
+
+/// Тело `PATCH /api/v1/tasks/{id}/subtasks/{sub_id}`.
+#[derive(Deserialize)]
+struct UpdateSubtaskRequest {
+    #[serde(default)]
+    title: Option<String>,
+    #[serde(default)]
+    is_done: Option<bool>,
+    #[serde(default)]
+    position: Option<i32>,
+}
+
+/// `PATCH /api/v1/tasks/{id}/subtasks/{sub_id}` — обновить подзадачу; 200.
+///
+/// Чужая подзадача/задача — 404. Невалидный title — 422.
+async fn update_subtask(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Path((id, sub_id)): Path<(String, String)>,
+    JsonBody(body): JsonBody<UpdateSubtaskRequest>,
+) -> Result<Response, AppError> {
+    let profile = consented_profile(&state, &user).await?;
+    let task_id = parse_task_id(&id)?;
+    let sub_uuid = parse_task_id(&sub_id)?;
+    // Валидация title, если передан.
+    if let Some(title) = body.title.as_deref() {
+        let trimmed = title.trim();
+        if trimmed.is_empty() {
+            return Err(AppError::Validation {
+                fields: std::collections::BTreeMap::from([(
+                    "title".to_owned(),
+                    "название подзадачи не может быть пустым".to_owned(),
+                )]),
+            });
+        }
+        if trimmed.chars().count() > crate::tasks::domain::SUBTASK_TITLE_MAX_LEN {
+            return Err(AppError::Validation {
+                fields: std::collections::BTreeMap::from([(
+                    "title".to_owned(),
+                    format!(
+                        "название подзадачи не длиннее {} символов",
+                        crate::tasks::domain::SUBTASK_TITLE_MAX_LEN
+                    ),
+                )]),
+            });
+        }
+    }
+    let subtask = repo::update_subtask(
+        state.pool(),
+        profile.id,
+        task_id,
+        sub_uuid,
+        body.title.as_deref().map(str::trim),
+        body.is_done,
+        body.position,
+    )
+    .await
+    .map_err(task_error)?
+    .ok_or(AppError::NotFound)?;
+    sync::enqueue_sync_logged(state.pool(), profile.id, Some(task_id)).await;
+    Ok(Json(json!({
+        "id": subtask.id,
+        "title": subtask.title,
+        "isDone": subtask.is_done,
+        "position": subtask.position,
+        "updatedAt": subtask.updated_at,
+    }))
+    .into_response())
+}
+
+/// `DELETE /api/v1/tasks/{id}/subtasks/{sub_id}` — удалить подзадачу; 204.
+///
+/// Чужая подзадача/задача — 404.
+async fn delete_subtask(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Path((id, sub_id)): Path<(String, String)>,
+) -> Result<Response, AppError> {
+    let profile = consented_profile(&state, &user).await?;
+    let task_id = parse_task_id(&id)?;
+    let sub_uuid = parse_task_id(&sub_id)?;
+    let deleted = repo::delete_subtask(state.pool(), profile.id, task_id, sub_uuid)
+        .await
+        .map_err(task_error)?;
+    if !deleted {
+        return Err(AppError::NotFound);
+    }
+    sync::enqueue_sync_logged(state.pool(), profile.id, Some(task_id)).await;
+    Ok(StatusCode::NO_CONTENT.into_response())
 }
 
 /// `PATCH /api/v1/tasks/{id}/status` — смена статуса.
@@ -350,7 +564,7 @@ async fn change_status(
     // статуса ставит синхронизацию — тот же триггер, что у голосового
     // подтверждения. Дебаунс и отсутствие подключения — внутри `enqueue_sync`.
     sync::enqueue_sync_logged(state.pool(), profile.id, Some(task.id)).await;
-    Ok(Json(task).into_response())
+    Ok(task_json(&task).into_response())
 }
 
 /// `DELETE /api/v1/tasks/{id}` — удалить задачу.

@@ -294,30 +294,24 @@ impl RecurrenceRule {
             if rest == "last" {
                 return Ok(Self::MonthlyLast);
             }
-            let day = rest
-                .parse::<u32>()
-                .map_err(|_| invalid())
-                .and_then(|day| {
-                    if (1..=31).contains(&day) {
-                        Ok(day)
-                    } else {
-                        Err(invalid())
-                    }
-                })?;
+            let day = rest.parse::<u32>().map_err(|_| invalid()).and_then(|day| {
+                if (1..=31).contains(&day) {
+                    Ok(day)
+                } else {
+                    Err(invalid())
+                }
+            })?;
             return Ok(Self::MonthlyDay(day));
         }
         if let Some(rest) = text.strip_prefix("every:") {
             let (n_str, unit) = rest.rsplit_once(':').ok_or_else(invalid)?;
-            let n: u32 = n_str
-                .parse()
-                .map_err(|_| invalid())
-                .and_then(|n| {
-                    if (1..=365).contains(&n) {
-                        Ok(n)
-                    } else {
-                        Err(invalid())
-                    }
-                })?;
+            let n: u32 = n_str.parse().map_err(|_| invalid()).and_then(|n| {
+                if (1..=365).contains(&n) {
+                    Ok(n)
+                } else {
+                    Err(invalid())
+                }
+            })?;
             return match unit {
                 "days" => Ok(Self::EveryNDays(n)),
                 "weeks" => Ok(Self::EveryNWeeks(n)),
@@ -351,11 +345,12 @@ impl RecurrenceRule {
 }
 
 /// Режим порождения следующего повтора (§3.2 v0.8.0).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RecurrenceMode {
     /// От исходного срока: следующий экземпляр берётся от `due_at`, сдвинутый
     /// до первого шага строго в будущем (просрочка не плодит пачку копий).
+    #[default]
     OnDue,
     /// От момента закрытия: следующий экземпляр берётся от `now`, с сохранением
     /// локального времени суток.
@@ -399,11 +394,7 @@ fn days_in_month(year: i32, month: u32) -> u32 {
         4 | 6 | 9 | 11 => 30,
         2 => {
             let leap = (year % 4 == 0 && year % 100 != 0) || year % 400 == 0;
-            if leap {
-                29
-            } else {
-                28
-            }
+            if leap { 29 } else { 28 }
         }
         _ => 0,
     }
@@ -453,12 +444,8 @@ pub fn next_occurrence(
     };
     let (time, date) = if due_has_time {
         (
-            chrono::NaiveTime::from_hms_opt(
-                base_local.hour(),
-                base_local.minute(),
-                0,
-            )
-            .unwrap_or_default(),
+            chrono::NaiveTime::from_hms_opt(base_local.hour(), base_local.minute(), 0)
+                .unwrap_or_default(),
             base_local.date(),
         )
     } else {
@@ -545,8 +532,7 @@ fn advance_once(
         RecurrenceRule::Yearly => {
             let next_year = date.year() + 1;
             let day = clamp_day_of_month(next_year, date.month(), date.day());
-            let d = chrono::NaiveDate::from_ymd_opt(next_year, date.month(), day)
-                .unwrap_or(date);
+            let d = chrono::NaiveDate::from_ymd_opt(next_year, date.month(), day).unwrap_or(date);
             d.and_time(time)
         }
         RecurrenceRule::EveryNDays(n) => date
@@ -568,7 +554,6 @@ fn next_month(year: i32, month: u32) -> (i32, u32) {
         (year, month + 1)
     }
 }
-
 
 /// Значение задачи по одной категории (ось) приоритетов.
 ///
@@ -628,6 +613,11 @@ pub struct Task {
     /// задачи с повтором — гарантия идемпотентности порождения.
     #[serde(default)]
     pub recurrence_spawned_id: Option<Uuid>,
+    /// Счётчики подзадач (done, total); заполняется маршрутами одним запросом.
+    /// В ответе API отдаётся как `subtaskCounts: {done, total}` (см.
+    /// `http::routes::tasks::task_json`).
+    #[serde(skip)]
+    pub subtask_counts: Option<(i64, i64)>,
     /// Когда напомнить (`due_at − offset` по умолчанию).
     pub remind_at: Option<DateTime<Utc>>,
     /// Статус.
@@ -825,9 +815,9 @@ impl TaskPatch {
         if let Some(message) = check_start_at(self.start_at, self.due_at) {
             fields.insert("start_at".to_owned(), message);
         }
-        if let Some(message) = check_recurrence_rule(
-            self.recurrence_rule.as_ref().and_then(|r| r.as_deref()),
-        ) {
+        if let Some(message) =
+            check_recurrence_rule(self.recurrence_rule.as_ref().and_then(|r| r.as_deref()))
+        {
             fields.insert("recurrence_rule".to_owned(), message);
         }
         finish(fields)
@@ -1016,10 +1006,14 @@ pub fn check_start_at(
 
 /// Проверка флага «старт с явным часом» (§3.6 v0.8.0): `start_has_time = true`
 /// требует `start_at`; без старта флаг недопустим.
-pub fn check_start_has_time(start_has_time: bool, start_at: Option<DateTime<Utc>>) -> Option<String> {
+pub fn check_start_has_time(
+    start_has_time: bool,
+    start_at: Option<DateTime<Utc>>,
+) -> Option<String> {
     if start_has_time && start_at.is_none() {
         return Some(
-            "startHasTime: true требует startAt (время начала задаётся вместе со стартом)".to_owned(),
+            "startHasTime: true требует startAt (время начала задаётся вместе со стартом)"
+                .to_owned(),
         );
     }
     None

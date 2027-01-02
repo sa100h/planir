@@ -104,9 +104,7 @@ impl CreateTaskRequest {
             due_at: self.due_at,
             due_has_time: self.due_has_time.unwrap_or(self.due_at.is_some()),
             start_at: self.start_at,
-            start_has_time: self
-                .start_has_time
-                .unwrap_or(self.start_at.is_some()),
+            start_has_time: self.start_has_time.unwrap_or(self.start_at.is_some()),
             recurrence_rule: self.recurrence_rule,
             recurrence_mode: self
                 .recurrence_mode
@@ -735,6 +733,11 @@ mod tests {
             due_at: None,
             due_has_time: false,
             start_at: None,
+            start_has_time: false,
+            recurrence_rule: None,
+            recurrence_mode: crate::tasks::domain::RecurrenceMode::default(),
+            series_id: None,
+            recurrence_spawned_id: None,
             remind_at: None,
             status: TaskStatus::Backlog,
             priority: DEFAULT_PRIORITY,
