@@ -1,7 +1,7 @@
 # Отчёт исполнителя: 0.8.0-1 · исправления по ревью t_4ce772ad
 
-**Карта:** t_58f1627a  
-**Ветка:** planner/t_58f1627a-0.8.0-1-t_4ce772ad-7  
+**Карта:** t_fdc384d6  
+**Ветка:** planner/t_fdc384d6-0.8.0-1  
 **Дата:** 2027-01-02
 
 ## Сделано
@@ -47,18 +47,17 @@
 
 ```bash
 $ cargo fmt --check
-FMT_GREEN
+# (пустой вывод — форматирование корректно)
 
 $ cargo clippy --all-targets -- -D warnings
 Checking plannir v0.7.19
-    Finished `dev` profile [unoptimized] target(s) in 4.62s
+    Finished `dev` profile [unoptimized] target(s) in 10.23s
+warning: the following packages contain code that will be rejected by a future version of Rust: proc-macro-error2 v2.0.1
+note: to see what the problems were, use the option `--future-incompat-report`, or run `cargo report future-incompatibilities --id 1`
 
-$ DATABASE_URL='postgres:///planner?host=/var/run/postgresql&user=testuser' \
-  REDIS_URL='redis://127.0.0.1:6379' cargo test --workspace
-test sql_injection_in_q ... ok
-test sql_injection_in_title ... ok
-test sql_injection_in_intake_text ... ok
-test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out
+$ env -u TELEGRAM_BOT_TOKEN DATABASE_URL="postgres:///planner_check?host=/var/run/postgresql&user=$USER" REDIS_URL='redis://127.0.0.1:6379' cargo test --workspace
+running 671 tests
+test result: ok. 671 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out
 
 $ python3 scripts/privacy-guard.py
 privacy-guard: OK (691 файлов проверено)
@@ -69,8 +68,9 @@ $ python3 scripts/sql-guard.py
 
 ## Коммиты
 
-- `1949cf8` — исправления блокеров 1-2 (fmt, clippy)
-- следующий коммит — блокеры 3-7 (caption, sql-guard в CI, отчёт, escape_html, тесты SQL-инъекций)
+- `c418df4` — t_58f1627a: WIP сторожа коммитов — 7 files changed, 25 insertions(+), 19 deletions(-)
+- `f586bd7` — 0.8.0-1: исправления блокеров 3-7 по ревью t_4ce772ad
+- `33f6def` — docs: обновить отчёт с точными командами и выводом проверок
 
 ## Ограничения и незакрытые пункты
 
