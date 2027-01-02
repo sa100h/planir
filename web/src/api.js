@@ -350,9 +350,23 @@ export function createApiClient({
     listCalendars: (options) => request('GET', '/calendars', options),
     connectCalendar: (payload, options) =>
       request('POST', '/calendars', { ...options, body: payload }),
+    /** 0.8.0: сменить права/имя у существующего подключения (ТЗ §3.4). */
+    patchCalendar: (id, patch, options = {}) =>
+      request('PATCH', `/calendars/${encodeURIComponent(String(id ?? ''))}`, { ...options, body: patch }),
+    /** 0.8.0: занятость пользователя в окне from/to (ТЗ §3.4, v0.8.0-3). */
+    listBusy: (query = {}, options = {}) => request('GET', '/calendars/busy', { ...options, query }),
     syncCalendar: (id, options) =>
       request('POST', `/calendars/${id}/sync`, options),
     deleteCalendar: (id, options) => request('DELETE', `/calendars/${id}`, options),
+    /** 0.8.0: подзадачи (чек-лист) карточки (ТЗ §3.3). */
+    listSubtasks: (taskId, options) =>
+      request('GET', `/tasks/${encodeURIComponent(String(taskId ?? ''))}/subtasks`, options),
+    createSubtask: (taskId, payload, options) =>
+      request('POST', `/tasks/${encodeURIComponent(String(taskId ?? ''))}/subtasks`, { ...options, body: payload }),
+    patchSubtask: (taskId, subtaskId, patch, options) =>
+      request('PATCH', `/tasks/${encodeURIComponent(String(taskId ?? ''))}/subtasks/${encodeURIComponent(String(subtaskId ?? ''))}`, { ...options, body: patch }),
+    deleteSubtask: (taskId, subtaskId, options) =>
+      request('DELETE', `/tasks/${encodeURIComponent(String(taskId ?? ''))}/subtasks/${encodeURIComponent(String(subtaskId ?? ''))}`, options),
     /**
      * PWA-вход (§3.2–3.3). `startPwaLogin`/`getPwaStatus` — публичные роуты
      * (без авторизации); остальное — обычные API с существующей авторизацией.

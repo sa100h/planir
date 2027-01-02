@@ -40,6 +40,7 @@ import {
   visibleTasks,
 } from './logic.js';
 import { createDataLayer } from '../../offline/data.js';
+import { createSubtaskOutbox } from '../../offline/outbox.js';
 import {
   doneTask,
   editSelectedTask,
@@ -232,7 +233,7 @@ function focusSearchInput(container) {
  * @param {string} [options.view] начальная раскладка: 'list' (дефолт) или 'matrix'.
  * @returns {{mount: () => Promise<void>, reload: () => Promise<void>}}
  */
-export function createBacklogScreen({ client, container, view = 'list', now = () => new Date(), data = null, outbox = null } = {}) {
+export function createBacklogScreen({ client, container, view = 'list', now = () => new Date(), data = null, outbox = null, offlineStore = null } = {}) {
   const state = initialState();
   state.filters = loadSavedFilters();
   // Перестроить матрицу (подписи + распределение задач) при смене категорий
@@ -243,6 +244,9 @@ export function createBacklogScreen({ client, container, view = 'list', now = ()
   // Офлайн-слой данных: read-through кэш над API (ТЗ §5.3). Если не передан —
   // деградированный (без IndexedDB) слой над тем же клиентом.
   const dataLayer = data ?? createDataLayer({ api: client });
+  // Офлайн-операции подзадач (0.8.0): при офлайне mутации ставятся в outbox.
+  // createSubtaskOutbox принимает тот же store, что и createOutbox.
+  const subtaskOutbox = (offlineStore && outbox) ? createSubtaskOutbox({ store: offlineStore }) : null;
   // Поддерживаемые экраном раскладки — VIEW_IDS; любой другой id
   // (например сохранённый ещё не реализованный) — список.
   state.view = normalizeView(view);
@@ -280,11 +284,25 @@ export function createBacklogScreen({ client, container, view = 'list', now = ()
     state.subtasksLoading = true;
     try {
       const res = await client.get(`/tasks/${task.id}/subtasks`);
+      const list = Array.isArray(res?.subtasks) ? res.subtasks : [];
       if (state.selected?.id === task.id) {
-        state.subtasks = Array.isArray(res?.subtasks) ? res.subtasks : [];
+        state.subtasks = list;
+      }
+      // Кэш подзадач (0.8.0): офлайн открываем карточку — список уже есть.
+      if (list.length > 0) {
+        dataLayer.putSubtasks?.(task.id, list);
       }
     } catch {
-      // нет сети — остаётся заглушка «список шагов загрузится при появлении сети»
+      // Нет сети: читаем кэш подзадач (0.8.0). Пустой кэш — остаётся
+      // заглушка «список шагов загрузится при появлении сети».
+      try {
+        const cached = await dataLayer.getSubtasks?.(task.id);
+        if (state.selected?.id === task.id && Array.isArray(cached) && cached.length > 0) {
+          state.subtasks = cached.map((s) => ({ ...s, _pending: Boolean(s._pending) }));
+        }
+      } catch {
+        // кэш best effort
+      }
     } finally {
       state.subtasksLoading = false;
       if (state.selected?.id === task.id) render();
@@ -292,6 +310,11 @@ export function createBacklogScreen({ client, container, view = 'list', now = ()
   }
 
   const handlers = {
+    // Офлайн-путь подзадач (0.8.0): мутации уходят в outbox (state.offline
+    // переключается баннером и online/offline-событиями); онлайн — через API.
+    subtaskOffline() {
+      return Boolean(state.offline) && Boolean(subtaskOutbox?.patchSubtask);
+    },
     onOpen: (opened) => {
       state.selected = opened;
       state.editDraft = draftFromTask(opened);
@@ -419,29 +442,66 @@ export function createBacklogScreen({ client, container, view = 'list', now = ()
       }
     },
     // ── 0.8.0: подзадачи открытой карточки ──────────────────────────────────
+    // Мутации: онлайн — сразу в API и кэш; офлайн — в outbox (subtask_add/patch/delete).
+    // `state.offline` переключается баннером и online/offline-событиями;
+    // outbox-постановка идемпотентна (client id), поэтому при онлайне она
+    // безвредна — но по умолчанию идём через API, как и было в 0.7.x.
     onSubtaskToggle: (sub, isDone) => {
       if (!state.selected || !Array.isArray(state.subtasks)) return;
       state.subtasks = state.subtasks.map((s) => (s.id === sub.id ? { ...s, isDone } : s));
-      client.patch(`/tasks/${state.selected.id}/subtasks/${sub.id}`, { isDone }).catch(() => {});
+      const taskId = state.selected.id;
+      if (handlers.subtaskOffline()) {
+        subtaskOutbox.patchSubtask(sub, { isDone })
+          .then(() => dataLayer.putSubtasks(taskId, state.subtasks ?? []))
+          .catch(() => {});
+      } else {
+        client.patch(`/tasks/${taskId}/subtasks/${sub.id}`, { isDone })
+          .then(() => dataLayer.putSubtasks(taskId, state.subtasks ?? []))
+          .catch(() => {});
+      }
       render();
     },
     onSubtaskAdd: (title) => {
       if (!state.selected) return;
       const temp = { id: `tmp-${Date.now()}`, title, isDone: false, position: state.subtasks?.length ?? 0 };
       state.subtasks = [...(state.subtasks ?? []), temp];
-      client.post(`/tasks/${state.selected.id}/subtasks`, { title })
-        .then((created) => {
-          if (created?.id && Array.isArray(state.subtasks)) {
-            state.subtasks = state.subtasks.map((s) => (s.id === temp.id ? { ...s, id: created.id } : s));
-          }
-        })
-        .catch(() => {});
+      const taskId = state.selected.id;
+      if (handlers.subtaskOffline()) {
+        // Офлайн: клиентский id для идемпотентности, операция в outbox.
+        const clientId = globalThis.crypto?.randomUUID?.() ?? `st-${Date.now().toString(36)}`;
+        subtaskOutbox.addSubtask(taskId, title, { id: clientId, position: temp.position })
+          .then((local) => {
+            if (Array.isArray(state.subtasks)) {
+              state.subtasks = state.subtasks.map((s) => (s.id === temp.id ? { ...s, id: local.id, clientId: local.clientId } : s));
+              dataLayer.putSubtasks(taskId, state.subtasks);
+            }
+          })
+          .catch(() => {});
+      } else {
+        client.post(`/tasks/${taskId}/subtasks`, { title })
+          .then((created) => {
+            if (created?.id && Array.isArray(state.subtasks)) {
+              state.subtasks = state.subtasks.map((s) => (s.id === temp.id ? { ...s, id: created.id } : s));
+              dataLayer.putSubtasks(taskId, state.subtasks);
+            }
+          })
+          .catch(() => {});
+      }
       render();
     },
     onSubtaskDelete: (sub) => {
       if (!state.selected || !Array.isArray(state.subtasks)) return;
       state.subtasks = state.subtasks.filter((s) => s.id !== sub.id);
-      client.del(`/tasks/${state.selected.id}/subtasks/${sub.id}`).catch(() => {});
+      const taskId = state.selected.id;
+      if (handlers.subtaskOffline()) {
+        subtaskOutbox.deleteSubtask(sub)
+          .then(() => dataLayer.putSubtasks(taskId, state.subtasks ?? []))
+          .catch(() => {});
+      } else {
+        client.del(`/tasks/${taskId}/subtasks/${sub.id}`)
+          .then(() => dataLayer.putSubtasks(taskId, state.subtasks ?? []))
+          .catch(() => {});
+      }
       render();
     },
     onSubtaskMove: (sub, dir) => {
@@ -452,6 +512,22 @@ export function createBacklogScreen({ client, container, view = 'list', now = ()
       const next = [...state.subtasks];
       [next[index], next[target]] = [next[target], next[index]];
       state.subtasks = next.map((s, i) => ({ ...s, position: i }));
+      // Порядок — тоже правка: сохраняем в кэш и (онлайн) в API.
+      const moved = state.subtasks.find((s) => s.id === sub.id);
+      const taskId = state.selected.id;
+      if (!moved || String(moved.id).startsWith('tmp-')) {
+        render();
+        return;
+      }
+      if (handlers.subtaskOffline()) {
+        subtaskOutbox.patchSubtask(moved, { position: moved.position })
+          .then(() => dataLayer.putSubtasks(taskId, state.subtasks ?? []))
+          .catch(() => {});
+      } else {
+        client.patch(`/tasks/${taskId}/subtasks/${moved.id}`, { position: moved.position })
+          .then(() => dataLayer.putSubtasks(taskId, state.subtasks ?? []))
+          .catch(() => {});
+      }
       render();
     },
     onSearchToggle: () => {

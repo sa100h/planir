@@ -9,7 +9,7 @@
 // Здесь не выполняется никаких запросов: вызывающий код (экран) решает,
 // отправить ли запрос сразу или поставить операцию в outbox.
 
-export const OPS = ['create', 'update', 'status', 'delete'];
+export const OPS = ['create', 'update', 'status', 'delete', 'subtask_add', 'subtask_patch', 'subtask_delete'];
 
 /** Определение сетевых ошибок/таймаутов: запрос не дошёл до сервера. */
 export function isNetworkError(error) {
@@ -130,4 +130,131 @@ export function createOutbox({ store, onChange = null }) {
   }
 
   return { enqueueCreate, enqueueUpdate, enqueueStatus, enqueueDelete, pendingCount };
+}
+
+// ── 0.8.0: операции подзадач ──────────────────────────────────────────────
+//
+// Подзадачи (чек-лист карточки) мутируются офлайн через тот же outbox:
+//   - subtask_add    — новый шаг; у клиента свой `id` (клиентский ключ для
+//                     идемпотентности: сервер принимает `{ id, taskId, title }`
+//                     и при повторе отдаёт уже созданный шаг);
+//   - subtask_patch  — правка шага (isDone / title / position);
+//   - subtask_delete — удаление шага.
+//
+// Кэш подзадач держится в store `subtasks` (store.js, DB_VERSION 2).
+
+/** Клиентский id шага (для идемпотентности subtask_add). */
+export function subtaskClientId() {
+  if (globalThis.crypto?.randomUUID) {
+    return globalThis.crypto.randomUUID();
+  }
+  return `st-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+}
+
+/**
+ * Постановщик операций подзадач (0.8.0). Работает поверх того же outbox.
+ *
+ * @param {object} options
+ * @param {object} options.store из createOfflineStore().
+ * @param {((event: object) => void)|null} [options.onChange] вызов после постановки/удаления.
+ */
+export function createSubtaskOutbox({ store, onChange = null }) {
+  if (!store || typeof store !== 'object') {
+    throw new Error('createSubtaskOutbox: нужен store (web/src/offline/store.js)');
+  }
+
+  function notify(kind, seq, taskId) {
+    if (typeof onChange === 'function') {
+      try {
+        onChange({ kind, seq, taskId });
+      } catch {
+        // уведомление — best effort
+      }
+    }
+  }
+
+  /**
+   * Офлайн-добавление шага. `id` — клиентский ключ идемпотентности;
+   * шаг сразу кладётся в кэш `subtasks`, операция — в outbox.
+   * @param {string|number} taskId задача.
+   * @param {string} title заголовок шага.
+   * @param {object} [options] { id?, position? }
+   */
+  async function addSubtask(taskId, title, { id = subtaskClientId(), position = null } = {}) {
+    if (!taskId || !title) {
+      throw new Error('addSubtask: нужны taskId и title');
+    }
+    const trimmed = String(title).trim();
+    if (!trimmed) {
+      throw new Error('addSubtask: пустой заголовок шага');
+    }
+    const local = {
+      id,
+      taskId,
+      title: trimmed,
+      isDone: false,
+      position: position ?? 0,
+      _pending: true,
+      clientId: id,
+    };
+    await store.put('subtasks', local);
+    const seq = await store.enqueue({
+      op: 'subtask_add',
+      taskId,
+      payload: { id, title: trimmed, position: position ?? 0, clientId: id },
+      baseUpdatedAt: null,
+    });
+    notify('subtask_add', seq, taskId);
+    return local;
+  }
+
+  /**
+   * Офлайн-правка шага (isDone/title/position).
+   * @param {object} subtask подзадача из кэша.
+   * @param {object} patch правки.
+   */
+  async function patchSubtask(subtask, patch) {
+    if (!subtask || !subtask.id || subtask.taskId === undefined || subtask.taskId === null) {
+      throw new Error('patchSubtask: нужна подзадача (subtask)');
+    }
+    if (subtask.id.startsWith('tmp-') && !subtask.clientId) {
+      // временный шаг без постановки: его ещё нет ни на сервере, ни в outbox
+      throw new Error('patchSubtask: временный шаг ещё не добавлен');
+    }
+    const merged = { ...subtask, ...(patch ?? {}), _pending: true };
+    await store.put('subtasks', merged);
+    const seq = await store.enqueue({
+      op: 'subtask_patch',
+      taskId: subtask.taskId,
+      payload: { id: subtask.id, ...(patch ?? {}) },
+      baseUpdatedAt: null,
+    });
+    notify('subtask_patch', seq, subtask.taskId);
+    return merged;
+  }
+
+  /** Офлайн-удаление шага: кэш чистится сразу, сервер — при отправке. */
+  async function deleteSubtask(subtask) {
+    if (!subtask || !subtask.id || subtask.taskId === undefined || subtask.taskId === null) {
+      throw new Error('deleteSubtask: нужна подзадача (subtask)');
+    }
+    const clientId = subtask.clientId ?? (subtask.id.startsWith('tmp-') ? subtask.id : null);
+    await store.delete('subtasks', subtask.id);
+    if (clientId && subtask.id.startsWith('tmp-')) {
+      // временный шаг (ещё не отправлен) — просто убираем из кэша:
+      // на сервере его нет, ставить операцию нечего.
+      notify('subtask_delete', -1, subtask.taskId);
+      return null;
+    }
+    const seq = await store.enqueue({
+      op: 'subtask_delete',
+      taskId: subtask.taskId,
+      payload: { id: subtask.id },
+      baseUpdatedAt: null,
+    });
+    notify('subtask_delete', seq, subtask.taskId);
+    return null;
+  }
+
+  return { addSubtask, patchSubtask, deleteSubtask };
 }

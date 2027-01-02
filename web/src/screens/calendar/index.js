@@ -19,7 +19,7 @@
 import { el, mount } from '../../components/dom.js';
 import { confirmAction } from '../../components/confirm.js';
 import { createDataLayer } from '../../offline/data.js';
-import { renderCalendarList, renderConnectionForm, CONNECTION_HINT } from './sections.js';
+import { renderCalendarList, renderConnectionForm, CONNECTION_HINT, ACCESS_MODES } from './sections.js';
 import { createPullToRefresh } from '../../components/pull-to-refresh.js';
 
 // Переносим подсказку формы из sections.js, чтобы внешний импорт не менялся.
@@ -174,6 +174,52 @@ export function createCalendarScreen({ client, container, data = null }) {
     }
   }
 
+  /**
+   * Сменить права у существующего подключения (0.8.0, ТЗ §3.4).
+   * Понижение прав подтверждается: события на сервере НЕ удаляются,
+   * но при `read`/`write` планир перестаёт записывать/читать часть данных.
+   */
+  async function patchAccess(calendar, nextMode) {
+    if (state.busyIds.has(calendar.id)) return;
+    const current = calendar.accessMode ?? 'write';
+    if (nextMode === current) return;
+    const modeLabel = (id) => ACCESS_MODES.find((m) => m.id === id)?.label ?? id;
+    // Понижение = смена режима на «read» или «write» из любого более высокого режима:
+    //   • read → write (пропущено чтение), read_write → write (пропущено чтение),
+    //   • write → read (пропущена запись), read_write → read (пропущена запись).
+    // Блокер 2 ревью t_60c3425c: write → read шёл без confirmAction, потому что
+    // проверка ограничивалась current === 'read_write'. Любое понижение до read
+    // требует подтверждения с текстом «события на сервере не удаляются».
+    const downgrade = (nextMode === 'read' && current !== 'read') || (current === 'read_write' && nextMode === 'write');
+    if (downgrade) {
+      const confirmed = await confirmAction({
+        title: 'Понизить права?',
+        text: `Режим сменится на «${modeLabel(nextMode)}». События на сервере не удалятся, но ${
+          nextMode === 'read'
+            ? 'задачи перестанут записываться в этот календарь'
+            : 'занятость перестанет читаться'
+        }.`,
+        confirmLabel: 'Понизить',
+      });
+      if (!confirmed) return;
+    }
+    state.syncedId = null;
+    state.actionError = null;
+    state.busyIds.add(calendar.id);
+    render();
+    let rejected = false;
+    try {
+      await client.patchCalendar(calendar.id, { accessMode: nextMode });
+    } catch (error) {
+      rejected = true;
+      state.actionError = error?.userMessage || error?.message || 'Неизвестная ошибка.';
+    } finally {
+      state.busyIds.delete(calendar.id);
+    }
+    if (rejected) { render(); return; }
+    await load();
+  }
+
   /** Отключить подключение (P7-T4c-3): запросить confirmAction, затем только DELETE. */
   async function deleteCalendar(id) {
     if (state.busyIds.has(id)) {
@@ -221,7 +267,7 @@ export function createCalendarScreen({ client, container, data = null }) {
         className: 'screen',
         children: [
           el('h2', { text: 'Календарь' }),
-          renderCalendarList({ state, onRetry: () => load(), onSync: (id) => syncCalendar(id), onDelete: (id) => deleteCalendar(id) }),
+          renderCalendarList({ state, onRetry: () => load(), onSync: (id) => syncCalendar(id), onDelete: (id) => deleteCalendar(id), onPatchAccess: (cal, mode) => patchAccess(cal, mode) }),
           renderConnectionForm({
             state,
             onConnect: () => connect(),
