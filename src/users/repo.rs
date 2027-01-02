@@ -221,6 +221,21 @@ pub async fn get_tz_offset_minutes(pool: &PgPool, user_id: Uuid) -> Result<Optio
     Ok(value)
 }
 
+/// Включены ли уведомления пользователя по UUID записи.
+///
+/// `None` — строки нет; вызывающий берёт дефолт (`true`) — уведомления по
+/// умолчанию включены (см. `DEFAULT NOTIFY_ENABLED` в схеме).
+///
+/// # Ошибки
+/// `AppError::Database` — сбой запроса.
+pub async fn get_notify_enabled(pool: &PgPool, user_id: Uuid) -> Result<Option<bool>, AppError> {
+    let value: Option<bool> = sqlx::query_scalar("SELECT notify_enabled FROM users WHERE id = $1")
+        .bind(user_id)
+        .fetch_optional(pool)
+        .await?;
+    Ok(value)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
