@@ -70,7 +70,7 @@ await page.waitForSelector('.task-item', { timeout: 15000 });
 // Помочь IndexedDB: положить «призрак» в кэш задач (store 'tasks').
 await page.evaluate(() => {
   return new Promise((resolve, reject) => {
-    const request = indexedDB.open('planir-pwa', 1);
+    const request = indexedDB.open('planir-pwa', 2);
     request.onupgradeneeded = () => {
       const db = request.result;
       if (!db.objectStoreNames.contains('tasks')) {
@@ -123,7 +123,7 @@ assert.ok(!ghostAppeared.appeared, '«призрак» не должен поя�
 // Перезагрузить страницу с пустым кэшем, но с «призраком» в IndexedDB.
 await page.evaluate(() => {
   return new Promise((resolve, reject) => {
-    const request = indexedDB.open('planir-pwa', 1);
+    const request = indexedDB.open('planir-pwa', 2);
     request.onsuccess = () => {
       const db = request.result;
       const transaction = db.transaction(['tasks'], 'readwrite');

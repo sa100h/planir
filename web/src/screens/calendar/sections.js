@@ -67,8 +67,38 @@ function deleteButton(calendar, busyIds, onDelete) {
   });
 }
 
+/**
+ * Меню прав у существующего подключения (0.8.0, ТЗ §3.4): режим меняет
+ * `PATCH /calendars/{id}` с телом `{ accessMode }`. События на сервере НЕ
+ * удаляются — поэтому при понижении прав спрашиваем подтверждение.
+ */
+export function accessMenu(calendar, busyIds, onPatchAccess) {
+  const busy = busyIds.has(calendar.id);
+  const current = calendar.accessMode ?? 'write';
+  return el('select', {
+    className: 'select access-select',
+    attrs: {
+      'data-role': 'access-select',
+      'data-calendar-id': String(calendar.id),
+      'aria-label': 'Права доступа',
+      disabled: busy ? 'disabled' : null,
+    },
+    on: {
+      change: (event) => {
+        onPatchAccess(calendar, event.target.value);
+      },
+    },
+    children: ACCESS_MODES.map((item) =>
+      el('option', {
+        attrs: { value: item.id, selected: item.id === current ? 'selected' : null },
+        text: item.label,
+      }),
+    ),
+  });
+}
+
 /** Строка подключения: провайдер, папка, активность, последние синхронизации. */
-function renderCalendarRow(calendar, busyIds, onSync, onDelete) {
+function renderCalendarRow(calendar, busyIds, onSync, onDelete, onPatchAccess = null) {
   const statusText = calendar.active === false ? ' · отключён' : '';
   const lastSyncText = calendar.lastSyncAt
     ? ` · синхронизировался: ${formatFull(calendar.lastSyncAt)}`
@@ -85,6 +115,7 @@ function renderCalendarRow(calendar, busyIds, onSync, onDelete) {
       el('div', {
         className: 'calendar-actions',
         children: [
+          ...(onPatchAccess ? [accessMenu(calendar, busyIds, onPatchAccess)] : []),
           syncButton(calendar, busyIds, onSync),
           deleteButton(calendar, busyIds, onDelete),
         ],
@@ -94,7 +125,7 @@ function renderCalendarRow(calendar, busyIds, onSync, onDelete) {
 }
 
 /** Список подключений — строкой на каждое подключение. */
-export function renderCalendarList({ state, onRetry, onSync, onDelete }) {
+export function renderCalendarList({ state, onRetry, onSync, onDelete, onPatchAccess = null }) {
   const statusLines = syncStatusBlock(state);
   const actionErrorEl = actionErrorBlock(state);
   const top =
@@ -116,7 +147,7 @@ export function renderCalendarList({ state, onRetry, onSync, onDelete }) {
       ? el('ul', {
           className: 'calendar-list',
           children: state.calendars.map((calendar) =>
-            renderCalendarRow(calendar, state.busyIds, onSync, onDelete),
+            renderCalendarRow(calendar, state.busyIds, onSync, onDelete, onPatchAccess),
           ),
         })
       : null;
@@ -140,8 +171,8 @@ export function renderCalendarList({ state, onRetry, onSync, onDelete }) {
   }
 
   return bottom || state.error
-    ? el('div', { className: 'calendar-list-with-error', children: [bottom ?? null, el('ul', { className: 'calendar-list', children: state.calendars.map((calendar) => renderCalendarRow(calendar, state.busyIds, onSync, onDelete)) })] })
-    : el('ul', { className: 'calendar-list', children: state.calendars.map((calendar) => renderCalendarRow(calendar, state.busyIds, onSync, onDelete)) });
+    ? el('div', { className: 'calendar-list-with-error', children: [bottom ?? null, el('ul', { className: 'calendar-list', children: state.calendars.map((calendar) => renderCalendarRow(calendar, state.busyIds, onSync, onDelete, onPatchAccess)) })] })
+    : el('ul', { className: 'calendar-list', children: state.calendars.map((calendar) => renderCalendarRow(calendar, state.busyIds, onSync, onDelete, onPatchAccess)) });
 }
 
 /** Форма подключения CalDAV. */

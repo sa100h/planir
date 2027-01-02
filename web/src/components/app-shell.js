@@ -103,6 +103,7 @@ function createScreens({ client, dataLayer, offlineStore, outbox, isStandalone, 
       data: dataLayer,
       container: body,
       outbox,
+      offlineStore,
       view,
     }),
     // После создания задачи показываем список: он и есть ответ на «что
