@@ -50,13 +50,18 @@ $ cargo fmt --check
 FMT_GREEN
 
 $ cargo clippy --all-targets -- -D warnings
-Clippy зелёный (0 warnings)
+Checking plannir v0.7.19
+    Finished `dev` profile [unoptimized] target(s) in 4.62s
 
-$ cargo test --workspace
-test result: ok. 288 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out
+$ DATABASE_URL='postgres:///planner?host=/var/run/postgresql&user=testuser' \
+  REDIS_URL='redis://127.0.0.1:6379' cargo test --workspace
+test sql_injection_in_q ... ok
+test sql_injection_in_title ... ok
+test sql_injection_in_intake_text ... ok
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out
 
 $ python3 scripts/privacy-guard.py
-privacy-guard: OK (689 файлов проверено)
+privacy-guard: OK (691 файлов проверено)
 
 $ python3 scripts/sql-guard.py
 ✓ SQL-гейт: конкатенация SQL не найдена.
