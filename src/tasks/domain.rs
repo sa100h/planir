@@ -494,7 +494,7 @@ fn advance_once(
             .unwrap_or_else(|| date.and_time(time)),
         RecurrenceRule::WeeklyDays(days) => {
             // Ближайший указанный день недели строго после `date`.
-            let current = date.weekday().num_days_from_monday() as u32; // 0..=6 (Пн..Вс)
+            let current = date.weekday().num_days_from_monday(); // 0..=6 (Пн..Вс)
             let mut delta = 7usize;
             for step in 1..=7usize {
                 let candidate = (current as usize + step) % 7;

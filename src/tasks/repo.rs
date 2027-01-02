@@ -737,7 +737,7 @@ pub async fn update_with_clear(
     .bind(current.status.as_str())
     .bind(clear.start_at)
     .bind(patch.due_has_time)
-    .bind(patch.recurrence_rule.as_ref().map(|r| r.as_deref()).flatten())
+    .bind(patch.recurrence_rule.as_ref().and_then(|r| r.as_deref()))
     .bind(clear.recurrence_rule)
     .bind(patch.recurrence_mode.map(RecurrenceMode::as_str))
     .bind(patch.start_has_time)
@@ -764,20 +764,17 @@ pub async fn update_with_clear(
     }
 
     // Порождение следующего экземпляра серии при переходе в Done (§3.2).
-    let mut spawned: Option<Uuid> = None;
     if patch.status == Some(TaskStatus::Done)
         && current.status != TaskStatus::Done
         && task.recurrence_rule.is_some()
         && task.recurrence_spawned_id.is_none()
+        && let Some(spawned_id) = spawn_recurrence(&mut tx, &task, tz_offset_minutes).await?
     {
-        spawned = spawn_recurrence(&mut *tx, &task, tz_offset_minutes).await?;
-        if let Some(spawned_id) = spawned {
-            sqlx::query("UPDATE tasks SET recurrence_spawned_id = $1 WHERE id = $2")
-                .bind(spawned_id)
-                .bind(task_id)
-                .execute(&mut *tx)
-                .await?;
-        }
+        sqlx::query("UPDATE tasks SET recurrence_spawned_id = $1 WHERE id = $2")
+            .bind(spawned_id)
+            .bind(task_id)
+            .execute(&mut *tx)
+            .await?;
     }
 
     tx.commit().await?;
