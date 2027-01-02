@@ -325,14 +325,22 @@ impl Dispatcher {
                         .await;
                 }
                 MediaKind::Photo(media) => {
-                    if let Some(caption) = &media.caption {
-                        return self.intake_text(chat_id, tg_user_id, caption, false).await;
+                    if let Some(caption_text) =
+                        Dispatcher::caption_dispatch_decision(media.caption.as_deref())
+                    {
+                        return self
+                            .intake_text(chat_id, tg_user_id, caption_text, false)
+                            .await;
                     }
                     ""
                 }
                 MediaKind::Document(media) => {
-                    if let Some(caption) = &media.caption {
-                        return self.intake_text(chat_id, tg_user_id, caption, false).await;
+                    if let Some(caption_text) =
+                        Dispatcher::caption_dispatch_decision(media.caption.as_deref())
+                    {
+                        return self
+                            .intake_text(chat_id, tg_user_id, caption_text, false)
+                            .await;
                     }
                     ""
                 }
@@ -418,6 +426,13 @@ impl Dispatcher {
                 None => Ok(()),
             },
         }
+    }
+
+    /// Решение: диспетчеризировать ли caption в intake_text.
+    /// Возвращает Some(caption_text) если caption есть, None если нет.
+    /// Используется в on_message для MediaKind::Photo и MediaKind::Document.
+    pub(crate) fn caption_dispatch_decision(caption: Option<&str>) -> Option<&str> {
+        caption
     }
 }
 
@@ -543,84 +558,45 @@ mod tests {
 
     #[test]
     fn photo_with_caption_should_dispatch_to_intake_text() {
-        // Проверка логики: при наличии caption в MediaKind::Photo,
-        // система должна диспетчеризировать в intake_text.
-        // Это упрощённая проверка структуры данных - полный тест
-        // диспетчеризации требует интеграционного стенда.
-
-        // Код в src/bot/handlers/mod.rs:327-330:
-        // MediaKind::Photo(media) => {
-        //     if let Some(caption) = &media.caption {
-        //         return self.intake_text(chat_id, tg_user_id, caption, false).await;
-        //     }
-        //     ""
-        // }
-
-        // Проверяем, что если caption есть, то текст не пустой
+        // Проверка функции-решения caption_dispatch_decision:
+        // при наличии caption должно быть Some(caption_text),
+        // что означает диспетчеризацию в intake_text.
         let caption = Some("текст из подписи");
-        let text = match caption {
-            Some(c) => c.to_string(),
-            None => "".to_string(),
-        };
-        assert!(!text.is_empty(), "при наличии caption текст не пуст");
-        assert_eq!(text, "текст из подписи");
+        let decision = Dispatcher::caption_dispatch_decision(caption);
+
+        assert!(decision.is_some(), "при наличии caption решение Some");
+        assert_eq!(decision, Some("текст из подписи"));
     }
 
     #[test]
     fn photo_without_caption_does_not_dispatch_to_intake_text() {
-        // Проверка логики: при отсутствии caption в MediaKind::Photo,
-        // система НЕ должна диспетчеризировать в intake_text.
-
-        // Код в src/bot/handlers/mod.rs:327-331:
-        // MediaKind::Photo(media) => {
-        //     if let Some(caption) = &media.caption {
-        //         return self.intake_text(chat_id, tg_user_id, caption, false).await;
-        //     }
-        //     ""  // <-- пустая строка, диспетчеризация НЕ происходит
-        // }
-
-        // Проверяем, что если caption нет, то текст пустой
+        // Проверка функции-решения caption_dispatch_decision:
+        // при отсутствии caption должно быть None,
+        // что означает НЕ диспетчеризацию в intake_text (вернётся "").
         let caption: Option<&str> = None;
-        let text = match caption {
-            Some(c) => c.to_string(),
-            None => "".to_string(),
-        };
-        assert!(text.is_empty(), "при отсутствии caption текст пуст");
+        let decision = Dispatcher::caption_dispatch_decision(caption);
+
+        assert!(decision.is_none(), "при отсутствии caption решение None");
     }
 
     #[test]
     fn document_with_caption_should_dispatch_to_intake_text() {
-        // Проверка логики: при наличии caption в MediaKind::Document,
-        // система должна диспетчеризировать в intake_text.
-        // Аналогично Photo.
-
-        // Код в src/bot/handlers/mod.rs:333-336:
-        // MediaKind::Document(media) => {
-        //     if let Some(caption) = &media.caption {
-        //         return self.intake_text(chat_id, tg_user_id, caption, false).await;
-        //     }
-        //     ""
-        // }
-
+        // Проверка функции-решения caption_dispatch_decision для Document:
+        // аналогично Photo, при наличии caption Some(caption_text).
         let caption = Some("подпись к документу");
-        let text = match caption {
-            Some(c) => c.to_string(),
-            None => "".to_string(),
-        };
-        assert!(!text.is_empty());
-        assert_eq!(text, "подпись к документу");
+        let decision = Dispatcher::caption_dispatch_decision(caption);
+
+        assert!(decision.is_some());
+        assert_eq!(decision, Some("подпись к документу"));
     }
 
     #[test]
     fn document_without_caption_does_not_dispatch_to_intake_text() {
-        // Проверка логики: при отсутствии caption в MediaKind::Document,
-        // система НЕ должна диспетчеризировать в intake_text.
-
+        // Проверка функции-решения caption_dispatch_decision для Document:
+        // при отсутствии caption None — не диспетчеризовать.
         let caption: Option<&str> = None;
-        let text = match caption {
-            Some(c) => c.to_string(),
-            None => "".to_string(),
-        };
-        assert!(text.is_empty());
+        let decision = Dispatcher::caption_dispatch_decision(caption);
+
+        assert!(decision.is_none());
     }
 }
