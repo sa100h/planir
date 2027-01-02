@@ -7,10 +7,14 @@
 //! * (d) PATCH cleanupRemote=true ставит задачу calendar.cleanup_remote.
 
 use std::error::Error;
-use std::io::{Read, Write};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
+use axum::Router;
+use axum::extract::Request;
+use axum::http::StatusCode;
+use axum::response::{IntoResponse, Response};
+use axum::routing::any;
 use chrono::{DateTime, Duration, TimeZone as _, Utc};
 use plannir::calendar::caldav::{BusySlot, CalDavProvider};
 use plannir::calendar::provider::{
@@ -19,6 +23,8 @@ use plannir::calendar::provider::{
 use plannir::calendar::purge::purge_connection;
 use plannir::calendar::sync::sync_busy_slots;
 use sqlx::{PgPool, Row as _, postgres::PgPoolOptions};
+use tokio::net::TcpListener;
+use tokio::task::JoinHandle;
 use uuid::Uuid;
 
 // Imports for HTTP tests.
