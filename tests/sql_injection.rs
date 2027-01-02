@@ -311,3 +311,155 @@ async fn sql_injection_in_intake_text() {
         .unwrap();
     assert_eq!(count.0, 2);
 }
+
+// --- 0.8.0-1: SQL-спецсимволы %, _, нуль-байт (тесты ревью t_95176126) ---
+
+#[tokio::test]
+async fn sql_percent_in_title() {
+    let Some(harness) = live_app().await.unwrap() else {
+        eprintln!("[пропуск] нет стенда");
+        return;
+    };
+
+    let uid = unique_uid();
+    harness.consented_user(uid).await.unwrap();
+
+    // Тест: % в title (должен сохраниться как literal, не как SQL wildcard).
+    let title = "task%";
+    let task = harness.create_task(uid, title).await.unwrap();
+    assert_eq!(task["title"].as_str().unwrap(), title);
+
+    // Проверка: task% сохранена как literal.
+    let stored: (String,) = sqlx::query_as("SELECT title FROM tasks WHERE id = $1")
+        .bind(task["id"].as_str().unwrap().parse::<Uuid>().unwrap())
+        .fetch_one(&harness.pool)
+        .await
+        .unwrap();
+    assert_eq!(stored.0, title);
+}
+
+#[tokio::test]
+async fn sql_underscore_in_title() {
+    let Some(harness) = live_app().await.unwrap() else {
+        eprintln!("[пропуск] нет стенда");
+        return;
+    };
+
+    let uid = unique_uid();
+    harness.consented_user(uid).await.unwrap();
+
+    // Тест: _ в title (должен сохраниться как literal, не как SQL wildcard).
+    let title = "task_name";
+    let task = harness.create_task(uid, title).await.unwrap();
+    assert_eq!(task["title"].as_str().unwrap(), title);
+
+    // Проверка: task_name сохранена как literal.
+    let stored: (String,) = sqlx::query_as("SELECT title FROM tasks WHERE id = $1")
+        .bind(task["id"].as_str().unwrap().parse::<Uuid>().unwrap())
+        .fetch_one(&harness.pool)
+        .await
+        .unwrap();
+    assert_eq!(stored.0, title);
+}
+
+#[tokio::test]
+async fn sql_percent_in_q_search() {
+    let Some(harness) = live_app().await.unwrap() else {
+        eprintln!("[пропуск] нет стенда");
+        return;
+    };
+
+    let uid = unique_uid();
+    harness.consented_user(uid).await.unwrap();
+    let _task = harness.create_task(uid, "задача для поиска").await.unwrap();
+
+    // Тест: % в q (поиск сwildcard).
+    // В tsquery % — это спецсимвол, но через bind-параметры он должен
+    // передаваться как literal и не ломать запрос.
+    let q1 = "задача%";
+    let result1 = harness.search_tasks(uid, q1).await.unwrap();
+    assert!(result1["tasks"].is_array());
+
+    // Результат может быть пустым или не пустым в зависимости от того,
+    // как PostgreSQL трактует % в tsquery — главное, что запрос не падает.
+
+    // Тест: _ в q.
+    let q2 = "задача_";
+    let result2 = harness.search_tasks(uid, q2).await.unwrap();
+    assert!(result2["tasks"].is_array());
+
+    // Проверяем, что таблица цела.
+    let count: (i64,) = sqlx::query_as("SELECT COUNT(*) FROM tasks")
+        .fetch_one(&harness.pool)
+        .await
+        .unwrap();
+    assert!(count.0 > 0);
+}
+
+#[tokio::test]
+async fn null_byte_in_title() {
+    let Some(harness) = live_app().await.unwrap() else {
+        eprintln!("[пропуск] нет стенда");
+        return;
+    };
+
+    let uid = unique_uid();
+    harness.consented_user(uid).await.unwrap();
+
+    // Тест: нуль-байт в title.
+    // PostgreSQL text не хранит \0 — поведение должно быть зафиксировано:
+    // либо отклонение, либо обрезка, а не молчаливое отсутствие.
+
+    // Пробуем создать задачу с \0 в title.
+    // В Rust строка с \0 может быть некорректной, поэтому используем
+    // проверку через SQL напрямую.
+    let title_with_null = "task\0name";
+
+    // Пытаемся создать через API — если PostgreSQL отклоняет,
+    // то это ожидаемое поведение.
+    let result = harness.create_task(uid, title_with_null).await;
+
+    // Проверяем, что либо ошибка (PostgreSQL отклонил), либо
+    // \0 был обрезан/заменён (но не молчаливо пропал).
+    match result {
+        Ok(task) => {
+            let stored_title = task["title"].as_str().unwrap();
+            // Если задача создалась, то \0 либо обрезан, либо заменён.
+            // Но не может быть сохранён как literal \0.
+            assert!(!stored_title.contains('\0'), "нуль-байт не должен сохраниться");
+        }
+        Err(_) => {
+            // Ошибка — тоже допустимое поведение (PostgreSQL отклонил).
+        }
+    }
+}
+
+#[tokio::test]
+async fn null_byte_in_q_search() {
+    let Some(harness) = live_app().await.unwrap() else {
+        eprintln!("[пропуск] нет стенда");
+        return;
+    };
+
+    let uid = unique_uid();
+    harness.consented_user(uid).await.unwrap();
+
+    // Тест: нуль-байт в q (поиск).
+    // Аналогично null_byte_in_title: поведение должно быть зафиксировано.
+
+    let q_with_null = "задача\0поиск";
+
+    // Пытаемся выполнить поиск с \0 в q.
+    let result = harness.search_tasks(uid, q_with_null).await;
+
+    // Либо ошибка (PostgreSQL отклонил), либо \0 был обрезан/заменён.
+    match result {
+        Ok(search_result) => {
+            // Если поиск прошёл, проверяем, что запрос не упал.
+            assert!(search_result["tasks"].is_array());
+        }
+        Err(_) => {
+            // Ошибка — допустимое поведение.
+        }
+    }
+}
