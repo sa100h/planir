@@ -30,8 +30,8 @@ use uuid::Uuid;
 
 use crate::error::AppError;
 use crate::tasks::domain::{
-    DEFAULT_PRIORITY, NewTask, PRIORITY_MAX, PRIORITY_MIN, TAGS_MAX_COUNT, Task, TaskClear,
-    TaskPatch, TaskPriorityValue, TaskStatus,
+    DEFAULT_PRIORITY, NewTask, PRIORITY_MAX, PRIORITY_MIN, RecurrenceMode, TAGS_MAX_COUNT, Task,
+    TaskClear, TaskPatch, TaskPriorityValue, TaskStatus,
 };
 use crate::tasks::repo::{MAX_LIST_LIMIT, TaskCounts, TaskFilter, TaskSlice};
 
@@ -63,6 +63,17 @@ pub struct CreateTaskRequest {
     /// Старт («когда начнём»).
     #[serde(default)]
     pub start_at: Option<DateTime<Utc>>,
+    /// Задан ли у старта явный час (§3.6 v0.8.0). `None` — как у срока: есть
+    /// `startAt` → время есть.
+    #[serde(default)]
+    pub start_has_time: Option<bool>,
+    /// Правило повтора (§3.2 v0.8.0); `None` — не повторяется. Текст проходит
+    /// [`RecurrenceRule::parse`], невалидный — 422.
+    #[serde(default)]
+    pub recurrence_rule: Option<String>,
+    /// Режим порождения повтора (§3.2): `on_due` (дефолт) | `on_complete`.
+    #[serde(default)]
+    pub recurrence_mode: Option<String>,
     /// Явное напоминание; пусто — считать от срока и смещения профиля.
     #[serde(default)]
     pub remind_at: Option<DateTime<Utc>>,
@@ -85,6 +96,13 @@ pub struct CreateTaskRequest {
 }
 
 impl CreateTaskRequest {
+    /// Проверить `recurrenceMode` (если передан); вернуть причину для 422.
+    pub fn validate_recurrence_mode(&self) -> Option<String> {
+        self.recurrence_mode
+            .as_deref()
+            .and_then(validate_recurrence_mode_text)
+    }
+
     /// Собрать доменную задачу (дефолты уже подставлены `serde`).
     pub fn into_new_task(self) -> NewTask {
         NewTask {
@@ -93,12 +111,40 @@ impl CreateTaskRequest {
             due_at: self.due_at,
             due_has_time: self.due_has_time.unwrap_or(self.due_at.is_some()),
             start_at: self.start_at,
+            start_has_time: self.start_has_time.unwrap_or(self.start_at.is_some()),
+            recurrence_rule: self.recurrence_rule,
+            recurrence_mode: self
+                .recurrence_mode
+                .as_deref()
+                .and_then(parse_recurrence_mode)
+                .unwrap_or(RecurrenceMode::OnDue),
             remind_at: self.remind_at,
             priority: self.priority,
             priorities: self.priorities,
             tags: self.tags,
             status: self.status,
         }
+    }
+}
+
+/// Разобрать текст режима повтора из DTO (`on_due`/`on_complete`); невалидный
+/// текст — `None` (для `NewTask` подставляется дефолт `on_due`).
+fn parse_recurrence_mode(text: &str) -> Option<RecurrenceMode> {
+    match text {
+        "on_due" => Some(RecurrenceMode::OnDue),
+        "on_complete" => Some(RecurrenceMode::OnComplete),
+        _ => None,
+    }
+}
+
+/// Проверить сырой текст `recurrenceMode` из DTO; вернуть причину отказа для 422.
+fn validate_recurrence_mode_text(text: &str) -> Option<String> {
+    match text {
+        "on_due" | "on_complete" => None,
+        _ => Some(format!(
+            "допустимые значения: on_due, on_complete; получено: {}",
+            text
+        )),
     }
 }
 
@@ -125,6 +171,16 @@ pub struct UpdateTaskRequest {
     /// Новый старт (`null` — снять).
     #[serde(default, deserialize_with = "absent_or_null")]
     pub start_at: Option<Option<DateTime<Utc>>>,
+    /// Задан ли у старта явный час (§3.6). `None` — не менять; снятие `startAt`
+    /// сбрасывает флаг в `false` (обработчик).
+    #[serde(default)]
+    pub start_has_time: Option<bool>,
+    /// Новое правило повтора (§3.2): `null` — снять повтор, текст — установить.
+    #[serde(default, deserialize_with = "absent_or_null")]
+    pub recurrence_rule: Option<Option<String>>,
+    /// Новый режим повтора (§3.2): `on_due` | `on_complete`; `null` — не менять.
+    #[serde(default)]
+    pub recurrence_mode: Option<String>,
     /// Новое напоминание; пусто/`null` — пересчитать от срока и смещения профиля.
     #[serde(default)]
     pub remind_at: Option<DateTime<Utc>>,
@@ -148,6 +204,13 @@ pub struct UpdateTaskRequest {
 }
 
 impl UpdateTaskRequest {
+    /// Проверить `recurrenceMode` (если передан); вернуть причину для 422.
+    pub fn validate_recurrence_mode(&self) -> Option<String> {
+        self.recurrence_mode
+            .as_deref()
+            .and_then(validate_recurrence_mode_text)
+    }
+
     /// Разложить тело на патч домена и список полей к обнулению.
     pub fn into_change(self) -> (TaskPatch, TaskClear) {
         let mut clear = TaskClear::default();
@@ -178,12 +241,27 @@ impl UpdateTaskRequest {
             None => None,
         };
 
+        let recurrence_rule = match self.recurrence_rule {
+            Some(None) => {
+                clear.recurrence_rule = true;
+                None
+            }
+            Some(Some(text)) => Some(Some(text)),
+            None => None,
+        };
+
         let patch = TaskPatch {
             title: self.title,
             description,
             due_at,
             due_has_time: self.due_has_time,
             start_at,
+            start_has_time: self.start_has_time,
+            recurrence_rule,
+            recurrence_mode: self
+                .recurrence_mode
+                .as_deref()
+                .and_then(parse_recurrence_mode),
             remind_at: self.remind_at,
             priority: self.priority,
             priorities: self.priorities,
@@ -633,6 +711,12 @@ mod tests {
             ),
             due_has_time: true,
             start_at: None,
+            start_has_time: false,
+            recurrence_rule: None,
+            recurrence_mode: crate::tasks::domain::RecurrenceMode::default(),
+            series_id: None,
+            recurrence_spawned_id: None,
+            subtask_counts: None,
             remind_at: None,
             status: TaskStatus::Backlog,
             priority: DEFAULT_PRIORITY,
@@ -680,6 +764,12 @@ mod tests {
             due_at: None,
             due_has_time: false,
             start_at: None,
+            start_has_time: false,
+            recurrence_rule: None,
+            recurrence_mode: crate::tasks::domain::RecurrenceMode::default(),
+            series_id: None,
+            recurrence_spawned_id: None,
+            subtask_counts: None,
             remind_at: None,
             status: TaskStatus::Backlog,
             priority: DEFAULT_PRIORITY,

@@ -27,6 +27,12 @@ fn task() -> Task {
         ),
         due_has_time: true,
         start_at: None,
+        start_has_time: false,
+        recurrence_rule: None,
+        recurrence_mode: plannir::tasks::domain::RecurrenceMode::default(),
+        series_id: None,
+        recurrence_spawned_id: None,
+        subtask_counts: None,
         remind_at: Some(
             Utc.with_ymd_and_hms(2026, 10, 12, 14, 0, 0)
                 .single()

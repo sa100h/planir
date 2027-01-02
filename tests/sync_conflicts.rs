@@ -356,6 +356,7 @@ impl Fixture {
             description: false,
             due_at: true,
             start_at: false,
+            recurrence_rule: false,
         };
         let updated = tasks_repo::update_with_clear(
             &self.pool,
@@ -364,6 +365,7 @@ impl Fixture {
             &TaskPatch::default(),
             &clear,
             60,
+            0,
         )
         .await
         .expect("снятие срока");

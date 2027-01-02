@@ -88,6 +88,10 @@ async fn fresh_pool() -> PgPool {
         .execute(&pool)
         .await
         .expect("drop voice_uploads");
+    sqlx::query("DROP TABLE IF EXISTS task_subtasks CASCADE")
+        .execute(&pool)
+        .await
+        .expect("drop task_subtasks");
     sqlx::query("DROP TABLE IF EXISTS tasks CASCADE")
         .execute(&pool)
         .await
