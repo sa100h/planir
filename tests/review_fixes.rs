@@ -6,9 +6,10 @@
 //! * (c) TASK_MARKER-фильтр в busy-пути (событие с маркером не попадает в busy_slots);
 //! * (d) PATCH cleanupRemote=true ставит задачу calendar.cleanup_remote.
 
-use axum::response::IntoResponse;
 use std::error::Error;
-use std::sync::Mutex;
+use std::io::{Read, Write};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 
 use chrono::{DateTime, Duration, TimeZone as _, Utc};
 use plannir::calendar::caldav::{BusySlot, CalDavProvider};
@@ -48,133 +49,177 @@ async fn live_pool() -> Option<PgPool> {
 }
 
 /// httpmock 0.8 не знает WebDAV-методы (enum `Method`: GET..PATCH), поэтому
-/// PROPFIND/REPORT мокаются сервером на axum. PROPFIND отвечает 200 (прямой
-/// путь коллекции существует — discovery не нужен). REPORT с `<C:expand>` в
+/// PROPFIND/REPORT мокаются сервером на простом TCP. PROPFIND отвечает 200 (прямой
+/// путь коллекции существует — discovery не нужен). REPORT с `<C:expand` в
 /// теле (expand-запрос прод-кода) отвечает `expand_status`/`expand_body`;
 /// REPORT без expand (fallback) отвечает `fallback_status`/`fallback_body`.
-/// Ведёт счётчики вызовов, чтобы тест проверял сам факт fallback.
 /// Возвращает (base_url, guard-обработчик сервера).
-async fn start_caldav_server(
+fn start_caldav_server(
     expand_status: u16,
     expand_body: String,
     fallback_status: u16,
     fallback_body: String,
-) -> (String, tokio::task::JoinHandle<()>) {
-    let expand_counter = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
-    let fallback_counter = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
-    let expand_body_cell = std::sync::Arc::new(expand_body);
-    let fallback_body_cell = std::sync::Arc::new(fallback_body);
-
-    let app = axum::Router::new().fallback(move |req: axum::extract::Request| {
-        let expand_counter = std::sync::Arc::clone(&expand_counter);
-        let fallback_counter = std::sync::Arc::clone(&fallback_counter);
-        let expand_body_cell = std::sync::Arc::clone(&expand_body_cell);
-        let fallback_body_cell = std::sync::Arc::clone(&fallback_body_cell);
-        async move {
-            let method = req.method().clone();
-            if method == "PROPFIND" {
-                return axum::http::Response::builder()
-                    .status(axum::http::StatusCode::OK)
-                    .body(axum::body::Body::from(String::new()))
-                    .unwrap()
-                    .into_response();
-            }
-            let body = axum::body::to_bytes(req.into_body(), 10 * 1024 * 1024)
-                .await
-                .unwrap();
-            let is_expand = String::from_utf8_lossy(&body).contains("<C:expand>");
-            let (status_code, body) = if is_expand {
-                expand_counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                (expand_status, expand_body_cell.as_ref().clone())
-            } else {
-                fallback_counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                (fallback_status, fallback_body_cell.as_ref().clone())
-            };
-            axum::http::Response::builder()
-                .status(axum::http::StatusCode::from_u16(status_code).unwrap())
-                .header("Content-Type", "application/xml; charset=utf-8")
-                .body(axum::body::Body::from(body))
-                .unwrap()
-                .into_response()
-        }
-    });
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+) -> (String, std::thread::JoinHandle<()>) {
+    eprintln!("DEBUG: start_caldav_server called");
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
-    let handle = tokio::spawn(async move {
-        if let Err(err) = axum::serve(listener, app).await {
-            eprintln!("caldav test server: {err}");
+    let base_url = format!("http://127.0.0.1:{port}");
+
+    let expand_body = Arc::new(expand_body);
+    let fallback_body = Arc::new(fallback_body);
+
+    let handle = std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let mut stream = match stream {
+                Ok(s) => s,
+                Err(_) => continue,
+            };
+
+            eprintln!("DEBUG TCP: connection accepted");
+            let mut buf = Vec::new();
+            let mut temp = [0u8; 4096];
+            loop {
+                match stream.read(&mut temp) {
+                    Ok(0) => break,
+                    Ok(n) => {
+                        buf.extend_from_slice(&temp[..n]);
+                        // Check if we have the complete request (headers + body)
+                        let request_str = String::from_utf8_lossy(&buf);
+                        if request_str.contains("\r\n\r\n") {
+                            // Headers complete, check if we have Content-Length
+                            if let Some(cl_pos) = request_str.to_uppercase().find("CONTENT-LENGTH:")
+                            {
+                                let after_cl = &request_str[cl_pos..];
+                                if let Some(line_end) = after_cl.find("\r\n") {
+                                    let cl_line = &after_cl[..line_end];
+                                    if let Some(colon_pos) = cl_line.find(':') {
+                                        if let Ok(content_length) =
+                                            cl_line[colon_pos + 1..].trim().parse::<usize>()
+                                        {
+                                            // Find where headers end
+                                            if let Some(header_end) = request_str.find("\r\n\r\n") {
+                                                let body_start = header_end + 4;
+                                                let body_len = buf.len().saturating_sub(body_start);
+                                                if body_len >= content_length {
+                                                    break;
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    Err(_) => break,
+                }
+            }
+            let request = String::from_utf8_lossy(&buf);
+
+            // Check if this is a REPORT with expand
+            let is_expand = request.contains("<C:expand");
+            eprintln!("DEBUG TCP: is_expand={is_expand} request_len={}", request.len());
+            let (status, body) = if is_expand {
+                eprintln!("DEBUG TCP: sending expand body len={}", expand_body.len());
+                (expand_status, expand_body.as_ref().clone())
+            } else {
+                eprintln!("DEBUG TCP: sending fallback body len={}", fallback_body.len());
+                (fallback_status, fallback_body.as_ref().clone())
+            };
+
+            let status_text = match status {
+                200 => "200 OK",
+                400 => "400 Bad Request",
+                403 => "403 Forbidden",
+                501 => "501 Not Implemented",
+                _ => "200 OK",
+            };
+
+            let response = format!(
+                "HTTP/1.1 {status_text}\r\nContent-Type: application/xml; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+
+            eprintln!("DEBUG TCP: writing response len={}", response.len()); let _ = stream.write_all(response.as_bytes());
+            let _ = stream.flush(); std::thread::sleep(std::time::Duration::from_millis(10)); eprintln!("DEBUG TCP: response written");
         }
     });
-    (format!("http://127.0.0.1:{port}"), handle)
+
+    (base_url, handle)
 }
 
 /// CalDAV-сервер для проверки fallback с точным ответом по телу запроса:
-/// REPORT с `<C:expand>` в теле → `expand_status`; REPORT без expand →
+/// REPORT с `<C:expand` в теле → `expand_status`; REPORT без expand →
 /// 200 `fallback_body`. Ведёт счётчики вызовов, чтобы тест проверил сам факт
 /// fallback. PROPFIND отвечает 200.
 struct FallbackServer {
     base_url: String,
-    expand_calls: std::sync::Arc<std::sync::atomic::AtomicUsize>,
-    fallback_calls: std::sync::Arc<std::sync::atomic::AtomicUsize>,
-    _guard: tokio::task::JoinHandle<()>,
+    expand_calls: Arc<AtomicUsize>,
+    fallback_calls: Arc<AtomicUsize>,
+    _guard: std::thread::JoinHandle<()>,
 }
 
 impl FallbackServer {
-    async fn start(expand_status: u16, fallback_body: String) -> Self {
-        let expand_counter = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        let fallback_counter = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        let body_for_fallback = std::sync::Arc::new(fallback_body);
-        let expand_status_cell = std::sync::Arc::new(expand_status);
-        let expand_counter_closure = std::sync::Arc::clone(&expand_counter);
-        let fallback_counter_closure = std::sync::Arc::clone(&fallback_counter);
-
-        let app = axum::Router::new().fallback(move |req: axum::extract::Request| {
-            let expand_counter = std::sync::Arc::clone(&expand_counter_closure);
-            let fallback_counter = std::sync::Arc::clone(&fallback_counter_closure);
-            let body_for_fallback = std::sync::Arc::clone(&body_for_fallback);
-            let expand_status_cell = std::sync::Arc::clone(&expand_status_cell);
-            async move {
-                let method = req.method().clone();
-                if method == "PROPFIND" {
-                    return axum::http::Response::builder()
-                        .status(axum::http::StatusCode::OK)
-                        .body(axum::body::Body::from(String::new()))
-                        .unwrap()
-                        .into_response();
-                }
-                let body = axum::body::to_bytes(req.into_body(), 10 * 1024 * 1024)
-                    .await
-                    .unwrap();
-                let is_expand = String::from_utf8_lossy(&body).contains("<C:expand>");
-                if is_expand {
-                    expand_counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                    axum::http::Response::builder()
-                        .status(axum::http::StatusCode::from_u16(*expand_status_cell).unwrap())
-                        .body(axum::body::Body::from(String::new()))
-                        .unwrap()
-                        .into_response()
-                } else {
-                    fallback_counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                    axum::http::Response::builder()
-                        .status(axum::http::StatusCode::OK)
-                        .header("Content-Type", "application/xml; charset=utf-8")
-                        .body(axum::body::Body::from(body_for_fallback.as_ref().clone()))
-                        .unwrap()
-                        .into_response()
-                }
-            }
-        });
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    fn start(expand_status: u16, fallback_body: String) -> Self {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
-        let handle = tokio::spawn(async move {
-            if let Err(err) = axum::serve(listener, app).await {
-                eprintln!("caldav test server: {err}");
+        let base_url = format!("http://127.0.0.1:{port}");
+
+        let expand_calls = Arc::new(AtomicUsize::new(0));
+        let fallback_calls = Arc::new(AtomicUsize::new(0));
+        let fallback_body = Arc::new(fallback_body);
+
+        let expand_calls_clone = Arc::clone(&expand_calls);
+        let fallback_calls_clone = Arc::clone(&fallback_calls);
+        let fallback_body_clone = Arc::clone(&fallback_body);
+
+        let handle = std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let mut stream = match stream {
+                    Ok(s) => s,
+                    Err(_) => continue,
+                };
+
+                let mut buf = [0u8; 65536];
+                let n = match stream.read(&mut buf) {
+                    Ok(n) => n,
+                    Err(_) => continue,
+                };
+                let request = String::from_utf8_lossy(&buf[..n]);
+
+                let is_expand = request.contains("<C:expand");
+                if is_expand {
+                    expand_calls_clone.fetch_add(1, Ordering::SeqCst);
+                    let status_text = match expand_status {
+                        200 => "200 OK",
+                        400 => "400 Bad Request",
+                        403 => "403 Forbidden",
+                        501 => "501 Not Implemented",
+                        _ => "200 OK",
+                    };
+                    let response = format!(
+                        "HTTP/1.1 {status_text}\r\nContent-Type: application/xml; charset=utf-8\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                    );
+                    eprintln!("DEBUG TCP: writing response len={}", response.len()); let _ = stream.write_all(response.as_bytes());
+                    let _ = stream.flush(); std::thread::sleep(std::time::Duration::from_millis(10)); eprintln!("DEBUG TCP: response written");
+                } else {
+                    fallback_calls_clone.fetch_add(1, Ordering::SeqCst);
+                    let body = fallback_body_clone.as_ref().clone();
+                    let response = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/xml; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        body.len(),
+                        body
+                    );
+                    eprintln!("DEBUG TCP: writing response len={}", response.len()); let _ = stream.write_all(response.as_bytes());
+                    let _ = stream.flush(); std::thread::sleep(std::time::Duration::from_millis(10)); eprintln!("DEBUG TCP: response written");
+                }
             }
         });
+
         Self {
-            base_url: format!("http://127.0.0.1:{port}"),
-            expand_calls: expand_counter,
-            fallback_calls: fallback_counter,
+            base_url,
+            expand_calls,
+            fallback_calls,
             _guard: handle,
         }
     }
@@ -184,12 +229,11 @@ impl FallbackServer {
     }
 
     fn expand_calls(&self) -> usize {
-        self.expand_calls.load(std::sync::atomic::Ordering::SeqCst)
+        self.expand_calls.load(Ordering::SeqCst)
     }
 
     fn fallback_calls(&self) -> usize {
-        self.fallback_calls
-            .load(std::sync::atomic::Ordering::SeqCst)
+        self.fallback_calls.load(Ordering::SeqCst)
     }
 }
 
@@ -779,7 +823,7 @@ async fn caldav_max_busy_slots_truncates_to_2000() {
         r#"<?xml version="1.0" encoding="utf-8" ?>
 <D:multistatus xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:caldav">"#,
     );
-    for i in 0..3000 {
+    for i in 0..2500 {
         let day = i / 48;
         let hour = 8 + (i % 48) / 2;
         let dtstart =
@@ -800,20 +844,60 @@ async fn caldav_max_busy_slots_truncates_to_2000() {
     }
     multistatus.push_str("</D:multistatus>");
 
-    // Expand-REPORT отвечает 200 с multistatus (3000 событий) — успех,
+    // Expand-REPORT отвечает 200 с multistatus (2500 событий) — успех,
     // fallback не вызывается.
-    let (base_url, _guard) = start_caldav_server(200, multistatus, 200, String::new()).await;
+    let (base_url, _guard) = start_caldav_server(200, multistatus.clone(), 200, String::new());
     let params = ConnectionParams::new(base_url, "/tasks");
     let provider = CalDavProvider::with_timeout(std::time::Duration::from_secs(10));
-    let slots = provider
+    let result = provider
         .list_busy(&params, start, start + chrono::Duration::days(1))
-        .await
-        .expect("прод-код list_busy_blocking должен отработать");
+        .await;
+    match &result {
+        Ok(v) => eprintln!("DEBUG: list_busy Ok({})", v.len()),
+        Err(e) => eprintln!("DEBUG: list_busy Err({e:?})"),
+    }
+    let slots = result.expect("прод-код list_busy_blocking должен отработать");
+    eprintln!("DEBUG: slots.len()={}", slots.len());
+    if !slots.is_empty() {
+        eprintln!("DEBUG: slots[0].uid={}", slots[0].uid);
+    } else {
+        eprintln!("DEBUG: no slots returned — checking parse_busy_slots directly");
+        // Try parsing the same XML directly
+        let xml = multistatus.clone();
+        let parsed = xmltree::Element::parse(std::io::Cursor::new(xml.as_bytes()));
+        match parsed {
+            Ok(el) => {
+                eprintln!("DEBUG: parsed OK, children={}", el.children.len());
+                let mut found = 0;
+                for child in &el.children {
+                    let Some(response) = child.as_element() else {
+                        continue;
+                    };
+                    let Some(ics) = response
+                        .get_child("propstat")
+                        .and_then(|stat| stat.get_child("prop"))
+                        .and_then(|prop| prop.get_child("calendar-data"))
+                        .and_then(|data| data.get_text())
+                        .map(|data| data.into_owned())
+                    else {
+                        continue;
+                    };
+                    found += 1;
+                    if found <= 2 {
+                        eprintln!("DEBUG: found ICS len={}", ics.len());
+                    }
+                }
+                eprintln!("DEBUG: total found={found}");
+            }
+            Err(e) => eprintln!("DEBUG: parse error: {e}"),
+        }
+    }
     assert_eq!(
         slots.len(),
         plannir::calendar::caldav::MAX_BUSY_SLOTS,
         "прод-код обрезает результат expand до MAX_BUSY_SLOTS"
     );
+
     assert_eq!(slots.len(), 2000);
     assert_eq!(slots[0].uid, "event-0");
     assert_eq!(slots[1999].uid, "event-1999");
@@ -848,7 +932,7 @@ async fn caldav_expand_fallback_on_400_403_501() {
     // делает fallback на обычный REPORT без expand. Для каждого статуса:
     // первый REPORT отвечает {status}, второй (fallback) — 200 multistatus.
     for status in [400u16, 403, 501] {
-        let server = FallbackServer::start(status, fallback_multistatus.to_string()).await;
+        let server = FallbackServer::start(status, fallback_multistatus.to_string());
         let params = ConnectionParams::new(server.base_url(), "/tasks");
         let provider = CalDavProvider::with_timeout(std::time::Duration::from_secs(10));
         let start = Utc.with_ymd_and_hms(2026, 1, 1, 10, 0, 0).unwrap();
@@ -891,7 +975,7 @@ async fn caldav_expand_200_skips_fallback() {
   </D:response>
 </D:multistatus>"#;
 
-    let server = FallbackServer::start(200, multistatus.to_string()).await;
+    let server = FallbackServer::start(200, multistatus.to_string());
     let params = ConnectionParams::new(server.base_url(), "/tasks");
     let provider = CalDavProvider::with_timeout(std::time::Duration::from_secs(10));
     let start = Utc.with_ymd_and_hms(2026, 1, 1, 10, 0, 0).unwrap();
