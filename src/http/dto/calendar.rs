@@ -282,11 +282,3 @@ pub struct BusySlotView {
     /// `SUMMARY` события (обрезанный).
     pub summary: Option<String>,
 }
-
-/// Ответ `GET /api/v1/calendars/busy`.
-#[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct BusySlotsResponse {
-    /// Слоты занятости, отсортированные по `startsAt`.
-    pub slots: Vec<BusySlotView>,
-}

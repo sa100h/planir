@@ -64,6 +64,10 @@ pub struct PurgeStats {
     pub foreign: usize,
     /// События, чей ICS не разобран: удалять «на глаз» нельзя, пропущены.
     pub unparsable: usize,
+    /// Сколько локальных привязок удалено (t_45356f10 · блокер 2: read-чистка).
+    pub local_bindings: u64,
+    /// Удалено ли подключение (t_45356f10 · блокер 2: read-чистка).
+    pub connection_removed: bool,
 }
 
 /// Отказ чистки.
@@ -132,6 +136,13 @@ pub async fn enqueue_purge(
 
 /// Удалить из календаря «наши» события, затем строки привязок и подключение.
 ///
+/// Режимы доступа (t_45356f10 · блокер 2):
+/// * `read`/`read_write` — сервер НЕ трогается: только локальные строки
+///   (busy_slots, bindings, connection). Провайдер (`list`/`delete`) не
+///   вызывается никогда: `read`-подключение не имеет права писать на сервере,
+///   а `read_write` чужие события не наши.
+/// * `write` — прежнее поведение: `list` + удаление только своих событий.
+///
 /// # Ошибки
 ///
 /// [`PurgeError::Unsupported`] — провайдер v1 не знает (строку не трогаем,
@@ -149,6 +160,30 @@ pub async fn purge_connection(
     };
     if row.connection.provider != store::PROVIDER_CALDAV {
         return Err(PurgeError::Unsupported(row.connection.provider));
+    }
+
+    // read/read_write: серверные события не трогаем — только локальные строки.
+    if matches!(
+        row.connection.access_mode.as_str(),
+        store::ACCESS_READ | store::ACCESS_READ_WRITE
+    ) {
+        crate::calendar::busy::clear_busy_slots(pool, connection_id).await?;
+        let dropped = store::drop_events(pool, connection_id).await?;
+        let removed = store::remove(pool, connection_id).await?;
+        tracing::info!(
+            %connection_id,
+            bindings = dropped,
+            connection_removed = removed,
+            "calendar.purge(read): локальные строки убраны, сервер не тронут"
+        );
+        return Ok(PurgeStats {
+            listed: 0,
+            deleted: 0,
+            foreign: 0,
+            unparsable: 0,
+            local_bindings: dropped,
+            connection_removed: removed,
+        });
     }
 
     let params = params_from_config(&row.config, &row.connection.folder, keyring).map_err(

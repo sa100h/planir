@@ -44,8 +44,8 @@ use crate::calendar::store;
 use crate::calendar::sync::{SyncEnqueue, enqueue_sync_for, secret_envelope, sync_window_key};
 use crate::error::AppError;
 use crate::http::dto::calendar::{
-    BusySlotView, BusySlotsResponse, CalendarListResponse, CalendarView, CreateCalendarRequest,
-    QueuedJobResponse, UpdateCalendarRequest,
+    BusySlotView, CalendarListResponse, CalendarView, CreateCalendarRequest, QueuedJobResponse,
+    UpdateCalendarRequest,
 };
 use crate::http::reject::JsonBody;
 use crate::http::routes::consented_profile;
@@ -147,17 +147,48 @@ async fn create_calendar(
 
 /// `PATCH /api/v1/calendars/{id}` — обновить режим доступа и имя (v0.8.0-3).
 ///
+/// Валидация (t_45356f10 · блокер 3):
+/// * `accessMode` ∈ {`read`, `write`, `read_write`} — иначе 422 (CHECK-констрейнт
+///   в БД отдал бы 500; валидируем до записи).
+/// * Переход на `write` из `read`/`read_write` — чистит слоты занятости
+///   ([`crate::calendar::busy::clear_busy_slots`]): режим `write` не читает чужую
+///   занятость, старые слоты неактуальны.
+/// * Понижение до `read` серверные события НЕ удаляет (только `cleanupRemote=true`).
+///
 /// # Ошибки
 /// `AppError::Forbidden` — нет согласия (403); `AppError::Validation` — id не
-/// UUID (422); `AppError::NotFound` — подключения нет или оно чужое (404).
+/// UUID или неверный `accessMode` (422); `AppError::NotFound` — подключения нет
+/// или оно чужое (404).
 async fn update_calendar(
     State(state): State<AppState>,
     user: AuthUser,
     Path(id): Path<String>,
+    Query(query): Query<std::collections::HashMap<String, String>>,
     JsonBody(body): JsonBody<UpdateCalendarRequest>,
 ) -> Result<Json<CalendarView>, AppError> {
     let profile = consented_profile(&state, &user).await?;
     let connection_id = parse_connection_id(&id)?;
+
+    // Валидация accessMode до записи в БД (иначе CHECK даст 500).
+    if body.access_mode.as_deref().is_some_and(|m| {
+        !matches!(
+            m,
+            store::ACCESS_READ | store::ACCESS_WRITE | store::ACCESS_READ_WRITE
+        )
+    }) {
+        return Err(AppError::Validation {
+            fields: std::collections::BTreeMap::from([(
+                "accessMode".to_owned(),
+                "допустимые значения: read, write, read_write".to_owned(),
+            )]),
+        });
+    }
+
+    // Читаем старое подключение, чтобы определить переход режима.
+    let old_connection = store::get(state.pool(), profile.id, connection_id)
+        .await?
+        .ok_or(AppError::NotFound)?;
+
     let connection = store::update_access(
         state.pool(),
         profile.id,
@@ -167,6 +198,41 @@ async fn update_calendar(
     )
     .await?
     .ok_or(AppError::NotFound)?;
+
+    // Переход на write: чистим слоты занятости (режим write их не читает).
+    let new_mode = connection.access_mode.as_str();
+    let old_mode = old_connection.access_mode.as_str();
+    if new_mode == store::ACCESS_WRITE && old_mode != store::ACCESS_WRITE {
+        crate::calendar::busy::clear_busy_slots(state.pool(), connection_id).await?;
+        tracing::info!(
+            connection_id = %connection_id,
+            old_mode = %old_mode,
+            new_mode = %new_mode,
+            "календарь: переход на write — слоты занятости очищены"
+        );
+    }
+
+    // Понижение до read: серверные события удаляются только при cleanupRemote=true.
+    // Пока flag обрабатывается в задаче purge (см. purge.rs): read-режим сервер
+    // не трогает, поэтому здесь — только лог-предупреждение для оператора.
+    if new_mode == store::ACCESS_READ && old_mode != store::ACCESS_READ {
+        let cleanup = query
+            .get("cleanupRemote")
+            .map(|v| v == "true")
+            .unwrap_or(false);
+        if cleanup {
+            tracing::info!(
+                connection_id = %connection_id,
+                "календарь: понижение до read с cleanupRemote=true — серверные события                  будут удалены при следующем purge (read-режим не трогает сервер)"
+            );
+        } else {
+            tracing::info!(
+                connection_id = %connection_id,
+                "календарь: понижение до read — серверные события оставлены (cleanupRemote=false)"
+            );
+        }
+    }
+
     Ok(Json(CalendarView::from(connection)))
 }
 
@@ -179,7 +245,7 @@ async fn busy_slots(
     State(state): State<AppState>,
     user: AuthUser,
     Query(query): Query<std::collections::HashMap<String, String>>,
-) -> Result<Json<BusySlotsResponse>, AppError> {
+) -> Result<Json<Vec<BusySlotView>>, AppError> {
     let profile = consented_profile(&state, &user).await?;
 
     let from = query
@@ -213,7 +279,10 @@ async fn busy_slots(
         });
     }
 
-    if (to - from).num_days() > 90 {
+    // Граница окна — строго по Duration, а не num_days() (t_45356f10 · блокер 5):
+    // num_days() округляет вниз, окно 90 дней + 23 ч проходило проверку.
+    let window = to - from;
+    if window > chrono::Duration::days(90) {
         return Err(AppError::Validation {
             fields: std::collections::BTreeMap::from([(
                 "window".to_owned(),
@@ -224,8 +293,8 @@ async fn busy_slots(
 
     let slots = crate::calendar::busy::list_busy_slots(state.pool(), profile.id, from, to).await?;
 
-    Ok(Json(BusySlotsResponse {
-        slots: slots
+    Ok(Json(
+        slots
             .into_iter()
             .map(|slot| BusySlotView {
                 id: slot.id,
@@ -236,7 +305,7 @@ async fn busy_slots(
                 summary: slot.summary,
             })
             .collect(),
-    }))
+    ))
 }
 
 /// `POST /api/v1/calendars/{id}/sync` — поставить синхронизацию вручную.

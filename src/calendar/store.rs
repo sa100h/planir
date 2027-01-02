@@ -16,6 +16,17 @@ use uuid::Uuid;
 /// Провайдер, реализованный в v1 (Google перенесён в v1.1, решение D7).
 pub const PROVIDER_CALDAV: &str = "caldav";
 
+/// Режимы доступа к календарю (v0.8.0-3, t_45356f10 · блокер 1/3).
+///
+/// Значения совпадают с CHECK-констрейнтом миграции
+/// `20270103000000_calendar_access_mode.sql`; валидация в HTTP-слое
+/// использует эти же константы, чтобы 422 не расходился с 500 из БД.
+pub const ACCESS_READ: &str = "read";
+/// Режим `write`: двусторонняя синхронизация (прежнее поведение).
+pub const ACCESS_WRITE: &str = "write";
+/// Режим `read_write`: чтение занятости + запись задач.
+pub const ACCESS_READ_WRITE: &str = "read_write";
+
 /// Папка календаря по умолчанию для подключения из Mini App.
 pub const DEFAULT_FOLDER: &str = "/tasks";
 
