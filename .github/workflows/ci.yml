@@ -54,6 +54,8 @@ jobs:
         uses: actions/checkout@v5
       - name: Страж приватности (личные данные/секреты)
         run: python3 scripts/privacy-guard.py
+      - name: SQL-гейт (запрет конкатенации SQL в src/)
+        run: python3 scripts/sql-guard.py
 
   fmt:
     name: fmt

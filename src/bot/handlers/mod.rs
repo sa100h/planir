@@ -324,6 +324,18 @@ impl Dispatcher {
                         .intake_voice(chat_id, tg_user_id, AudioMeta::from_audio(&media.audio))
                         .await;
                 }
+                MediaKind::Photo(media) => {
+                    if let Some(caption) = &media.caption {
+                        return self.intake_text(chat_id, tg_user_id, caption, false).await;
+                    }
+                    ""
+                }
+                MediaKind::Document(media) => {
+                    if let Some(caption) = &media.caption {
+                        return self.intake_text(chat_id, tg_user_id, caption, false).await;
+                    }
+                    ""
+                }
                 _ => "",
             },
             _ => "",

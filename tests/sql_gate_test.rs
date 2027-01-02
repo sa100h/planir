@@ -15,8 +15,7 @@ fn create_temp_file(content: &str) -> std::path::PathBuf {
             .as_nanos()
     ));
     let mut file = std::fs::File::create(&path).expect("создание временного файла");
-    file.write_all(content.as_bytes())
-        .expect("запись файла");
+    file.write_all(content.as_bytes()).expect("запись файла");
     path
 }
 

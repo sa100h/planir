@@ -547,7 +547,7 @@ impl Dispatcher {
 
         // 2. Rate limiting (20 сообщений / 5 минут).
         if let Some(redis_client) = self.redis.as_ref() {
-            use crate::ratelimit::{Scope, check_with, Decision};
+            use crate::ratelimit::{Decision, Scope, check_with};
             let key = format!("uid:{}", tg_user_id);
             match check_with(redis_client, Scope::TextIntake, &key).await {
                 Decision::Allowed { .. } => {} // Лимит не превышен.
@@ -555,11 +555,7 @@ impl Dispatcher {
                     // Лимит превышен или fail-open — ответ без вызова LLM.
                     return self
                         .api
-                        .send_message(
-                            chat_id,
-                            "⏱ Слишком часто. Попробуйте позже.",
-                            None,
-                        )
+                        .send_message(chat_id, "⏱ Слишком часто. Попробуйте позже.", None)
                         .await;
                 }
             }
@@ -590,7 +586,7 @@ impl Dispatcher {
         let parser = DateParser::new(now, tz_offset);
 
         let extraction = match self.config.extract_provider {
-            crate::voice::extract::ExtractProviderKind::Llm { .. } => {
+            crate::voice::extract::ExtractProviderKind::Llm => {
                 // LLM-провайдер настроен — используем LlmExtractor.
                 let extractor = LlmExtractor::from_config(&self.config);
                 extractor.extract(trimmed, &parser).await
@@ -602,7 +598,7 @@ impl Dispatcher {
         };
 
         // 5. pending_payload + confirmation UI.
-        use crate::voice::confirm::{self, preview_text, confirm_keyboard};
+        use crate::voice::confirm::{self, confirm_keyboard, preview_text};
         use serde_json::json;
 
         let mut payload = confirm::pending_payload(trimmed, &extraction, tz_offset);

@@ -1250,7 +1250,7 @@ mod tests {
             remind_offset_min: None,
         };
         let extraction = build_extraction(fields, phrase, &parser()).expect("разбирается");
-        
+
         // Description должен быть исходной фразой, а не подменой модели.
         assert_eq!(
             extraction.task.description.as_deref(),
@@ -1273,7 +1273,7 @@ mod tests {
             remind_offset_min: None,
         };
         let extraction = build_extraction(fields, phrase, &parser()).expect("разбирается");
-        
+
         assert_eq!(
             extraction.task.description.as_deref(),
             Some("позвонить врачу завтра"),
