@@ -289,6 +289,47 @@ export function createDataLayer({ api, store = null, onWarning = null }) {
     return { calendars: res?.calendars ?? [] };
   }
 
+  // ── 0.8.0: кэш подзадач (store `subtasks`, DB_VERSION 2) ────────────────
+
+  /** Сохранить подзадачи задачи в кэш (taskId проставляется каждому шагу). */
+  async function putSubtasks(taskId, list) {
+    if (!store || !Array.isArray(list) || list.length === 0) return;
+    try {
+      await store.putAll('subtasks', list.map((s) => ({ ...s, taskId })));
+    } catch (error) {
+      warn(`кэш подзадач — ${error?.message ?? error}`);
+    }
+  }
+
+  /** Прочитать подзадачи задачи из кэша. */
+  async function getSubtasks(taskId) {
+    if (!store) return [];
+    try {
+      const all = await store.readAll('subtasks');
+      return (Array.isArray(all) ? all : []).filter(
+        (s) => s && String(s.taskId) === String(taskId),
+      );
+    } catch {
+      return [];
+    }
+  }
+
+  /** Удалить подзадачи задачи из кэша (задача удалена на сервере). */
+  async function deleteSubtasks(taskId) {
+    if (!store) return;
+    try {
+      const all = await store.readAll('subtasks');
+      const doomed = (Array.isArray(all) ? all : []).filter(
+        (s) => s && String(s.taskId) === String(taskId),
+      );
+      for (const s of doomed) {
+        await store.delete('subtasks', s.id);
+      }
+    } catch {
+      // best effort
+    }
+  }
+
   return {
     loadTasks,
     loadCategories,
@@ -299,5 +340,9 @@ export function createDataLayer({ api, store = null, onWarning = null }) {
     putTask,
     deleteTask,
     replaceTasks,
+    // 0.8.0: кэш подзадач (store `subtasks`).
+    putSubtasks,
+    getSubtasks,
+    deleteSubtasks,
   };
 }

@@ -106,12 +106,17 @@ export async function dispatchOperation(op, deps) {
     onTaskSynced = null,
   } = deps;
   const seq = op.seq;
+  const isSubtaskOp = op.op === 'subtask_add' || op.op === 'subtask_patch' || op.op === 'subtask_delete';
   try {
-    const saved = await performOperation(op, { api, store, loadTask });
+    const saved = isSubtaskOp
+      ? await performSubtaskOperation(op, { api, store })
+      : await performOperation(op, { api, store, loadTask });
     backoffAttempts.delete(seq);
     lastAttemptAt.delete(seq);
     await store.outboxRemove(seq);
-    if (op.op === 'delete') {
+    if (isSubtaskOp) {
+      fireCallback(onTaskSynced, { kind: 'subtask_synced', taskId: op.taskId, subtask: saved, op });
+    } else if (op.op === 'delete') {
       fireCallback(onTaskSynced, { kind: 'deleted', taskId: op.taskId, op });
     } else {
       fireCallback(onTaskSynced, { kind: 'synced', taskId: op.taskId, task: saved, op });
@@ -165,7 +170,15 @@ export async function dispatchOperation(op, deps) {
       backoffAttempts.delete(seq);
       lastAttemptAt.delete(seq);
       await store.outboxRemove(seq);
-      await store.delete('tasks', op.taskId).catch(() => undefined);
+      if (isSubtaskOp) {
+        // подзадачи нет на сервере — чистим кэш шага (а не задачу)
+        const subId = op.payload?.id;
+        if (subId !== undefined && subId !== null) {
+          await store.delete('subtasks', subId).catch(() => undefined);
+        }
+      } else {
+        await store.delete('tasks', op.taskId).catch(() => undefined);
+      }
       fireCallback(onError, { kind: 'not_found', op: op.op, taskId: op.taskId, payload: op.payload ?? null });
       return true;
     }
@@ -200,4 +213,46 @@ export async function dispatchOperation(op, deps) {
     fireCallback(onError, { kind: 'error', op: op.op, taskId: op.taskId, message: error?.userMessage ?? error?.message ?? 'Отправка не удалась.' });
     return true;
   }
+}
+
+// ── 0.8.0: операции подзадач ──────────────────────────────────────────────
+
+/**
+ * Выполнить одну подзадачную операцию (create/update/delete).
+ * Бросает при ошибке сети/сервера — sync.js повторит или поставит на паузу.
+ */
+async function performSubtaskOperation(op, { api, store }) {
+  const taskId = op.taskId;
+  const payload = op.payload ?? {};
+
+  if (op.op === 'subtask_add') {
+    // Сервер принимает { id, title } — id клиентский, идемпотентный.
+    const saved = await api.post(`/tasks/${taskId}/subtasks`, {
+      id: payload.id,
+      title: payload.title,
+      position: payload.position ?? 0,
+    });
+    // Обновляем кэш: серверный id может отличаться от клиентского.
+    if (saved?.id) {
+      await store.delete('subtasks', payload.id);
+      await store.put('subtasks', { ...saved, taskId, _pending: false });
+    }
+    return saved;
+  }
+
+  if (op.op === 'subtask_patch') {
+    const subId = payload.id;
+    const saved = await api.patch(`/tasks/${taskId}/subtasks/${subId}`, payload);
+    await store.put('subtasks', { ...saved, taskId, _pending: false });
+    return saved;
+  }
+
+  if (op.op === 'subtask_delete') {
+    const subId = payload.id;
+    await api.del(`/tasks/${taskId}/subtasks/${subId}`);
+    await store.delete('subtasks', subId);
+    return null;
+  }
+
+  throw new Error(`неизвестная подзадачная операция: ${op.op}`);
 }

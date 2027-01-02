@@ -1,7 +1,8 @@
 // web/src/offline/store.js — офлайн-хранилище IndexedDB (0.6.0-3, ТЗ §5.1).
 //
-// БД `planir-pwa` (версия 1):
+// БД `planir-pwa` (версия 2):
 //   - `tasks`     — keyPath `id`, задачи (включая локальные `_pending`);
+//   - `subtasks`  — keyPath `id`, индекс `taskId` — подзадачи открытых карточек (0.8.0);
 //   - `categories` — keyPath `id`, справочник категорий;
 //   - `profile`   — keyPath `id`, один профиль `{ id: 'me', ... }`;
 //   - `outbox`    — autoIncrement, keyPath `seq`, очередь неотправленных операций;
@@ -13,8 +14,8 @@
 // критичный путь.
 
 export const DB_NAME = 'planir-pwa';
-export const DB_VERSION = 1;
-export const STORE_NAMES = ['tasks', 'categories', 'profile', 'outbox', 'meta'];
+export const DB_VERSION = 2;
+export const STORE_NAMES = ['tasks', 'subtasks', 'categories', 'profile', 'outbox', 'meta'];
 
 /**
  * Создать офлайн-хранилище. Синхронный конструктор: открытие БД ленивое.
@@ -75,6 +76,9 @@ export function createOfflineStore({ name = DB_NAME, version = DB_VERSION, warn 
               db.createObjectStore(storeName, { keyPath: 'seq', autoIncrement: true });
             } else if (storeName === 'meta') {
               db.createObjectStore(storeName, { keyPath: 'key' });
+            } else if (storeName === 'subtasks') {
+              const store = db.createObjectStore(storeName, { keyPath: 'id' });
+              store.createIndex('taskId', 'taskId', { unique: false });
             } else {
               db.createObjectStore(storeName, { keyPath: 'id' });
             }
@@ -242,6 +246,50 @@ export function createOfflineStore({ name = DB_NAME, version = DB_VERSION, warn 
   };
 
   return Object.assign(disabled, real);
+}
+
+/**
+ * Кэш подзадач задачи (0.8.0): сохранить/прочитать список подзадач,
+ * удалить подзадачи задачи. Подзадачи имеют ключ `id` и поле `taskId`,
+ * поэтому лежат в store `subtasks` с индексом `taskId`.
+ */
+export function subtaskCache(store) {
+  const base = store ?? createOfflineStore();
+  return {
+    isReady: () => Boolean(base.isReady?.()),
+    /**
+     * Сохранить список подзадач задачи. `taskId` проставляется каждому шагу.
+     * @param {string|number} taskId id задачи.
+     * @param {Array} list подзадачи (JSON с сервера или локальные мутации).
+     */
+    putSubtasks: (taskId, list) => {
+      if (!Array.isArray(list) || list.length === 0) {
+        return Promise.resolve(0);
+      }
+      const rows = list.map((subtask) => ({ ...subtask, taskId }));
+      return base.putAll?.('subtasks', rows) ?? Promise.resolve(0);
+    },
+    /** Прочитать подзадачи задачи (в порядке серверной сортировки — по id). */
+    getSubtasks: (taskId) =>
+      base.readAll?.('subtasks')
+        .then((all) =>
+          (Array.isArray(all) ? all : []).filter(
+            (subtask) => subtask && String(subtask.taskId) === String(taskId),
+          ),
+        )
+        .catch(() => []),
+    /** Удалить подзадачи задачи (после применения outbox-операций). */
+    deleteSubtasks: (taskId) =>
+      base.readAll?.('subtasks')
+        .then((all) =>
+          Promise.all(
+            (Array.isArray(all) ? all : [])
+              .filter((subtask) => subtask && String(subtask.taskId) === String(taskId))
+              .map((subtask) => base.delete?.('subtasks', subtask.id)),
+          ),
+        )
+        .catch(() => undefined),
+  };
 }
 
 /** Нормализовать значение `meta` (храним `{key, value}`). */
